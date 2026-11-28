@@ -116,6 +116,18 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 				},
 			}),
 			settingsGroup(cx, []core.Node{
+				core.Text{Content: "数据通道", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+				core.Text{ContentFunc: func() string {
+					switch props.data().SyncMode {
+					case "api":
+						return "REST API（登录时自动探测，读写均走 API）"
+					case "web":
+						return "网页抓取（API 不可用时自动回退）"
+					}
+					return "登录时自动探测"
+				}, TestID: "sync-mode", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+			}),
+			settingsGroup(cx, []core.Node{
 				core.View{
 					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
 					Children: []core.Node{

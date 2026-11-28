@@ -912,3 +912,28 @@ func TestWorkbenchKeepsLightCanvasInDarkMode(t *testing.T) {
 		t.Errorf("dark system canvas = %x", got)
 	}
 }
+
+// 顶部连接状态显示本次登录固定下来的数据通道。
+func TestWorkbenchShowsSyncMode(t *testing.T) {
+	for mode, want := range map[string]string{
+		"api": "已连接 · API 同步",
+		"web": "已连接 · 网页抓取",
+	} {
+		app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, SyncMode: mode}})
+		app.Find("text:" + want)
+	}
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true}})
+	if app.Exists("text:已连接 · API 同步") || app.Exists("text:已连接 · 网页抓取") {
+		t.Fatal("sync mode badge shown before probing")
+	}
+}
+
+// 设置对话框只读展示当前数据通道。
+func TestSettingsShowsSyncMode(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, SyncMode: "api", PollSeconds: 60}})
+	app.Press("id:open-settings")
+	app.Settle()
+	app.Find("text:REST API（登录时自动探测，读写均走 API）")
+	app.Press("id:cancel-settings")
+	app.Settle()
+}

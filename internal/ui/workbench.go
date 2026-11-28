@@ -476,10 +476,16 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 		return value
 	}
 	connection := func() string {
-		if props.data().Connected {
-			return "已连接"
+		if !props.data().Connected {
+			return "未连接"
 		}
-		return "未连接"
+		switch props.data().SyncMode {
+		case "api":
+			return "已连接 · API 同步"
+		case "web":
+			return "已连接 · 网页抓取"
+		}
+		return "已连接"
 	}
 	statusColor := func() core.Color {
 		if props.data().Connected {

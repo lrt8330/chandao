@@ -22,6 +22,8 @@ type WorkbenchData struct {
 	PollSeconds          int
 	NotificationsEnabled bool
 	PopupSeconds         int
+	// SyncMode 是本次登录固定下来的数据通道：api / web；空串表示尚未探测。
+	SyncMode string
 }
 
 // WorkbenchProps connects the workbench to application and platform actions.

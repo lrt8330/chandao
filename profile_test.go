@@ -63,7 +63,7 @@ func TestAccountSessionsIsolateSnapshotsAndHistory(t *testing.T) {
 		items: []domain.Item{aliceItem},
 		delta: []domain.Item{{ID: "1", Type: domain.ItemTask, Title: "Alice 的任务", Status: "doing"}, {ID: "2", Type: domain.ItemTask, Title: "Alice 的新任务", Status: "wait"}},
 	}
-	alice, err := openAccountSession(ctx, root, server, "alice", aliceGateway, nil)
+	alice, err := openAccountSession(ctx, root, server, "alice", aliceGateway, nil, nil)
 	if err != nil {
 		t.Fatalf("open alice: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestAccountSessionsIsolateSnapshotsAndHistory(t *testing.T) {
 		t.Fatalf("alice delta: %v", err)
 	}
 
-	bob, err := openAccountSession(ctx, root, server, "bob", &fixedGateway{items: []domain.Item{bobItem}, delta: []domain.Item{bobItem}}, nil)
+	bob, err := openAccountSession(ctx, root, server, "bob", &fixedGateway{items: []domain.Item{bobItem}, delta: []domain.Item{bobItem}}, nil, nil)
 	if err != nil {
 		t.Fatalf("open bob: %v", err)
 	}
@@ -166,5 +166,17 @@ func TestLoginSecretBindsToServer(t *testing.T) {
 	}
 	if _, err := instanceID("ftp://zentao.example/biz/"); !errors.Is(err, zentao.ErrInvalidBaseURL) {
 		t.Fatalf("invalid scheme error = %v", err)
+	}
+}
+
+// 会话把网关模式提供给界面；未探测时为空串。
+func TestAccountSessionSyncMode(t *testing.T) {
+	session := &accountSession{}
+	if got := session.syncMode(); got != "" {
+		t.Fatalf("unprobed mode = %q, want empty", got)
+	}
+	session.mode = func() string { return "api" }
+	if got := session.syncMode(); got != "api" {
+		t.Fatalf("mode = %q, want api", got)
 	}
 }

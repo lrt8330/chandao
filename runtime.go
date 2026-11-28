@@ -214,6 +214,7 @@ func (r *workbenchRuntime) newSession(account, password string) (*accountSession
 		return nil, err
 	}
 	var session *accountSession
+	gateway := zentao.OpenGateway(client)
 	var notify messagePopupNotifier = func(changes []domain.Change) {
 		r.cx.Post(func() {
 			// 迟到的变化只属于产生它的会话；账号切换或退出登录后丢弃。
@@ -223,7 +224,7 @@ func (r *workbenchRuntime) newSession(account, password string) (*accountSession
 			r.popups.Show(changes, r.data.Get().PopupSeconds)
 		})
 	}
-	session, err = openAccountSession(r.ctx, r.dataDir, r.baseURL, account, zentao.NewService(client), notify)
+	session, err = openAccountSession(r.ctx, r.dataDir, r.baseURL, account, gateway, notify, gateway.Mode)
 	return session, err
 }
 
@@ -250,6 +251,7 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 				r.report = ui.NewReportWindow(r.cx, s.history)
 			}
 			next := applyRefresh(ui.WorkbenchData{PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true}, s.account, result)
+			next.SyncMode = s.syncMode()
 			if restoring {
 				// 持久化快照先展示，连接状态等首轮刷新回来再点亮。
 				next.Connected = false
@@ -314,6 +316,7 @@ func (r *workbenchRuntime) updateSettings(pollSeconds int, notificationsEnabled 
 				return
 			}
 			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.SyncMode = r.sessionMode()
 				data.PollSeconds = pollSeconds
 				data.NotificationsEnabled = notificationsEnabled
 				data.PopupSeconds = popupSeconds
@@ -438,8 +441,21 @@ func (r *workbenchRuntime) applyResult(account string, result application.Refres
 		if !data.LastSuccess.IsZero() && result.Snapshot.LastSuccess.Before(data.LastSuccess) {
 			return data
 		}
-		return applyRefresh(data, account, result)
+		next := applyRefresh(data, account, result)
+		next.SyncMode = r.sessionMode()
+		return next
 	})
+}
+
+// sessionMode 读取当前会话固定的数据通道；切换账号后由新会话提供。
+func (r *workbenchRuntime) sessionMode() string {
+	r.controllerMu.Lock()
+	session := r.session
+	r.controllerMu.Unlock()
+	if session == nil {
+		return ""
+	}
+	return session.syncMode()
 }
 
 func snapshotItems(items map[string]domain.Item) []domain.Item {

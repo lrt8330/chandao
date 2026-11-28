@@ -74,10 +74,19 @@ type accountSession struct {
 	account    string
 	controller *application.Controller
 	history    *notifyhistory.Store
+	mode       func() string
+}
+
+// syncMode 返回本次登录固定下来的数据通道；未探测时为空串。
+func (s *accountSession) syncMode() string {
+	if s == nil || s.mode == nil {
+		return ""
+	}
+	return s.mode()
 }
 
 // Legacy files have no owner metadata. Never claim them on first login.
-func openAccountSession(ctx context.Context, root, server, account string, gateway application.ZentaoGateway, notifier application.Notifier) (*accountSession, error) {
+func openAccountSession(ctx context.Context, root, server, account string, gateway application.ZentaoGateway, notifier application.Notifier, mode func() string) (*accountSession, error) {
 	id, err := instanceID(server)
 	if err != nil {
 		return nil, err
@@ -90,7 +99,7 @@ func openAccountSession(ctx context.Context, root, server, account string, gatew
 	if err != nil {
 		return nil, err
 	}
-	s := &accountSession{account: account, controller: controller}
+	s := &accountSession{account: account, controller: controller, mode: mode}
 	// If SQLite is unavailable, lists and popups remain usable.
 	if history, err := notifyhistory.Open(filepath.Join(dir, "notify.db")); err == nil {
 		s.history = history

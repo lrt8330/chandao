@@ -37,6 +37,7 @@ func main() {
 	out := flag.String("out", filepath.Join("testdata", "live"), "夹具输出目录")
 	formSpec := flag.String("form", "", "抓取操作表单页，格式 objectType:action:id，如 task:start:108")
 	submit := flag.Bool("submit", false, "配合 -form 真正提交操作（默认只抓表单不提交）")
+	apiProbe := flag.Bool("api", false, "只读探测 REST API 能力（token、列表、动作路由）")
 	flag.Parse()
 
 	if *account == "" || *password == "" {
@@ -70,6 +71,39 @@ func main() {
 		os.Exit(1)
 	}
 	ok("登录成功")
+
+	if *apiProbe {
+		fmt.Println("探测 REST API…")
+		report := zentao.ProbeAPI(ctx, client)
+		if !report.TokenOK {
+			fmt.Println("  ✗ token 换取失败：", report.Err)
+			fmt.Println("  · 应用会自动回退网页抓取")
+		} else {
+			ok("token 换取成功")
+			for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
+				if path := report.Lists[kind]; path != "" {
+					ok("%s 列表：%s", kind, path)
+				} else {
+					fmt.Println("  ✗ 列表：候选端点均未通过", kind)
+				}
+			}
+			if report.Incremental {
+				ok("列表支持按 lastEditedDate 倒序，可用于增量同步")
+			} else {
+				fmt.Println("  ✗ 增量能力不可用；应用会回退网页抓取")
+			}
+			for key, available := range report.Actions {
+				mark := "✓"
+				if !available {
+					mark = "✗（该动作将使用网页表单）"
+				}
+				fmt.Println("  ", mark, "动作", key)
+			}
+			if report.Err != "" {
+				fmt.Println("  ·", report.Err)
+			}
+		}
+	}
 
 	// 指派列表三件套：保存原始页并用真实解析器验证。
 	type listCase struct {

@@ -234,6 +234,73 @@ func TestActionFormUsesBrowserSemantics(t *testing.T) {
 	}
 }
 
+func TestActionFormCollectsCustomWidgets(t *testing.T) {
+	page := `<!DOCTYPE html><html><body>
+<form method="post" action="index.php?m=bug&f=resolve&bugID=312124">
+  <div zui-create-picker='{"name":"resolution","defaultValue":"","items":[{"value":"fixed","text":"已解决"}]}'></div>
+  <div zui-create-picker='{"name":"assignedTo","defaultValue":"tester"}'></div>
+  <div zui-create-datetimepicker='{"name":"resolvedDate","defaultValue":"2026-11-28 20:12:20"}'></div>
+  <input type="hidden" name="uid" value="token-abc">
+</form>
+</body></html>`
+	form, err := ParseActionForm([]byte(page), "bug", "https://zentao.example.invalid/biz/index.php?m=bug&f=resolve&bugID=312124", "https://zentao.example.invalid/biz/")
+	if err != nil {
+		t.Fatalf("ParseActionForm: %v", err)
+	}
+	for key, want := range map[string]string{
+		"resolution":   "",
+		"assignedTo":   "tester",
+		"resolvedDate": "2026-11-28 20:12:20",
+		"uid":          "token-abc",
+	} {
+		if got := form.Fields.Get(key); got != want {
+			t.Errorf("form[%q] = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestServiceResolveUsesFixedResolutionWhenFormHasNoDefault(t *testing.T) {
+	var posted url.Values
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case isRefreshRandomRequest(r):
+			fmt.Fprint(w, "123456")
+		case isLoginRequest(r):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		case r.Method == http.MethodGet && r.URL.Query().Get("f") == "resolve":
+			fmt.Fprint(w, `<form method="post" action="index.php?m=bug&f=resolve&bugID=312124"><div zui-create-picker='{"name":"resolution","defaultValue":""}'></div><div zui-create-picker='{"name":"resolvedBuild","defaultValue":""}'></div><input type="hidden" name="uid" value="token-abc"></form>`)
+		case r.Method == http.MethodPost && r.URL.Query().Get("f") == "resolve":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm: %v", err)
+			}
+			posted = r.PostForm
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := actionTestClient(t, server.URL)
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if err := NewService(client).RunItemAction(context.Background(), "bug", "312124", "resolve"); err != nil {
+		t.Fatalf("RunItemAction: %v", err)
+	}
+	if got := posted.Get("resolution"); got != "fixed" {
+		t.Fatalf("posted resolution = %q, want fixed", got)
+	}
+	if got := posted.Get("resolvedBuild"); got != "trunk" {
+		t.Fatalf("posted resolvedBuild = %q, want trunk", got)
+	}
+	if got := posted.Get("uid"); got != "token-abc" {
+		t.Fatalf("posted uid = %q, want token-abc", got)
+	}
+}
+
 func actionFormServer(t *testing.T, post http.HandlerFunc) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,6 +25,7 @@ const (
 	apiOrderKey      = "orderBy"
 	apiOrderValue    = "lastEditedDate_desc"
 	apiProbePageSize = 100
+	maxAPIScanItems  = 20000
 )
 
 var (
@@ -35,19 +37,29 @@ var (
 
 // apiEndpoint 是探测后确认可用的列表端点。
 type apiEndpoint struct {
-	path  string // 相对 BaseURL，如 api.php/v1/tasks
-	order string // 排序参数名；空串表示服务端不接受排序参数
+	path       string // 相对 BaseURL，如 api.php/v1/tasks
+	order      string // 排序参数名；空串表示服务端不接受排序参数
+	search     bool   // 禅道 22.7 任务搜索模式
+	byProduct  bool   // 禅道 22.7 Bug/需求按产品查询
+	productIDs []string
 }
 
 // APIClient 持有内存中的 token，负责列表与动作请求。
 type APIClient struct {
-	client *Client
+	client     *Client
+	httpClient *http.Client
 
-	mu    sync.Mutex
-	token string
+	mu           sync.Mutex
+	token        string
+	productNames map[string]string
+	projectNames map[string]string
 }
 
-func newAPIClient(client *Client) *APIClient { return &APIClient{client: client} }
+func newAPIClient(client *Client) *APIClient {
+	httpClient := *client.HTTPClient
+	httpClient.Jar = nil
+	return &APIClient{client: client, httpClient: &httpClient, productNames: make(map[string]string), projectNames: make(map[string]string)}
+}
 
 // exchangeToken 用账号密码换取 token（API 使用明文密码，不同于网页登录的哈希）。
 func (a *APIClient) exchangeToken(ctx context.Context) error {
@@ -126,7 +138,7 @@ func (a *APIClient) raw(ctx context.Context, method, path string, query url.Valu
 		a.mu.Unlock()
 		req.Header.Set("Token", token)
 	}
-	resp, err := a.client.HTTPClient.Do(req)
+	resp, err := a.httpClient.Do(req)
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, 0, ctxErr
@@ -181,6 +193,13 @@ func (a *APIClient) request(ctx context.Context, method, path string, query url.
 // probeEndpoints 依次尝试候选列表端点，返回每类可用端点与增量能力。
 // 只有全部三类都通过才认为 API 可用。
 func (a *APIClient) probeEndpoints(ctx context.Context) (map[domain.ItemType]apiEndpoint, bool) {
+	if endpoints, ok := a.probeGenericEndpoints(ctx); ok {
+		return endpoints, true
+	}
+	return a.probeAssignedEndpoints(ctx)
+}
+
+func (a *APIClient) probeGenericEndpoints(ctx context.Context) (map[domain.ItemType]apiEndpoint, bool) {
 	found := make(map[domain.ItemType]apiEndpoint, 3)
 	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
 		var chosen apiEndpoint
@@ -190,9 +209,7 @@ func (a *APIClient) probeEndpoints(ctx context.Context) (map[domain.ItemType]api
 					"page": {"1"}, "limit": {fmt.Sprint(apiProbePageSize)},
 					orderKey: {apiOrderValue},
 				}
-				if kind != "" {
-					query.Set("assignedTo", a.client.Account)
-				}
+				query.Set("assignedTo", a.client.Account)
 				body, status, err := a.request(ctx, http.MethodGet, path, query, nil)
 				if err != nil || status != http.StatusOK {
 					continue
@@ -216,6 +233,168 @@ func (a *APIClient) probeEndpoints(ctx context.Context) (map[domain.ItemType]api
 	return found, true
 }
 
+func (a *APIClient) probeAssignedEndpoints(ctx context.Context) (map[domain.ItemType]apiEndpoint, bool) {
+	tasks, ok := a.probeTaskSearch(ctx)
+	if !ok {
+		return nil, false
+	}
+	products, ok := a.fetchProductIDs(ctx)
+	if !ok {
+		return nil, false
+	}
+	a.fetchProjectNames(ctx)
+	bugs := apiEndpoint{path: "api.php/v1/bugs", order: "order", byProduct: true, productIDs: products}
+	stories := apiEndpoint{path: "api.php/v1/stories", order: "order", byProduct: true, productIDs: products}
+	if len(products) > 0 {
+		if !a.probeProductList(ctx, bugs, domain.ItemBug) || !a.probeProductList(ctx, stories, domain.ItemStory) {
+			return nil, false
+		}
+	}
+	return map[domain.ItemType]apiEndpoint{
+		domain.ItemTask:  tasks,
+		domain.ItemBug:   bugs,
+		domain.ItemStory: stories,
+	}, true
+}
+
+func (a *APIClient) probeTaskSearch(ctx context.Context) (apiEndpoint, bool) {
+	endpoint := apiEndpoint{path: "api.php/v1/tasks", order: "order", search: true}
+	body, status, err := a.request(ctx, http.MethodGet, endpoint.path, a.listQuery(endpoint, 1), nil)
+	if err != nil || status != http.StatusOK {
+		return apiEndpoint{}, false
+	}
+	items, ok := decodeAPIItems(body, domain.ItemTask)
+	if !ok || !validAPIAssignment(items, a.client.Account, endpoint.path) || !sortedByLastEdited(items) {
+		return apiEndpoint{}, false
+	}
+	return endpoint, true
+}
+
+func (a *APIClient) probeProductList(ctx context.Context, endpoint apiEndpoint, kind domain.ItemType) bool {
+	body, status, err := a.request(ctx, http.MethodGet, a.endpointPath(endpoint), a.listQuery(endpoint, 1), nil)
+	if err != nil || status != http.StatusOK && status != http.StatusCreated {
+		return false
+	}
+	items, ok := decodeAPIItems(body, kind)
+	return ok && sortedByLastEdited(items)
+}
+
+func (a *APIClient) fetchProductIDs(ctx context.Context) ([]string, bool) {
+	var ids []string
+	names := make(map[string]string)
+	totalItems := 0
+	for page := 1; page <= apiMaxPages; page++ {
+		query := url.Values{"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(apiPageLimit)}, "order": {"id_desc"}, "total": {"0"}}
+		body, status, err := a.request(ctx, http.MethodGet, "api.php/v1/products", query, nil)
+		if err != nil || status != http.StatusOK {
+			return nil, false
+		}
+		var document struct {
+			Products []map[string]any `json:"products"`
+		}
+		if json.Unmarshal(body, &document) != nil {
+			return nil, false
+		}
+		for _, product := range document.Products {
+			if id := scalarString(product, "id"); id != "" {
+				ids = append(ids, id)
+				names[id] = scalarString(product, "name")
+			}
+			totalItems += apiItemCount(scalarString(product, "totalBugs"))
+			totalItems += apiItemCount(scalarString(product, "totalStories"))
+			if totalItems > maxAPIScanItems {
+				return nil, false
+			}
+		}
+		if len(document.Products) < apiPageLimit {
+			a.mu.Lock()
+			a.productNames = names
+			a.mu.Unlock()
+			return ids, true
+		}
+	}
+	return nil, false
+}
+
+func (a *APIClient) fetchProjectNames(ctx context.Context) {
+	names := make(map[string]string)
+	for page := 1; page <= apiMaxPages; page++ {
+		query := url.Values{"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(apiPageLimit)}, "order": {"id_desc"}, "total": {"0"}}
+		body, status, err := a.request(ctx, http.MethodGet, "api.php/v1/projects", query, nil)
+		if err != nil || status != http.StatusOK {
+			return
+		}
+		var document struct {
+			Projects []map[string]any `json:"projects"`
+		}
+		if json.Unmarshal(body, &document) != nil {
+			return
+		}
+		for _, project := range document.Projects {
+			if id := scalarString(project, "id"); id != "" {
+				names[id] = scalarString(project, "name")
+			}
+		}
+		if len(document.Projects) < apiPageLimit {
+			a.mu.Lock()
+			a.projectNames = names
+			a.mu.Unlock()
+			return
+		}
+	}
+}
+
+func apiItemCount(value string) int {
+	count, _ := strconv.Atoi(value)
+	return count
+}
+
+func (a *APIClient) productName(id string) string {
+	if id == "" {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.productNames[id]
+}
+
+func (a *APIClient) projectName(id string) string {
+	if id == "" {
+		return ""
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.projectNames[id]
+}
+
+func (a *APIClient) listQuery(endpoint apiEndpoint, page int) url.Values {
+	productID := ""
+	if len(endpoint.productIDs) > 0 {
+		productID = endpoint.productIDs[0]
+	}
+	return a.listQueryForProduct(endpoint, page, productID)
+}
+
+func (a *APIClient) listQueryForProduct(endpoint apiEndpoint, page int, productID string) url.Values {
+	query := url.Values{"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(apiPageLimit)}}
+	if endpoint.order != "" {
+		query.Set(endpoint.order, apiOrderValue)
+	}
+	if endpoint.search {
+		query.Set("search", "1")
+		query.Set("assignedTo", a.client.Account)
+		query.Set("total", "0")
+	}
+	if endpoint.byProduct && productID != "" {
+		query.Set("product", productID)
+	}
+	return query
+}
+
+func (a *APIClient) endpointPath(endpoint apiEndpoint) string {
+	return endpoint.path
+}
+
 func apiCandidatePaths(kind domain.ItemType) []string {
 	switch kind {
 	case domain.ItemBug:
@@ -233,6 +412,8 @@ type apiItem struct {
 	Title       string
 	Status      string
 	Project     string
+	ProjectID   string
+	ProductID   string
 	Updated     string
 	Assigned    string
 	RawLastEdit time.Time
@@ -254,12 +435,14 @@ func decodeAPIItems(body []byte, kind domain.ItemType) ([]apiItem, bool) {
 			continue
 		}
 		item := apiItem{
-			ID:       scalarString(object, "id"),
-			Title:    scalarString(object, "title", "name"),
-			Status:   statusString(object, "status"),
-			Project:  scalarString(object, "projectName", "executionName", "productName", "project", "execution", "product"),
-			Updated:  scalarString(object, "lastEditedDate", "lastEdited", "updatedAt"),
-			Assigned: assignedString(object, "assignedTo"),
+			ID:        scalarString(object, "id"),
+			Title:     scalarString(object, "title", "name"),
+			Status:    statusString(object, "status"),
+			Project:   scalarString(object, "projectName", "executionName", "productName", "project", "execution", "product"),
+			ProjectID: scalarString(object, "project"),
+			ProductID: scalarString(object, "product"),
+			Updated:   scalarString(object, "lastEditedDate", "lastEdited", "updatedAt", "openedDate", "resolvedDate", "closedDate"),
+			Assigned:  assignedString(object, "assignedTo"),
 		}
 		if item.ID == "" || item.Title == "" || item.Status == "" {
 			return nil, false
@@ -271,17 +454,21 @@ func decodeAPIItems(body []byte, kind domain.ItemType) ([]apiItem, bool) {
 }
 
 func findAPIList(document any, kind domain.ItemType) []any {
+	plural := string(kind) + "s"
+	if kind == domain.ItemStory {
+		plural = "stories"
+	}
 	switch value := document.(type) {
 	case []any:
 		return value
 	case map[string]any:
-		for _, key := range []string{string(kind) + "s", "items", "data", "list"} {
+		for _, key := range []string{plural, "items", "data", "list"} {
 			if list, ok := value[key].([]any); ok {
 				return list
 			}
 		}
 		if data, ok := value["data"].(map[string]any); ok {
-			for _, key := range []string{"items", "list", string(kind) + "s"} {
+			for _, key := range []string{"items", "list", plural} {
 				if list, ok := data[key].([]any); ok {
 					return list
 				}
@@ -373,39 +560,69 @@ func sortedByLastEdited(items []apiItem) bool {
 }
 
 func (a *APIClient) fetchPages(ctx context.Context, kind domain.ItemType, endpoint apiEndpoint, since *time.Time, maxPages int) ([]domain.Item, error) {
+	if endpoint.byProduct && len(endpoint.productIDs) == 0 {
+		return nil, nil
+	}
+	productIDs := endpoint.productIDs
+	if len(productIDs) == 0 {
+		productIDs = []string{""}
+	}
 	var result []domain.Item
-	for page := 1; page <= maxPages; page++ {
-		query := url.Values{"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(apiPageLimit)}}
-		if endpoint.order != "" {
-			query.Set(endpoint.order, apiOrderValue)
-		}
-		body, status, err := a.request(ctx, http.MethodGet, endpoint.path, query, nil)
-		if err != nil {
-			return nil, fmt.Errorf("fetch zentao api %s page %d: %w", kind, page, err)
-		}
-		if status != http.StatusOK {
-			return nil, fmt.Errorf("fetch zentao api %s page %d: status %d", kind, page, status)
-		}
-		items, ok := decodeAPIItems(body, kind)
-		if !ok {
-			return nil, fmt.Errorf("%w: api %s page %d", ErrUnexpectedStructure, kind, page)
-		}
-		converted, err := convertAPIItems(items, kind, a.client.BaseURL)
-		if err != nil {
-			return nil, err
-		}
-		result = append(result, converted...)
-		if len(items) < apiPageLimit {
-			return result, nil
-		}
-		if since != nil {
+	seen := make(map[string]struct{})
+	pagesFetched := 0
+	for _, productID := range productIDs {
+		path := endpoint.path
+		for page := 1; page <= maxPages; page++ {
+			pagesFetched++
+			if pagesFetched > maxPages {
+				return nil, fmt.Errorf("%w: api %s", ErrPageLimitExceeded, kind)
+			}
+			body, status, err := a.request(ctx, http.MethodGet, path, a.listQueryForProduct(endpoint, page, productID), nil)
+			if err != nil {
+				return nil, fmt.Errorf("fetch zentao api %s page %d: %w", kind, page, err)
+			}
+			if status != http.StatusOK && status != http.StatusCreated {
+				return nil, fmt.Errorf("fetch zentao api %s page %d: status %d", kind, page, status)
+			}
+			items, ok := decodeAPIItems(body, kind)
+			if !ok {
+				return nil, fmt.Errorf("%w: api %s page %d", ErrUnexpectedStructure, kind, page)
+			}
 			oldest := oldestAPIEdit(items)
-			if !oldest.IsZero() && !oldest.After(*since) {
-				return result, nil
+			for _, item := range items {
+				if endpoint.byProduct || endpoint.search {
+					if !strings.EqualFold(item.Assigned, a.client.Account) {
+						continue
+					}
+				} else if item.Assigned != "" && !strings.EqualFold(item.Assigned, a.client.Account) {
+					continue
+				}
+				converted, err := convertAPIItems([]apiItem{item}, kind, a.client.BaseURL)
+				if err != nil {
+					return nil, err
+				}
+				if name := a.productName(item.ProductID); name != "" {
+					converted[0].Project = name
+				}
+				if name := a.projectName(item.ProjectID); name != "" {
+					converted[0].Project = name
+				}
+				key := converted[0].Key()
+				if _, exists := seen[key]; exists {
+					continue
+				}
+				seen[key] = struct{}{}
+				result = append(result, converted[0])
+			}
+			if len(items) < apiPageLimit {
+				break
+			}
+			if since != nil && !oldest.IsZero() && !oldest.After(*since) {
+				break
 			}
 		}
 	}
-	return nil, fmt.Errorf("%w: api %s", ErrPageLimitExceeded, kind)
+	return result, nil
 }
 
 func oldestAPIEdit(items []apiItem) time.Time {
@@ -455,9 +672,14 @@ func (a *APIClient) probeActions(ctx context.Context, endpoints map[domain.ItemT
 	available := make(map[string]bool, 8)
 	firstID := make(map[domain.ItemType]string, 3)
 	for kind, endpoint := range endpoints {
-		query := url.Values{"page": {"1"}, "limit": {"1"}}
-		body, status, err := a.request(ctx, http.MethodGet, endpoint.path, query, nil)
-		if err != nil || status != http.StatusOK {
+		path := a.endpointPath(endpoint)
+		if path == "" {
+			continue
+		}
+		query := a.listQuery(endpoint, 1)
+		query.Set("limit", "1")
+		body, status, err := a.request(ctx, http.MethodGet, path, query, nil)
+		if err != nil || status != http.StatusOK && status != http.StatusCreated {
 			continue
 		}
 		if items, ok := decodeAPIItems(body, kind); ok && len(items) > 0 {
@@ -474,7 +696,7 @@ func (a *APIClient) probeActions(ctx context.Context, endpoints map[domain.ItemT
 			if err != nil {
 				continue
 			}
-			if status == http.StatusNotFound || status == http.StatusNotImplemented {
+			if status != http.StatusMethodNotAllowed {
 				continue
 			}
 			available[apiActionKey(kind, action)] = true

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -271,8 +272,10 @@ func collectFormFields(form *html.Node, fields url.Values) {
 		}
 		name := strings.TrimSpace(attr(node, "name"))
 		if name == "" {
+			collectWidgetFields(node, fields)
 			return
 		}
+		collectWidgetFields(node, fields)
 		switch node.Data {
 		case "input":
 			inputType := strings.ToLower(attr(node, "type"))
@@ -302,6 +305,45 @@ func collectFormFields(form *html.Node, fields url.Values) {
 			fields.Set(name, textContent(node))
 		}
 	})
+}
+
+func collectWidgetFields(node *html.Node, fields url.Values) {
+	for _, attribute := range node.Attr {
+		switch strings.ToLower(attribute.Key) {
+		case "zui-create-picker", "zui-create-datetimepicker", "zui-create-datepicker", "zui-create-timepicker":
+			var config struct {
+				Name         string `json:"name"`
+				DefaultValue any    `json:"defaultValue"`
+			}
+			if json.Unmarshal([]byte(attribute.Val), &config) != nil || strings.TrimSpace(config.Name) == "" {
+				continue
+			}
+			addWidgetValue(fields, config.Name, config.DefaultValue)
+		}
+	}
+}
+
+func addWidgetValue(fields url.Values, name string, value any) {
+	if values, ok := value.([]any); ok {
+		for _, item := range values {
+			fields.Add(name, widgetValueString(item))
+		}
+		return
+	}
+	fields.Set(name, widgetValueString(value))
+}
+
+func widgetValueString(value any) string {
+	switch value := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	case float64:
+		return strconv.FormatFloat(value, 'f', -1, 64)
+	default:
+		return fmt.Sprint(value)
+	}
 }
 
 // selectedValues 返回 select 的浏览器提交值：显式选中的全部选项；单选且

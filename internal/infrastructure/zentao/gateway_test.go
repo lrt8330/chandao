@@ -18,16 +18,19 @@ import (
 type fakeZentao struct {
 	mu sync.Mutex
 
-	disableToken  bool
-	disableLists  bool
-	wrongAccount  bool
-	ascendingEdit bool
-	noActionRoute bool
-	actionStatus  int
-	actionBody    string
-	tokenCalls    int
-	apiActions    []string
-	webActions    []string
+	disableToken      bool
+	disableLists      bool
+	forceV22API       bool
+	hugeCatalog       bool
+	wrongAccount      bool
+	ascendingEdit     bool
+	noActionRoute     bool
+	actionProbeStatus int
+	actionStatus      int
+	actionBody        string
+	tokenCalls        int
+	apiActions        []string
+	webActions        []string
 }
 
 func (f *fakeZentao) handler(t *testing.T) http.Handler {
@@ -79,7 +82,11 @@ func (f *fakeZentao) serveAPI(t *testing.T, w http.ResponseWriter, r *http.Reque
 			http.NotFound(w, r)
 			return
 		}
-		w.WriteHeader(http.StatusMethodNotAllowed)
+		status := f.actionProbeStatus
+		if status == 0 {
+			status = http.StatusMethodNotAllowed
+		}
+		w.WriteHeader(status)
 		return
 	}
 	if len(parts) == 3 && r.Method == http.MethodPost {
@@ -96,6 +103,45 @@ func (f *fakeZentao) serveAPI(t *testing.T, w http.ResponseWriter, r *http.Reque
 		w.WriteHeader(status)
 		fmt.Fprint(w, body)
 		return
+	}
+	if f.forceV22API {
+		switch {
+		case r.URL.Path == "/biz/api.php/v1/products":
+			w.Header().Set("Content-Type", "application/json")
+			if f.hugeCatalog {
+				fmt.Fprint(w, `{"products":[{"id":1,"name":"Web","totalBugs":20001,"totalStories":0}]}`)
+			} else {
+				fmt.Fprint(w, `{"products":[{"id":1,"name":"Web"},{"id":2,"name":"Mobile"}]}`)
+			}
+			return
+		case r.URL.Path == "/biz/api.php/v1/projects":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"projects":[{"id":1,"name":"Web"}]}`)
+			return
+		case plural == "tasks" && r.URL.Query().Get("search") == "1":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, fmt.Sprintf(`{"tasks":[%s]}`, f.taskJSON()))
+			return
+		case plural == "bugs" && len(parts) == 1:
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("product") == "1" {
+				fmt.Fprint(w, `{"bugs":[{"id":3,"title":"API Bug","status":"active","lastEditedDate":"2026-11-28 10:00:00","assignedTo":"alice","productName":"Web"},{"id":4,"title":"他人的 Bug","status":"active","lastEditedDate":"2026-11-28 09:00:00","assignedTo":"bob","productName":"Web"}]}`)
+			} else {
+				fmt.Fprint(w, `{"bugs":[]}`)
+			}
+			return
+		case plural == "stories" && len(parts) == 1:
+			w.Header().Set("Content-Type", "application/json")
+			if r.URL.Query().Get("product") == "1" {
+				fmt.Fprint(w, `{"stories":[{"id":5,"product":1,"title":"API 需求","status":"active","lastEditedDate":"2026-11-28 10:00:00","assignedTo":"alice"},{"id":6,"title":"未指派需求","status":"active","lastEditedDate":"2026-11-28 09:00:00","assignedTo":null,"productName":"Web"}]}`)
+			} else {
+				fmt.Fprint(w, `{"stories":[]}`)
+			}
+			return
+		default:
+			http.NotFound(w, r)
+			return
+		}
 	}
 	if r.Method != http.MethodGet {
 		http.NotFound(w, r)
@@ -124,8 +170,8 @@ func (f *fakeZentao) taskJSON() string {
 		first, second = second, first
 	}
 	return fmt.Sprintf(
-		`{"id":1,"title":"API 任务","status":"wait","lastEditedDate":%q,"assignedTo":%q,"projectName":"Web"},`+
-			`{"id":2,"title":"已完成任务","status":"done","lastEditedDate":%q,"assignedTo":%q,"projectName":"Web"}`,
+		`{"id":1,"project":1,"title":"API 任务","status":"wait","lastEditedDate":%q,"assignedTo":%q},`+
+			`{"id":2,"project":1,"title":"已完成任务","status":"done","lastEditedDate":%q,"assignedTo":%q}`,
 		first, assigned, second, assigned)
 }
 
@@ -194,6 +240,31 @@ func TestGatewayPrefersAPIForReadsAndActions(t *testing.T) {
 	}
 }
 
+func TestGatewayUsesZentao22AssignedAPIs(t *testing.T) {
+	fake := &fakeZentao{forceV22API: true}
+	gateway := startAPIGateway(t, fake)
+	if gateway.Mode() != ModeAPI {
+		t.Fatalf("mode = %q, want api", gateway.Mode())
+	}
+	items, err := gateway.FetchAssignedItems(context.Background())
+	if err != nil {
+		t.Fatalf("FetchAssignedItems: %v", err)
+	}
+	keys := make([]string, 0, len(items))
+	for _, item := range items {
+		keys = append(keys, item.Key())
+	}
+	want := []string{"task:1", "bug:3", "story:5"}
+	if strings.Join(keys, ",") != strings.Join(want, ",") {
+		t.Fatalf("item keys = %v, want %v", keys, want)
+	}
+	for _, item := range items {
+		if item.Project != "Web" {
+			t.Fatalf("%s project = %q, want Web", item.Key(), item.Project)
+		}
+	}
+}
+
 // token 被禁用时整体回退网页：模式为 web，同步走 HTML 列表。
 func TestGatewayFallsBackWhenTokenDisabled(t *testing.T) {
 	fake := &fakeZentao{disableToken: true}
@@ -219,6 +290,7 @@ func TestGatewayFallsBackWhenAPIListsUnusable(t *testing.T) {
 		{"lists missing", &fakeZentao{disableLists: true}},
 		{"not sorted", &fakeZentao{ascendingEdit: true}},
 		{"other assignee", &fakeZentao{wrongAccount: true}},
+		{"catalog too large", &fakeZentao{forceV22API: true, hugeCatalog: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := startAPIGateway(t, tc.fake)
@@ -229,18 +301,27 @@ func TestGatewayFallsBackWhenAPIListsUnusable(t *testing.T) {
 	}
 }
 
-// API 可用但动作路由缺失：该动作退回网页表单，读同步仍走 API。
+// API 可用但动作路由缺失或并非 POST-only：该动作退回网页表单，读同步仍走 API。
 func TestGatewayFallsBackToWebActionWhenRouteMissing(t *testing.T) {
-	fake := &fakeZentao{noActionRoute: true}
-	gateway := startAPIGateway(t, fake)
-	if gateway.Mode() != ModeAPI {
-		t.Fatalf("mode = %q, want api", gateway.Mode())
-	}
-	if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start"); err != nil {
-		t.Fatalf("RunItemAction: %v", err)
-	}
-	if len(fake.webActions) != 1 || len(fake.apiActions) != 0 {
-		t.Fatalf("web actions = %v, api actions = %v", fake.webActions, fake.apiActions)
+	for _, tc := range []struct {
+		name string
+		fake *fakeZentao
+	}{
+		{name: "missing", fake: &fakeZentao{noActionRoute: true}},
+		{name: "not post only", fake: &fakeZentao{actionProbeStatus: http.StatusOK}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gateway := startAPIGateway(t, tc.fake)
+			if gateway.Mode() != ModeAPI {
+				t.Fatalf("mode = %q, want api", gateway.Mode())
+			}
+			if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start"); err != nil {
+				t.Fatalf("RunItemAction: %v", err)
+			}
+			if len(tc.fake.webActions) != 1 || len(tc.fake.apiActions) != 0 {
+				t.Fatalf("web actions = %v, api actions = %v", tc.fake.webActions, tc.fake.apiActions)
+			}
+		})
 	}
 }
 

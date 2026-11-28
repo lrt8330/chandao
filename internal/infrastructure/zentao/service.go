@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -47,7 +48,16 @@ func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 	if err != nil {
 		return serviceError(err)
 	}
-	if _, err := s.client.SubmitAction(ctx, form, nil); err != nil {
+	overrides := url.Values{}
+	if itemType == domain.ItemBug && action == "resolve" {
+		if form.Fields.Get("resolution") == "" {
+			overrides.Set("resolution", "fixed")
+		}
+		if form.Fields.Get("resolvedBuild") == "" {
+			overrides.Set("resolvedBuild", "trunk")
+		}
+	}
+	if _, err := s.client.SubmitAction(ctx, form, overrides); err != nil {
 		return serviceError(err)
 	}
 	return nil
@@ -145,6 +155,9 @@ func oldestLastEdited(items []domain.Item) time.Time {
 
 func parseLastEdited(value string) (time.Time, bool) {
 	value = strings.TrimSpace(value)
+	if parsed, err := time.Parse(time.RFC3339Nano, value); err == nil {
+		return parsed, true
+	}
 	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02"} {
 		if parsed, err := time.ParseInLocation(layout, value, time.Local); err == nil {
 			return parsed, true

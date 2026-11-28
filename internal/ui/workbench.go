@@ -67,8 +67,26 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		}
 		return visible
 	}, slices.Equal)
+	page := core.NewSignal(cx, 1)
+	pageSize := core.NewSignal(cx, 10)
+	cx.Effect(func() {
+		filter.Get()
+		changesOnly.Get()
+		browse.query.Get()
+		browse.project.Get()
+		pageSize.Get()
+		page.Set(1)
+	})
+	cx.Effect(func() {
+		totalPages, _, _ := pageBounds(len(filteredItems.Get()), page.Get(), pageSize.Get())
+		page.Set(min(max(page.Get(), 1), totalPages))
+	})
+	pageItems := core.NewMemoFunc(cx, func() []domain.Item {
+		items, _, _ := paginateItems(filteredItems.Get(), page.Get(), pageSize.Get())
+		return items
+	}, slices.Equal)
 	listEntries := core.NewMemoFunc(cx, func() []listEntry {
-		return projectEntries(filteredItems.Get())
+		return projectEntries(pageItems.Get())
 	}, slices.Equal)
 	kpis := core.NewMemo(cx, func() kpiCounts { return workbenchKPIs(props.data()) })
 
@@ -108,7 +126,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse)
+					return workbenchBody(cx, props, listEntries.Get, func() int { return len(filteredItems.Get()) }, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse)
 				},
 			},
 		},
@@ -155,7 +173,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -179,7 +197,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		return data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0
 	}
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		list := workbenchList(cx, entries, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data)
+		list := workbenchList(cx, entries, totalItems, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data)
 		if !wide.Get() {
 			return core.View{
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
@@ -204,7 +222,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 	})
 }
 
-func workbenchList(cx *core.Scope, entries func() []listEntry, selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData) core.Node {
+func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{
 		TestID: "list-panel",
@@ -218,7 +236,7 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, selection *ui.Sel
 					core.Icon{SVG: lucide.ListTodo(), Label: "", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},
 					core.Text{Content: "待办列表", Style: ui.TypeTitle},
 				}},
-				core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 条记录", countItems(entries())) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 条记录", totalItems()) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 			}},
 			// 筛选和「仅看本轮变化」收进列表卡，靠近内容，参考页分区头的做法。
 			workbenchFilters(cx, filter, changesOnly),
@@ -291,8 +309,60 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, selection *ui.Sel
 					})
 				},
 			},
+			workbenchPagination(cx, totalItems, page, pageSize),
 		},
 	}
+}
+
+func workbenchPagination(cx *core.Scope, totalItems func() int, page, pageSize *core.Signal[int]) core.Node {
+	colors := ui.ColorsOf(cx)
+	totalPages := func() int {
+		pages, _, _ := pageBounds(totalItems(), 1, pageSize.Get())
+		return pages
+	}
+	rangeText := func() string {
+		total := totalItems()
+		if total == 0 {
+			return "第 0 条 / 共 0 条"
+		}
+		_, start, end := pageBounds(total, page.Get(), pageSize.Get())
+		return fmt.Sprintf("第 %d–%d 条 / 共 %d 条", start+1, end, total)
+	}
+	return core.View{
+		TestID: "list-pagination",
+		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12, Wrap: core.Wrap},
+		Children: []core.Node{
+			core.Text{TestID: "page-range", ContentFunc: rangeText, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
+				ui.Tabs[int]{
+					Label: "每页条数", Value: pageSize.Get, OnChange: pageSize.Set,
+					Options: []ui.Option[int]{
+						{Value: 10, Label: "10 条", TestID: "page-size-10"},
+						{Value: 20, Label: "20 条", TestID: "page-size-20"},
+						{Value: 50, Label: "50 条", TestID: "page-size-50"},
+						{Value: 100, Label: "100 条", TestID: "page-size-100"},
+					},
+				},
+				ui.Pagination{
+					TestID: "item-pagination", Label: "待办列表分页", PreviousLabel: "上一页", NextLabel: "下一页",
+					Page: page.Get, TotalPages: totalPages, VisiblePages: 5, OnChange: page.Set,
+				},
+			}},
+		},
+	}
+}
+
+func paginateItems(items []domain.Item, page, pageSize int) ([]domain.Item, int, int) {
+	totalPages, start, end := pageBounds(len(items), page, pageSize)
+	return items[start:end], totalPages, start
+}
+
+func pageBounds(total, page, pageSize int) (totalPages, start, end int) {
+	pageSize = max(pageSize, 1)
+	totalPages = max(1, (total+pageSize-1)/pageSize)
+	page = min(max(page, 1), totalPages)
+	start = (page - 1) * pageSize
+	return totalPages, start, min(start+pageSize, total)
 }
 
 // listEntry 是列表行流的一行：项目分组头或一条事项。
@@ -324,16 +394,6 @@ func projectEntries(items []domain.Item) []listEntry {
 		out = append(out, rows...)
 	}
 	return out
-}
-
-func countItems(entries []listEntry) int {
-	total := 0
-	for _, entry := range entries {
-		if !entry.header {
-			total++
-		}
-	}
-	return total
 }
 
 // projectGroupHeader 是项目分组头：等宽项目名 + 条数，与参考页分组标签

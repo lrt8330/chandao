@@ -579,12 +579,17 @@ func TestWorkbenchVirtualizesLongLists(t *testing.T) {
 		}
 	}
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}})
-	if app.Exists("label:记录 499") {
-		t.Fatal("last row was built before it was visible")
+	app.Press("id:page-size-100")
+	app.Find("text:第 1–100 条 / 共 500 条")
+	if app.Exists("label:记录 99") || app.Exists("label:记录 100") {
+		t.Fatal("last or next-page row was built before it was visible")
 	}
 	app.Press("label:记录 0")
 	app.Key("end")
-	app.Find("label:记录 499")
+	app.Find("label:记录 99")
+	if app.Exists("label:记录 100") {
+		t.Fatal("next-page row was built after scrolling the current page")
+	}
 }
 
 func TestWorkbenchShowsHeaderAndKPIs(t *testing.T) {
@@ -869,7 +874,7 @@ func workbenchTestOptions(opts ...nsgotest.Option) []nsgotest.Option {
 	return append(options, opts...)
 }
 
-func TestWorkbenchGroupsThousandItemsByProject(t *testing.T) {
+func TestWorkbenchPaginatesThousandItemsByProject(t *testing.T) {
 	const total = 1000
 	items := make([]domain.Item, total)
 	projects := []string{"云平台", "移动端", "开放平台", "数据中台", "桌面端", "中台服务", "工具链", "官网", "小程序", "插件市场"}
@@ -886,15 +891,66 @@ func TestWorkbenchGroupsThousandItemsByProject(t *testing.T) {
 	}
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}})
 	app.Find("text:1000 条记录")
-	// 分组头按项目出现，首组在首屏可见；末行在滚动前不构建。
+	app.Find("text:第 1–10 条 / 共 1000 条")
 	app.Find("id:project-group-云平台")
-	if app.Exists("label:记录 1000") {
-		t.Fatal("last row was built before it was visible")
+	if app.Exists("label:记录 11") || app.Exists("label:记录 1000") {
+		t.Fatal("rows outside the first page were built")
 	}
-	app.Press("label:记录 1")
-	app.Key("end")
-	app.Find("label:记录 1000")
+	app.Press("label:下一页")
+	app.Find("text:第 11–20 条 / 共 1000 条")
+	app.Find("label:记录 11")
+	if app.Exists("label:记录 1") || app.Exists("label:记录 1000") {
+		t.Fatal("rows outside the second page were built")
+	}
+}
 
+func TestWorkbenchPaginationResetsForPageSizeAndFilters(t *testing.T) {
+	items := make([]domain.Item, 25)
+	for index := range items {
+		id := strconv.Itoa(index + 1)
+		items[index] = domain.Item{ID: id, Type: domain.ItemTask, Title: "记录 " + id, Project: "云平台", Status: "wait"}
+	}
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}})
+
+	app.Press("label:下一页")
+	app.Find("text:第 11–20 条 / 共 25 条")
+	app.Press("id:page-size-20")
+	app.Find("text:第 1–20 条 / 共 25 条")
+	app.Press("label:下一页")
+	app.Find("text:第 21–25 条 / 共 25 条")
+	app.Press("id:page-size-50")
+	app.Find("text:第 1–25 条 / 共 25 条")
+	app.Press("id:page-size-10")
+	app.Press("label:下一页")
+	app.Press("id:filter-bug")
+	app.Find("id:empty-state")
+	app.Find("text:第 0 条 / 共 0 条")
+	app.Press("id:filter-all")
+	app.Find("text:第 1–10 条 / 共 25 条")
+	app.Press("label:下一页")
+	app.Type("id:local-query", "记录 25")
+	app.Press("id:local-search")
+	app.Find("label:记录 25")
+	app.Find("text:第 1–1 条 / 共 1 条")
+}
+
+func TestPageBounds(t *testing.T) {
+	for _, tc := range []struct {
+		total, page, size, pages, start, end int
+	}{
+		{0, 1, 10, 1, 0, 0},
+		{25, 1, 10, 3, 0, 10},
+		{25, 2, 10, 3, 10, 20},
+		{25, 3, 10, 3, 20, 25},
+		{25, 99, 10, 3, 20, 25},
+		{25, 0, 10, 3, 0, 10},
+		{25, 1, 20, 2, 0, 20},
+	} {
+		pages, start, end := pageBounds(tc.total, tc.page, tc.size)
+		if pages != tc.pages || start != tc.start || end != tc.end {
+			t.Errorf("pageBounds(%d, %d, %d) = (%d, %d, %d), want (%d, %d, %d)", tc.total, tc.page, tc.size, pages, start, end, tc.pages, tc.start, tc.end)
+		}
+	}
 }
 
 func TestProjectEntriesKeepInterleavedProjectsTogether(t *testing.T) {

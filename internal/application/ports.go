@@ -8,6 +8,31 @@ import (
 	"chandao/zentaotray/internal/domain"
 )
 
+// ItemPage is one server-side page of assigned records. Total includes all
+// statuses because Zentao cannot cheaply count only unfinished assignments.
+type ItemPage struct {
+	Items    []domain.Item
+	Total    int
+	Page     int
+	PageSize int
+}
+
+// RecentItems is the lightweight polling result used for change notifications.
+type RecentItems struct {
+	Items  []domain.Item
+	Totals map[domain.ItemType]int
+}
+
+// RecentGateway fetches only the newest assigned records and per-type totals.
+type RecentGateway interface {
+	FetchRecentItems(ctx context.Context, limit int) (RecentItems, error)
+}
+
+// PageGateway fetches assigned records on demand. An empty kind means all types.
+type PageGateway interface {
+	FetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int) (ItemPage, error)
+}
+
 // ZentaoGateway provides authenticated access to the current user's assigned items.
 type ZentaoGateway interface {
 	Login(ctx context.Context) error

@@ -69,6 +69,23 @@ func (s *Service) Login(ctx context.Context) error {
 	return s.client.Login(ctx)
 }
 
+func (s *Service) fetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int, orderBy string) ([]domain.Item, int, error) {
+	body, err := s.client.FetchAssignedPage(ctx, string(kind), page, pageSize, orderBy)
+	if err != nil {
+		return nil, 0, fmt.Errorf("fetch assigned %s page %d: %w", kind, page, serviceError(err))
+	}
+	pageURL := s.client.BaseURL + assignedPagePathOrdered(string(kind), orderBy, page, pageSize)
+	items, err := parseUpdatedPage(body, pageURL, string(kind))
+	if err != nil && !errors.Is(err, ErrPaginationRequired) {
+		return nil, 0, fmt.Errorf("parse assigned %s page %d: %w", kind, page, serviceError(err))
+	}
+	total, err := AssignedPageTotal(body)
+	if err != nil {
+		return nil, 0, fmt.Errorf("parse assigned %s total: %w", kind, serviceError(err))
+	}
+	return items, total, nil
+}
+
 // FetchAssignedItemsUpdatedSince 增量抓取 lastEditedDate 晚于 since 的指派
 // 事项（含已完成状态，调用方据此从本地索引移除终结事项）。按
 // lastEditedDate 倒序翻页，出现整页均不晚于 since、或不足一页、或超出

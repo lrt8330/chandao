@@ -47,6 +47,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				SelectedKey:     selectedKey,
 				OnLogin:         runtime.login,
 				OnRefresh:       runtime.refresh,
+				OnLoadPage:      runtime.loadPage,
 				OnSettings:      runtime.updateSettings,
 				OnOpenURL:       runtime.openURL,
 				OnOpenReport:    runtime.openReport,

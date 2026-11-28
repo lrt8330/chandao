@@ -17,6 +17,27 @@ import (
 	"chandao/zentaotray/internal/domain"
 )
 
+func TestServiceFetchAssignedPageIncludesFinishedAndReturnsTotal(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.URL.Query().Get("recPerPage"); got != "10" {
+			t.Errorf("recPerPage = %q, want 10", got)
+		}
+		fmt.Fprint(w, serviceAssignedPage("task", 25, serviceTestItems(1, 10, "done")...))
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, total, err := NewService(client).fetchAssignedPage(context.Background(), domain.ItemTask, 1, 10, "id_desc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 25 || len(items) != 10 || items[0].Status != "done" {
+		t.Fatalf("items = %#v, total = %d", items, total)
+	}
+}
+
 func TestServiceAggregatesAllTaskAndBugPages(t *testing.T) {
 	var mu sync.Mutex
 	var requests []string

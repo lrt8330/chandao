@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"chandao/zentaotray/internal/application"
@@ -53,6 +54,7 @@ type workbenchRuntime struct {
 	controllerMu sync.Mutex
 	session      *accountSession
 	generation   uint64
+	pageRequest  atomic.Uint64
 }
 
 func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], selectedKey *core.Signal[string], showWindow func()) *workbenchRuntime {
@@ -252,6 +254,10 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 			}
 			next := applyRefresh(ui.WorkbenchData{PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true}, s.account, result)
 			next.SyncMode = s.syncMode()
+			next.Items = nil
+			next.Page = 1
+			next.PageSize = 10
+			next.PageLoading = true
 			if restoring {
 				// 持久化快照先展示，连接状态等首轮刷新回来再点亮。
 				next.Connected = false
@@ -293,6 +299,63 @@ func (r *workbenchRuntime) refresh() {
 				return
 			}
 			r.applyResult(account, result)
+		})
+	}()
+}
+
+func (r *workbenchRuntime) loadPage(kind domain.ItemType, page, pageSize int, done func(items []domain.Item, total int, errMessage string)) {
+	if r.data.Get().NeedsLogin {
+		done(nil, 0, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(nil, 0, "请先登录禅道账号。")
+		return
+	}
+	request := r.pageRequest.Add(1)
+	r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+		data.PageLoading = true
+		data.ErrorMessage = ""
+		return data
+	})
+	go func() {
+		r.opMu.Lock()
+		if !r.isCurrent(generation) || request != r.pageRequest.Load() {
+			r.opMu.Unlock()
+			return
+		}
+		result, err := controller.FetchAssignedPage(r.ctx, kind, page, pageSize)
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) || request != r.pageRequest.Load() {
+				return
+			}
+			if err != nil {
+				r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+					data.PageLoading = false
+					data.ErrorMessage = userMessage(err)
+					return data
+				})
+				done(nil, 0, userMessage(err))
+				return
+			}
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.Items = result.Items
+				data.Total = result.Total
+				data.Page = result.Page
+				data.PageSize = result.PageSize
+				data.PageLoading = false
+				data.ErrorMessage = ""
+				if kind != "" {
+					if data.Totals == nil {
+						data.Totals = make(map[domain.ItemType]int)
+					}
+					data.Totals[kind] = result.Total
+				}
+				return data
+			})
+			done(result.Items, result.Total, "")
 		})
 	}()
 }
@@ -458,6 +521,28 @@ func (r *workbenchRuntime) sessionMode() string {
 	return session.syncMode()
 }
 
+func mergeRecentItems(current []domain.Item, recent map[string]domain.Item) []domain.Item {
+	if len(current) == 0 {
+		return snapshotItems(recent)
+	}
+	merged := make([]domain.Item, len(current))
+	copy(merged, current)
+	for index := range merged {
+		if latest, ok := recent[merged[index].Key()]; ok {
+			merged[index] = latest
+		}
+	}
+	return merged
+}
+
+func cloneTotals(totals map[domain.ItemType]int) map[domain.ItemType]int {
+	cloned := make(map[domain.ItemType]int, len(totals))
+	for kind, total := range totals {
+		cloned[kind] = total
+	}
+	return cloned
+}
+
 func snapshotItems(items map[string]domain.Item) []domain.Item {
 	result := make([]domain.Item, 0, len(items))
 	for _, item := range items {
@@ -489,7 +574,11 @@ func applyRefresh(current ui.WorkbenchData, account string, result application.R
 	current.Connected = true
 	current.Loading = false
 	current.ErrorMessage = ""
-	current.Items = snapshotItemsIfChanged(current.Items, result.Snapshot.Items)
+	current.Items = mergeRecentItems(current.Items, result.Snapshot.Items)
+	current.Totals = cloneTotals(result.Snapshot.Totals)
+	if current.Total == 0 {
+		current.Total = current.Totals[domain.ItemTask] + current.Totals[domain.ItemBug] + current.Totals[domain.ItemStory]
+	}
 	current.Changes = result.Changes
 	current.LastSuccess = result.Snapshot.LastSuccess
 	current.PollSeconds = result.Snapshot.PollSeconds

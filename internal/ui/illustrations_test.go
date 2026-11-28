@@ -33,7 +33,7 @@ func TestInboxIllustrationUsesListEmptyState(t *testing.T) {
 	}
 	app.Press("id:filter-story")
 	app.Find("id:empty-list-art")
-	app.Find("text:没有符合当前筛选条件的记录")
+	app.Find("text:当前页没有符合筛选条件的记录")
 	app.Press("id:filter-task")
 	if app.Exists("id:empty-list-art") {
 		t.Fatal("illustration remains after clearing empty filter")

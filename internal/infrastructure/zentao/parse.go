@@ -105,6 +105,26 @@ type assignedSpec struct {
 	includeFinished bool
 }
 
+// AssignedPageTotal returns the server-reported number of assigned records.
+func AssignedPageTotal(body []byte) (int, error) {
+	decoded, err := decodeAssignedHTML(body)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", ErrUnexpectedStructure, err)
+	}
+	doc, err := html.Parse(bytes.NewReader(decoded))
+	if err != nil {
+		return 0, fmt.Errorf("%w: parse HTML: %w", ErrUnexpectedStructure, err)
+	}
+	metadata, err := readPaginationMetadata(doc)
+	if err != nil {
+		return 0, fmt.Errorf("%w: pagination metadata: %v", ErrUnexpectedStructure, err)
+	}
+	if !metadata.hasTotal {
+		return 0, fmt.Errorf("%w: recTotal missing", ErrUnexpectedStructure)
+	}
+	return metadata.total, nil
+}
+
 // HasMorePages reports whether recTotal exceeds recPerPage. It does not fetch
 // additional pages; callers must handle ErrPaginationRequired from the parsers.
 func HasMorePages(body []byte) (bool, error) {

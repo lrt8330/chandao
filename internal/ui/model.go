@@ -18,6 +18,11 @@ type WorkbenchData struct {
 	LastSuccess          time.Time
 	ErrorMessage         string
 	Items                []domain.Item
+	Totals               map[domain.ItemType]int
+	Total                int
+	Page                 int
+	PageSize             int
+	PageLoading          bool
 	Changes              []domain.Change
 	PollSeconds          int
 	NotificationsEnabled bool
@@ -32,6 +37,7 @@ type WorkbenchProps struct {
 	DataFunc     func() WorkbenchData
 	SelectedKey  *core.Signal[string]
 	OnRefresh    func()
+	OnLoadPage   func(kind domain.ItemType, page, pageSize int, done func(items []domain.Item, total int, errMessage string))
 	OnOpenURL    func(string)
 	OnLogin      func(account, password string)
 	OnSettings   func(pollSeconds int, notificationsEnabled bool, popupSeconds int)

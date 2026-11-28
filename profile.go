@@ -139,7 +139,14 @@ func recordSnapshot(parent context.Context, history *notifyhistory.Store, snapsh
 			point.BugsActive++
 		}
 	}
-	point.Total = len(snapshot.Items)
+	if len(snapshot.Totals) > 0 {
+		point.TasksTotal = snapshot.Totals[domain.ItemTask]
+		point.BugsActive = snapshot.Totals[domain.ItemBug]
+		point.Total = snapshot.Totals[domain.ItemTask] + snapshot.Totals[domain.ItemBug] + snapshot.Totals[domain.ItemStory]
+	} else {
+		point.TasksTotal = len(snapshot.Items)
+		point.Total = len(snapshot.Items)
+	}
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	_ = history.AppendSnapshot(ctx, snapshot.LastSuccess, point)

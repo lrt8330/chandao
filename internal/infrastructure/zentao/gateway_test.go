@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
 )
 
@@ -215,8 +218,8 @@ func startAPIGateway(t *testing.T, fake *fakeZentao) *Gateway {
 func TestGatewayPrefersAPIForReadsAndActions(t *testing.T) {
 	fake := &fakeZentao{}
 	gateway := startAPIGateway(t, fake)
-	if gateway.Mode() != ModeAPI {
-		t.Fatalf("mode = %q, want api", gateway.Mode())
+	if gateway.Mode() != ModeHybrid {
+		t.Fatalf("mode = %q, want hybrid", gateway.Mode())
 	}
 	items, err := gateway.FetchAssignedItems(context.Background())
 	if err != nil {
@@ -243,8 +246,8 @@ func TestGatewayPrefersAPIForReadsAndActions(t *testing.T) {
 func TestGatewayUsesZentao22AssignedAPIs(t *testing.T) {
 	fake := &fakeZentao{forceV22API: true}
 	gateway := startAPIGateway(t, fake)
-	if gateway.Mode() != ModeAPI {
-		t.Fatalf("mode = %q, want api", gateway.Mode())
+	if gateway.Mode() != ModeHybrid {
+		t.Fatalf("mode = %q, want hybrid", gateway.Mode())
 	}
 	items, err := gateway.FetchAssignedItems(context.Background())
 	if err != nil {
@@ -262,6 +265,74 @@ func TestGatewayUsesZentao22AssignedAPIs(t *testing.T) {
 		if item.Project != "Web" {
 			t.Fatalf("%s project = %q, want Web", item.Key(), item.Project)
 		}
+	}
+}
+
+func TestPageAcrossTypesFetchesOnlyIntersectingTypePages(t *testing.T) {
+	totals := map[domain.ItemType]int{domain.ItemBug: 2, domain.ItemStory: 3, domain.ItemTask: 20}
+	var calls []string
+	fetch := func(kind domain.ItemType, page, size int) (application.ItemPage, error) {
+		calls = append(calls, string(kind)+":"+strconv.Itoa(page)+":"+strconv.Itoa(size))
+		start := (page - 1) * size
+		end := min(start+size, totals[kind])
+		items := make([]domain.Item, 0, end-start)
+		for index := start; index < end; index++ {
+			id := strconv.Itoa(index + 1)
+			items = append(items, domain.Item{ID: id, Type: kind, Title: id, Status: "wait"})
+		}
+		return application.ItemPage{Items: items, Total: totals[kind], Page: page, PageSize: size}, nil
+	}
+	first, err := pageAcrossTypes(totals, 1, 10, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var firstKeys []string
+	for _, item := range first.Items {
+		firstKeys = append(firstKeys, item.Key())
+	}
+	wantFirst := []string{"bug:1", "bug:2", "story:1", "story:2", "story:3", "task:1", "task:2", "task:3", "task:4", "task:5"}
+	if !reflect.DeepEqual(firstKeys, wantFirst) {
+		t.Fatalf("first page keys = %v, want %v", firstKeys, wantFirst)
+	}
+	calls = nil
+	second, err := pageAcrossTypes(totals, 2, 10, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Items) != 10 || second.Items[0].Key() != "task:6" || second.Items[9].Key() != "task:15" {
+		t.Fatalf("second page = %#v", second.Items)
+	}
+	if !reflect.DeepEqual(calls, []string{"task:1:10", "task:2:10"}) {
+		t.Fatalf("second page fetches = %v, want task pages 1 and 2", calls)
+	}
+	calls = nil
+	third, err := pageAcrossTypes(totals, 3, 10, fetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(third.Items) != 5 || third.Items[0].Key() != "task:16" || third.Items[4].Key() != "task:20" {
+		t.Fatalf("third page = %#v", third.Items)
+	}
+	if !reflect.DeepEqual(calls, []string{"task:2:10"}) {
+		t.Fatalf("third page fetches = %v, want only task:2:10", calls)
+	}
+	calls = nil
+	smallTotals := map[domain.ItemType]int{domain.ItemBug: 2, domain.ItemTask: 3}
+	fetchSmall := func(kind domain.ItemType, page, size int) (application.ItemPage, error) {
+		calls = append(calls, string(kind)+":"+strconv.Itoa(page)+":"+strconv.Itoa(size))
+		items := make([]domain.Item, smallTotals[kind])
+		for index := range items {
+			id := strconv.Itoa(index + 1)
+			items[index] = domain.Item{ID: id, Type: kind, Title: id, Status: "wait"}
+		}
+		return application.ItemPage{Items: items, Total: smallTotals[kind], Page: page, PageSize: size}, nil
+	}
+	withoutStories, err := pageAcrossTypes(smallTotals, 1, 10, fetchSmall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(withoutStories.Items) != 5 || !reflect.DeepEqual(calls, []string{"bug:1:10", "task:1:10"}) {
+		t.Fatalf("zero-total type page = %#v, calls %v", withoutStories, calls)
 	}
 }
 
@@ -312,8 +383,8 @@ func TestGatewayFallsBackToWebActionWhenRouteMissing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := startAPIGateway(t, tc.fake)
-			if gateway.Mode() != ModeAPI {
-				t.Fatalf("mode = %q, want api", gateway.Mode())
+			if gateway.Mode() != ModeHybrid {
+				t.Fatalf("mode = %q, want hybrid", gateway.Mode())
 			}
 			if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start"); err != nil {
 				t.Fatalf("RunItemAction: %v", err)

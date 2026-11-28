@@ -24,7 +24,7 @@ const (
 	apiMaxPages      = 2000
 	apiOrderKey      = "orderBy"
 	apiOrderValue    = "lastEditedDate_desc"
-	apiProbePageSize = 100
+	apiProbePageSize = 1
 	maxAPIScanItems  = 20000
 )
 
@@ -365,6 +365,48 @@ func (a *APIClient) projectName(id string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.projectNames[id]
+}
+
+func (a *APIClient) fetchTaskPage(ctx context.Context, page, limit int, order string) ([]domain.Item, int, error) {
+	if page <= 0 || limit <= 0 || limit > 100 {
+		return nil, 0, fmt.Errorf("invalid task page request: page=%d limit=%d", page, limit)
+	}
+	query := url.Values{
+		"search": {"1"}, "assignedTo": {a.client.Account}, "total": {"0"},
+		"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(limit)}, "order": {order},
+	}
+	body, status, err := a.request(ctx, http.MethodGet, "api.php/v1/tasks", query, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	if status != http.StatusOK && status != http.StatusCreated {
+		return nil, 0, fmt.Errorf("fetch zentao api tasks page %d: status %d", page, status)
+	}
+	decoded, ok := decodeAPIItems(body, domain.ItemTask)
+	if !ok {
+		return nil, 0, fmt.Errorf("%w: api tasks page %d", ErrUnexpectedStructure, page)
+	}
+	var document struct {
+		Total int `json:"total"`
+	}
+	if err := json.Unmarshal(body, &document); err != nil {
+		return nil, 0, fmt.Errorf("%w: api tasks total", ErrUnexpectedStructure)
+	}
+	items, err := convertAPIItems(decoded, domain.ItemTask, a.client.BaseURL)
+	if err != nil {
+		return nil, 0, err
+	}
+	filtered := items[:0]
+	for index, item := range items {
+		if !strings.EqualFold(decoded[index].Assigned, a.client.Account) {
+			continue
+		}
+		if name := a.projectName(decoded[index].ProjectID); name != "" {
+			item.Project = name
+		}
+		filtered = append(filtered, item)
+	}
+	return filtered, document.Total, nil
 }
 
 func (a *APIClient) listQuery(endpoint apiEndpoint, page int) url.Values {

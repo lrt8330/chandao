@@ -69,19 +69,60 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	}, slices.Equal)
 	page := core.NewSignal(cx, 1)
 	pageSize := core.NewSignal(cx, 10)
+	serverPaged := props.OnLoadPage != nil
+	loggedIn := core.NewMemoFunc(cx, func() bool { return !props.data().NeedsLogin }, func(a, b bool) bool { return a == b })
+	requestPage := func(pageNumber, size int) {
+		if !serverPaged {
+			return
+		}
+		kind := domain.ItemType("")
+		if filter.Get() != itemFilterAll {
+			kind = domain.ItemType(filter.Get())
+		}
+		props.OnLoadPage(kind, pageNumber, size, func(items []domain.Item, total int, errMessage string) {
+			if errMessage != "" {
+				return
+			}
+			page.Set(pageNumber)
+		})
+	}
+	totalItems := func() int {
+		if !serverPaged {
+			return len(filteredItems.Get())
+		}
+		data := props.data()
+		if filter.Get() == itemFilterAll {
+			if data.Total > 0 {
+				return data.Total
+			}
+			return data.Totals[domain.ItemTask] + data.Totals[domain.ItemBug] + data.Totals[domain.ItemStory]
+		}
+		return data.Totals[domain.ItemType(filter.Get())]
+	}
 	cx.Effect(func() {
+		loggedIn.Get()
 		filter.Get()
-		changesOnly.Get()
-		browse.query.Get()
-		browse.project.Get()
-		pageSize.Get()
 		page.Set(1)
+		if serverPaged && loggedIn.Get() {
+			core.Untracked(cx, func() bool { requestPage(1, pageSize.Get()); return true })
+		}
 	})
+	if !serverPaged {
+		cx.Effect(func() {
+			changesOnly.Get()
+			browse.query.Get()
+			browse.project.Get()
+			page.Set(1)
+		})
+	}
 	cx.Effect(func() {
-		totalPages, _, _ := pageBounds(len(filteredItems.Get()), page.Get(), pageSize.Get())
+		totalPages, _, _ := pageBounds(totalItems(), page.Get(), pageSize.Get())
 		page.Set(min(max(page.Get(), 1), totalPages))
 	})
 	pageItems := core.NewMemoFunc(cx, func() []domain.Item {
+		if serverPaged {
+			return filteredItems.Get()
+		}
 		items, _, _ := paginateItems(filteredItems.Get(), page.Get(), pageSize.Get())
 		return items
 	}, slices.Equal)
@@ -89,6 +130,10 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		return projectEntries(pageItems.Get())
 	}, slices.Equal)
 	kpis := core.NewMemo(cx, func() kpiCounts { return workbenchKPIs(props.data()) })
+	var loadPage func(int, int)
+	if serverPaged {
+		loadPage = requestPage
+	}
 
 	// 确认框与详情必须读取同一份、未经过列表筛选的最新选中事项。
 	selectedItem := core.NewMemo(cx, func() domain.Item {
@@ -126,7 +171,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, func() int { return len(filteredItems.Get()) }, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse)
+					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse)
 				},
 			},
 		},
@@ -173,7 +218,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -187,17 +232,17 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 	})
 	wide := core.NewMemo(cx, func() bool { return cx.Env().Window().Width >= 900 })
 	emptyMessage := func() string {
-		if len(props.data().Items) == 0 {
-			return "暂无指派给我的事项"
+		if loadPage == nil && len(props.data().Items) == 0 || loadPage != nil && totalItems() == 0 {
+			return "暂无指派给我的记录"
 		}
-		return "没有符合当前筛选条件的记录"
+		return "当前页没有符合筛选条件的记录"
 	}
 	initialLoad := func() bool {
 		data := props.data()
-		return data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0
+		return len(entries()) == 0 && (data.PageLoading || data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0)
 	}
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		list := workbenchList(cx, entries, totalItems, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data)
+		list := workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data)
 		if !wide.Get() {
 			return core.View{
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
@@ -222,7 +267,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 	})
 }
 
-func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData) core.Node {
+func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{
 		TestID: "list-panel",
@@ -234,7 +279,7 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
 				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 					core.Icon{SVG: lucide.ListTodo(), Label: "", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},
-					core.Text{Content: "待办列表", Style: ui.TypeTitle},
+					core.Text{Content: "指派记录", Style: ui.TypeTitle},
 				}},
 				core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 条记录", totalItems()) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 			}},
@@ -248,6 +293,9 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 				}
 				if q := browse.query.Get(); q != "" {
 					scope += " · 搜索：" + q
+				}
+				if loadPage != nil {
+					scope += " · 搜索/项目仅筛选当前页"
 				}
 				return scope
 			}, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
@@ -309,13 +357,36 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					})
 				},
 			},
-			workbenchPagination(cx, totalItems, page, pageSize),
+			workbenchPagination(cx, totalItems, loadPage, page, pageSize, data),
 		},
 	}
 }
 
-func workbenchPagination(cx *core.Scope, totalItems func() int, page, pageSize *core.Signal[int]) core.Node {
+func workbenchPagination(cx *core.Scope, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], data func() WorkbenchData) core.Node {
 	colors := ui.ColorsOf(cx)
+	changePage := func(next int) {
+		if data().PageLoading {
+			return
+		}
+		if loadPage != nil {
+			loadPage(next, pageSize.Get())
+			return
+		}
+		page.Set(next)
+	}
+	changeSize := func(size int) {
+		if data().PageLoading {
+			return
+		}
+		if loadPage != nil {
+			pageSize.Set(size)
+			page.Set(1)
+			loadPage(1, size)
+			return
+		}
+		pageSize.Set(size)
+		page.Set(1)
+	}
 	totalPages := func() int {
 		pages, _, _ := pageBounds(totalItems(), 1, pageSize.Get())
 		return pages
@@ -335,7 +406,7 @@ func workbenchPagination(cx *core.Scope, totalItems func() int, page, pageSize *
 			core.Text{TestID: "page-range", ContentFunc: rangeText, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 				ui.Tabs[int]{
-					Label: "每页条数", Value: pageSize.Get, OnChange: pageSize.Set,
+					Label: "每页条数", Value: pageSize.Get, OnChange: changeSize,
 					Options: []ui.Option[int]{
 						{Value: 10, Label: "10 条", TestID: "page-size-10"},
 						{Value: 20, Label: "20 条", TestID: "page-size-20"},
@@ -345,7 +416,7 @@ func workbenchPagination(cx *core.Scope, totalItems func() int, page, pageSize *
 				},
 				ui.Pagination{
 					TestID: "item-pagination", Label: "待办列表分页", PreviousLabel: "上一页", NextLabel: "下一页",
-					Page: page.Get, TotalPages: totalPages, VisiblePages: 5, OnChange: page.Set,
+					Page: page.Get, TotalPages: totalPages, VisiblePages: 5, OnChange: changePage, Disabled: func() bool { return data().PageLoading },
 				},
 			}},
 		},
@@ -482,7 +553,7 @@ func typePill(cx *core.Scope, itemType domain.ItemType) core.Node {
 }
 
 type kpiCounts struct {
-	tasks, bugs, stories, added, statusChanges int
+	total, tasks, bugs, stories, added, statusChanges int
 }
 
 func workbenchKPIs(data WorkbenchData) kpiCounts {
@@ -503,6 +574,12 @@ func workbenchKPIs(data WorkbenchData) kpiCounts {
 			}
 		}
 	}
+	if len(data.Totals) > 0 {
+		counts.tasks = data.Totals[domain.ItemTask]
+		counts.bugs = data.Totals[domain.ItemBug]
+		counts.stories = data.Totals[domain.ItemStory]
+	}
+	counts.total = counts.tasks + counts.bugs + counts.stories
 	for _, change := range data.Changes {
 		switch change.Kind {
 		case domain.ChangeNew:
@@ -542,6 +619,8 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 		switch props.data().SyncMode {
 		case "api":
 			return "已连接 · API 同步"
+		case "hybrid":
+			return "已连接 · API + 网页"
 		case "web":
 			return "已连接 · 网页抓取"
 		}
@@ -639,11 +718,11 @@ func workbenchSummary(cx *core.Scope, kpis func() kpiCounts) core.Node {
 		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap, MinWidth: core.Pt(0), FlexShrink: 1}, Children: nodes}
 	}
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Wrap: core.Wrap, Gap: 12, Padding: core.Symmetric(10, 16)}, StyleFunc: func() core.Style { return paperSurface(cx) }, Children: []core.Node{
-		group(ui.Tooltip{Text: "当前指派给我、尚未完结的事项", Trigger: monoCap(cx, "我的待办", colors.Muted)},
-			core.Text{TestID: "kpi-open-value", ContentFunc: func() string { k := kpis(); return strconv.Itoa(k.tasks + k.stories + k.bugs) }, Style: ui.TypeHeading, StyleFunc: ui.Colored(colors.Accent)},
-			anchorStat(cx, "未完成任务", func() int { return kpis().tasks }, "kpi-tasks-value"),
-			anchorStat(cx, "需求", func() int { return kpis().stories }, "kpi-stories-value"),
-			anchorStat(cx, "未解决 Bug", func() int { return kpis().bugs }, "kpi-bugs-value")),
+		group(ui.Tooltip{Text: "当前指派给我的全部记录，包含已完结事项", Trigger: monoCap(cx, "指派记录", colors.Muted)},
+			core.Text{TestID: "kpi-open-value", ContentFunc: func() string { k := kpis(); return strconv.Itoa(k.total) }, Style: ui.TypeHeading, StyleFunc: ui.Colored(colors.Accent)},
+			anchorStat(cx, "指派任务", func() int { return kpis().tasks }, "kpi-tasks-value"),
+			anchorStat(cx, "指派需求", func() int { return kpis().stories }, "kpi-stories-value"),
+			anchorStat(cx, "指派 Bug", func() int { return kpis().bugs }, "kpi-bugs-value")),
 		group(ui.Tooltip{Text: "相对上次刷新的变化；可用「仅看本轮变化」查看明细", Trigger: monoCap(cx, "本轮动态", colors.Muted)},
 			anchorStat(cx, "新增", func() int { return kpis().added }, "kpi-new-value"),
 			anchorStat(cx, "状态变化", func() int { return kpis().statusChanges }, "kpi-status-value")),

@@ -184,6 +184,18 @@ func dtableAssignedPage(total, perPage int, records ...string) string {
 	return `<div zui-create-dtable="` + html.EscapeString(config) + `"></div>`
 }
 
+func TestAssignedPageTotalReadsInputAndDtableMetadata(t *testing.T) {
+	for _, body := range []string{
+		`<input id="recTotal" value="16"><input id="recPerPage" value="1"><table id="tasktable"></table>`,
+		dtableAssignedPage(16, 1),
+	} {
+		total, err := AssignedPageTotal([]byte(body))
+		if err != nil || total != 16 {
+			t.Fatalf("AssignedPageTotal() = %d, %v, want 16", total, err)
+		}
+	}
+}
+
 func TestParseAssignedTasksLegacy(t *testing.T) {
 	body := readAssignedFixture(t, "assigned_tasks_legacy.html")
 	got, err := ParseAssignedTasks(body, assignedTasksPageURL)

@@ -17,6 +17,7 @@ var (
 	ErrStateLoad                 = errors.New("load application state")
 	ErrInvalidSettings           = errors.New("invalid settings")
 	ErrItemChanged               = errors.New("item no longer exists or its status changed")
+	ErrPageUnsupported           = errors.New("gateway does not support on-demand pages")
 )
 
 // RefreshResult is the snapshot and changes produced by a successful refresh.
@@ -39,6 +40,7 @@ const (
 	persistEveryIncremental       = 10
 	errorRetryInterval            = time.Minute
 	resourceRetryInterval         = 5 * time.Minute
+	recentItemLimit               = 10
 )
 
 // syncSafetyMargin 覆盖禅道时间戳精度与时钟偏差。
@@ -59,6 +61,7 @@ type Controller struct {
 	cancel          context.CancelFunc
 	done            chan struct{}
 	settingsChanged chan struct{}
+	pageCache       map[string]ItemPage
 }
 
 // NewController loads the persisted baseline before polling can begin.
@@ -76,6 +79,7 @@ func NewController(ctx context.Context, gateway ZentaoGateway, store SnapshotSto
 		notifier:        notifier,
 		snapshot:        snapshot,
 		settingsChanged: make(chan struct{}, 1),
+		pageCache:       make(map[string]ItemPage),
 	}, nil
 }
 
@@ -244,7 +248,19 @@ func (c *Controller) CurrentSnapshot() Snapshot {
 	for key, item := range c.snapshot.Items {
 		snapshot.Items[key] = item
 	}
+	snapshot.Totals = make(map[domain.ItemType]int, len(c.snapshot.Totals))
+	for kind, total := range c.snapshot.Totals {
+		snapshot.Totals[kind] = total
+	}
 	return snapshot
+}
+
+func (c *Controller) clearPageCacheLocked() {
+	c.pageCache = make(map[string]ItemPage)
+}
+
+func pageCacheKey(kind domain.ItemType, page, pageSize int) string {
+	return fmt.Sprintf("%s:%d:%d", kind, page, pageSize)
 }
 
 // Refresh fetches assigned items and persists a new baseline before reporting
@@ -263,6 +279,10 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 			return RefreshResult{}, fmt.Errorf("login: %w", err)
 		}
 		c.loggedIn = true
+	}
+
+	if recent, ok := c.gateway.(RecentGateway); ok {
+		return c.refreshRecentLocked(ctx, recent)
 	}
 
 	useIncremental := c.snapshot.Initialized && !c.shouldReconcileNow()
@@ -380,6 +400,160 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 	return RefreshResult{Snapshot: snapshot, Changes: changes}, nil
 }
 
+func (c *Controller) refreshRecentLocked(ctx context.Context, gateway RecentGateway) (RefreshResult, error) {
+	result, err := gateway.FetchRecentItems(ctx, recentItemLimit)
+	if errors.Is(err, ErrSessionExpired) {
+		c.loggedIn = false
+		if err := c.gateway.Login(ctx); err != nil {
+			c.refreshMu.Unlock()
+			return RefreshResult{}, fmt.Errorf("re-login: %w", err)
+		}
+		c.loggedIn = true
+		result, err = gateway.FetchRecentItems(ctx, recentItemLimit)
+		if errors.Is(err, ErrSessionExpired) {
+			c.loggedIn = false
+		}
+	}
+	if err != nil {
+		c.refreshMu.Unlock()
+		return RefreshResult{}, fmt.Errorf("fetch recent items: %w", err)
+	}
+
+	current := make(map[string]domain.Item, len(result.Items))
+	for _, item := range result.Items {
+		current[item.Key()] = item
+	}
+	changes := domain.DetectChanges(c.snapshot.Items, current, !c.snapshot.Initialized)
+	merged := make(map[string]domain.Item, len(c.snapshot.Items)+len(current))
+	for key, item := range c.snapshot.Items {
+		merged[key] = item
+	}
+	for key, item := range current {
+		merged[key] = item
+	}
+	if len(merged) > maxSnapshotItems {
+		c.refreshMu.Unlock()
+		return RefreshResult{}, ErrSnapshotTooLarge
+	}
+
+	totals := make(map[domain.ItemType]int, len(result.Totals))
+	for kind, total := range result.Totals {
+		totals[kind] = total
+	}
+	totalsChanged := len(totals) != len(c.snapshot.Totals)
+	if !totalsChanged {
+		for kind, total := range totals {
+			if c.snapshot.Totals[kind] != total {
+				totalsChanged = true
+				break
+			}
+		}
+	}
+	if len(changes) > 0 || totalsChanged {
+		c.clearPageCacheLocked()
+	}
+	snapshot := c.snapshot
+	snapshot.Items = merged
+	snapshot.Totals = totals
+	snapshot.LastSuccess = time.Now()
+	snapshot.Initialized = true
+	c.reconciles++
+	if err := snapshot.Validate(); err != nil {
+		c.refreshMu.Unlock()
+		return RefreshResult{}, err
+	}
+	if len(changes) > 0 || totalsChanged || c.reconciles%persistEveryIncremental == 0 {
+		if err := c.store.Save(ctx, snapshot); err != nil {
+			c.refreshMu.Unlock()
+			return RefreshResult{}, fmt.Errorf("save snapshot: %w", err)
+		}
+	}
+	c.snapshot = snapshot
+	onSnapshot, onChanges := c.onSnapshot, c.onChanges
+	c.refreshMu.Unlock()
+	if onSnapshot != nil {
+		onSnapshot(snapshot)
+	}
+	if len(changes) > 0 {
+		if onChanges != nil {
+			onChanges(ctx, changes)
+		}
+		if snapshot.NotificationsEnabled && c.notifier != nil {
+			c.notifier.Notify(ctx, changes)
+		}
+	}
+	return RefreshResult{Snapshot: snapshot, Changes: changes}, nil
+}
+
+// FetchAssignedPage loads one page on demand and adds it to the local cache so
+// detail views and write-action freshness checks keep working.
+func (c *Controller) FetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int) (ItemPage, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return ItemPage{}, err
+	}
+	if page <= 0 || pageSize <= 0 || pageSize > 100 {
+		return ItemPage{}, fmt.Errorf("invalid page request: page=%d size=%d", page, pageSize)
+	}
+	gateway, ok := c.gateway.(PageGateway)
+	if !ok {
+		return ItemPage{}, ErrPageUnsupported
+	}
+	if !c.loggedIn {
+		if err := c.gateway.Login(ctx); err != nil {
+			return ItemPage{}, fmt.Errorf("login: %w", err)
+		}
+		c.loggedIn = true
+	}
+	key := pageCacheKey(kind, page, pageSize)
+	if cached, ok := c.pageCache[key]; ok {
+		cached.Items = append([]domain.Item(nil), cached.Items...)
+		return cached, nil
+	}
+	result, err := gateway.FetchAssignedPage(ctx, kind, page, pageSize)
+	if errors.Is(err, ErrSessionExpired) {
+		c.loggedIn = false
+		if err := c.gateway.Login(ctx); err != nil {
+			return ItemPage{}, fmt.Errorf("re-login: %w", err)
+		}
+		c.loggedIn = true
+		result, err = gateway.FetchAssignedPage(ctx, kind, page, pageSize)
+		if errors.Is(err, ErrSessionExpired) {
+			c.loggedIn = false
+		}
+	}
+	if err != nil {
+		return ItemPage{}, err
+	}
+	merged := make(map[string]domain.Item, len(c.snapshot.Items)+len(result.Items))
+	for key, item := range c.snapshot.Items {
+		merged[key] = item
+	}
+	for _, item := range result.Items {
+		merged[item.Key()] = item
+	}
+	if len(merged) > maxSnapshotItems {
+		return ItemPage{}, ErrSnapshotTooLarge
+	}
+	snapshot := c.snapshot
+	snapshot.Items = merged
+	if kind != "" {
+		totals := make(map[domain.ItemType]int, len(snapshot.Totals)+1)
+		for itemType, total := range snapshot.Totals {
+			totals[itemType] = total
+		}
+		totals[kind] = result.Total
+		snapshot.Totals = totals
+	}
+	c.snapshot = snapshot
+	result.Items = append([]domain.Item(nil), result.Items...)
+	c.pageCache[key] = result
+	cached := result
+	cached.Items = append([]domain.Item(nil), result.Items...)
+	return cached, nil
+}
+
 // fetchAllAssigned 处理登录、会话过期重试与全量抓取。
 func (c *Controller) fetchAllAssigned(ctx context.Context) ([]domain.Item, error) {
 	items, err := c.gateway.FetchAssignedItems(ctx)
@@ -432,5 +606,6 @@ func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action
 	if err != nil {
 		return fmt.Errorf("run %s %s: %w", item.Key(), action, err)
 	}
+	c.clearPageCacheLocked()
 	return nil
 }

@@ -180,14 +180,14 @@ func TestWorkbenchShowsEmptyStates(t *testing.T) {
 	t.Run("no assigned items", func(t *testing.T) {
 		app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true}})
 		app.Find("id:empty-state")
-		app.Find("text:暂无指派给我的事项")
+		app.Find("text:暂无指派给我的记录")
 	})
 
 	t.Run("no filter matches", func(t *testing.T) {
 		app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()[:1]}})
 		app.Press("id:filter-bug")
 		app.Find("id:empty-state")
-		app.Find("text:没有符合当前筛选条件的记录")
+		app.Find("text:当前页没有符合筛选条件的记录")
 	})
 }
 
@@ -622,8 +622,10 @@ func TestWorkbenchShowsHeaderAndKPIs(t *testing.T) {
 	app.Find("text:rt.liang")
 	app.Find("text:已连接")
 	app.Find("text:上次刷新 2026-11-27 18:30")
-	for _, label := range []string{"我的待办", "本轮动态", "未完成任务", "未解决 Bug", "状态变化"} {
-		app.Find("text:" + label)
+	for _, label := range []string{"指派记录", "本轮动态", "指派任务", "指派 Bug", "状态变化"} {
+		if !app.Exists("text:" + label) {
+			t.Errorf("missing label %q", label)
+		}
 	}
 	for id, want := range map[string]string{
 		"kpi-open-value":   "2",
@@ -932,6 +934,80 @@ func TestWorkbenchPaginationResetsForPageSizeAndFilters(t *testing.T) {
 	app.Press("id:local-search")
 	app.Find("label:记录 25")
 	app.Find("text:第 1–1 条 / 共 1 条")
+}
+
+func TestWorkbenchRequestsServerPages(t *testing.T) {
+	var data *core.Signal[WorkbenchData]
+	var calls []string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{
+			Connected: true,
+			Totals:    map[domain.ItemType]int{domain.ItemTask: 25, domain.ItemBug: 2},
+			Total:     27,
+		}, nil)
+		return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}, Children: []core.Node{
+			Workbench(cx, WorkbenchProps{
+				DataFunc: data.Get,
+				OnLoadPage: func(kind domain.ItemType, page, size int, done func([]domain.Item, int, string)) {
+					calls = append(calls, string(kind)+":"+strconv.Itoa(page)+":"+strconv.Itoa(size))
+					itemType := domain.ItemType(kind)
+					if itemType == "" {
+						itemType = domain.ItemTask
+					}
+					total := 25
+					if itemType == domain.ItemBug {
+						total = 2
+					}
+					start := (page - 1) * size
+					end := min(start+size, total)
+					items := make([]domain.Item, 0, end-start)
+					for index := start; index < end; index++ {
+						id := strconv.Itoa(index + 1)
+						items = append(items, domain.Item{ID: id, Type: itemType, Title: "按页记录 " + id, Status: "wait"})
+					}
+					next := data.Get()
+					next.Items = items
+					next.Page = page
+					next.PageSize = size
+					next.PageLoading = false
+					if kind == "" {
+						next.Total = 27
+					} else {
+						next.Total = total
+					}
+					data.Set(next)
+					done(items, total, "")
+				},
+			}),
+		}}
+	}, workbenchTestOptions()...)
+	app.Settle()
+
+	if len(calls) != 1 || calls[0] != ":1:10" {
+		t.Fatalf("initial page calls = %v, want [:1:10]", calls)
+	}
+	app.Find("text:第 1–10 条 / 共 27 条")
+	app.Find("label:按页记录 1")
+	if app.Exists("label:按页记录 11") {
+		t.Fatal("server returned a row outside the requested page")
+	}
+	app.Press("label:下一页")
+	if len(calls) != 2 || calls[1] != ":2:10" {
+		t.Fatalf("next page calls = %v, want second call :2:10", calls)
+	}
+	app.Find("text:第 11–20 条 / 共 27 条")
+	app.Find("label:按页记录 11")
+	app.Press("id:page-size-20")
+	if len(calls) != 3 || calls[2] != ":1:20" {
+		t.Fatalf("page-size calls = %v, want third call :1:20", calls)
+	}
+	app.Find("text:第 1–20 条 / 共 27 条")
+	app.Press("id:filter-bug")
+	if len(calls) != 4 || calls[3] != "bug:1:20" {
+		t.Fatalf("filter calls = %v, want fourth call bug:1:20", calls)
+	}
+	app.Find("text:第 1–2 条 / 共 2 条")
+	app.Find("label:按页记录 1")
 }
 
 func TestPageBounds(t *testing.T) {

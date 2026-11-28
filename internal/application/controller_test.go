@@ -110,10 +110,85 @@ func (g *fakeGateway) FetchAssignedItems(ctx context.Context) ([]domain.Item, er
 	return items, err
 }
 
+type fakeLazyGateway struct {
+	*fakeGateway
+	recent      application.RecentItems
+	recentCalls int
+	page        application.ItemPage
+	pageCalls   int
+	lastKind    domain.ItemType
+	lastPage    int
+	lastSize    int
+}
+
+func (g *fakeLazyGateway) FetchRecentItems(ctx context.Context, limit int) (application.RecentItems, error) {
+	g.recentCalls++
+	return g.recent, nil
+}
+
+func (g *fakeLazyGateway) FetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int) (application.ItemPage, error) {
+	g.pageCalls++
+	g.lastKind, g.lastPage, g.lastSize = kind, page, pageSize
+	return g.page, nil
+}
+
 func (g *fakeGateway) counts() (int, int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.loginCalls, g.fetchCalls
+}
+
+func TestControllerUsesLightweightPollingAndOnDemandPages(t *testing.T) {
+	oldTask := testItem("1", domain.ItemTask, "doing")
+	updatedTask := oldTask
+	updatedTask.Status = "done"
+	newBug := testItem("2", domain.ItemBug, "active")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(oldTask)
+	gateway := &fakeLazyGateway{
+		fakeGateway: &fakeGateway{},
+		recent: application.RecentItems{
+			Items:  []domain.Item{updatedTask, newBug},
+			Totals: map[domain.ItemType]int{domain.ItemTask: 5, domain.ItemBug: 2, domain.ItemStory: 1},
+		},
+		page: application.ItemPage{Items: []domain.Item{testItem("3", domain.ItemStory, "active")}, Total: 1, Page: 2, PageSize: 20},
+	}
+	store := &fakeStore{snapshot: snapshot}
+	notifier := &fakeNotifier{}
+	controller, err := application.NewController(context.Background(), gateway, store, notifier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := controller.Refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gateway.recentCalls != 1 || gateway.fetchCalls != 0 || gateway.updatedCalls != 0 {
+		t.Fatalf("recent/full/incremental calls = %d/%d/%d, want 1/0/0", gateway.recentCalls, gateway.fetchCalls, gateway.updatedCalls)
+	}
+	if len(result.Changes) != 2 || result.Snapshot.Totals[domain.ItemTask] != 5 {
+		t.Fatalf("result = %#v, want two changes and totals", result)
+	}
+	if result.Snapshot.Items[oldTask.Key()] != updatedTask || result.Snapshot.Items[newBug.Key()] != newBug {
+		t.Fatalf("recent items were not merged into the cache: %#v", result.Snapshot.Items)
+	}
+	page, err := controller.FetchAssignedPage(context.Background(), domain.ItemStory, 2, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gateway.pageCalls != 1 || gateway.lastKind != domain.ItemStory || gateway.lastPage != 2 || gateway.lastSize != 20 {
+		t.Fatalf("page request = %#v", gateway)
+	}
+	if len(page.Items) != 1 || controller.CurrentSnapshot().Items["story:3"].ID != "3" {
+		t.Fatalf("page was not cached: %#v", page)
+	}
+	if _, err := controller.FetchAssignedPage(context.Background(), domain.ItemStory, 2, 20); err != nil {
+		t.Fatal(err)
+	}
+	if gateway.pageCalls != 1 {
+		t.Fatalf("page calls = %d, want cached page to avoid a second request", gateway.pageCalls)
+	}
 }
 
 type fakeStore struct {
@@ -175,6 +250,11 @@ func cloneSnapshot(snapshot application.Snapshot) application.Snapshot {
 		items[key] = item
 	}
 	snapshot.Items = items
+	totals := make(map[domain.ItemType]int, len(snapshot.Totals))
+	for kind, total := range snapshot.Totals {
+		totals[kind] = total
+	}
+	snapshot.Totals = totals
 	return snapshot
 }
 

@@ -467,13 +467,29 @@ func snapshotItems(items map[string]domain.Item) []domain.Item {
 	return result
 }
 
+func snapshotItemsIfChanged(current []domain.Item, items map[string]domain.Item) []domain.Item {
+	if len(current) == len(items) {
+		unchanged := true
+		for _, item := range current {
+			if latest, ok := items[item.Key()]; !ok || latest != item {
+				unchanged = false
+				break
+			}
+		}
+		if unchanged {
+			return current
+		}
+	}
+	return snapshotItems(items)
+}
+
 func applyRefresh(current ui.WorkbenchData, account string, result application.RefreshResult) ui.WorkbenchData {
 	current.Account = account
 	current.NeedsLogin = false
 	current.Connected = true
 	current.Loading = false
 	current.ErrorMessage = ""
-	current.Items = snapshotItems(result.Snapshot.Items)
+	current.Items = snapshotItemsIfChanged(current.Items, result.Snapshot.Items)
 	current.Changes = result.Changes
 	current.LastSuccess = result.Snapshot.LastSuccess
 	current.PollSeconds = result.Snapshot.PollSeconds
@@ -490,21 +506,22 @@ func requiresRelogin(err error) bool {
 }
 
 const (
-	secureReadMessage     = "无法读取安全存储中的登录凭据，请重新登录。"
-	secureSaveMessage     = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
-	stateLoadMessage      = "本地状态文件读取失败，请检查数据目录后重试。"
-	stateSaveMessage      = "本地状态保存失败，请检查数据目录的写入权限。"
-	loginMessage          = "账号或密码不正确，请检查后重试。"
-	sessionMessage        = "禅道登录已过期，请重新登录。"
-	parseMessage          = "禅道页面数据解析失败，请稍后重试或联系管理员。"
-	networkMessage        = "网络连接异常或禅道暂时不可用，请稍后重试。"
-	settingsMessage       = "设置无效，轮询间隔必须为 30 到 300 秒。"
-	cancelledMessage      = "操作已取消，请重试。"
-	baseURLMessage        = "禅道服务地址配置无效，请联系管理员。"
-	responseSizeMessage   = "禅道返回的数据过大，请稍后重试。"
-	actionUnknownMessage  = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
-	actionRejectedMessage = "禅道未接受此操作，请检查事项状态和表单要求。"
-	itemChangedMessage    = "事项状态已变化，请刷新后重新选择操作。"
+	secureReadMessage       = "无法读取安全存储中的登录凭据，请重新登录。"
+	secureSaveMessage       = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
+	stateLoadMessage        = "本地状态文件读取失败，请检查数据目录后重试。"
+	stateSaveMessage        = "本地状态保存失败，请检查数据目录的写入权限。"
+	loginMessage            = "账号或密码不正确，请检查后重试。"
+	sessionMessage          = "禅道登录已过期，请重新登录。"
+	parseMessage            = "禅道页面数据解析失败，请稍后重试或联系管理员。"
+	networkMessage          = "网络连接异常或禅道暂时不可用，请稍后重试。"
+	settingsMessage         = "设置无效，轮询间隔必须为 30 到 300 秒。"
+	cancelledMessage        = "操作已取消，请重试。"
+	baseURLMessage          = "禅道服务地址配置无效，请联系管理员。"
+	responseSizeMessage     = "禅道返回的数据过大，请稍后重试。"
+	snapshotTooLargeMessage = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
+	actionUnknownMessage    = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
+	actionRejectedMessage   = "禅道未接受此操作，请检查事项状态和表单要求。"
+	itemChangedMessage      = "事项状态已变化，请刷新后重新选择操作。"
 )
 
 // userMessage maps internal failures to fixed Chinese text. Raw errors can
@@ -546,6 +563,9 @@ func userMessage(err error) string {
 	}
 	if errors.Is(err, zentao.ErrResponseTooLarge) {
 		return responseSizeMessage
+	}
+	if errors.Is(err, application.ErrSnapshotTooLarge) || errors.Is(err, zentao.ErrSnapshotTooLarge) {
+		return snapshotTooLargeMessage
 	}
 	if isStateSaveFailure(err) {
 		return stateSaveMessage

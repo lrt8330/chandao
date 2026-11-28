@@ -285,6 +285,22 @@ func TestSnapshotItemsSortsByStableKey(t *testing.T) {
 	}
 }
 
+func TestSnapshotItemsIfChangedReusesUnchangedSlice(t *testing.T) {
+	items := []domain.Item{{ID: "1", Type: domain.ItemTask, Title: "任务", Status: "doing"}}
+	byKey := map[string]domain.Item{items[0].Key(): items[0]}
+	got := snapshotItemsIfChanged(items, byKey)
+	if len(got) != 1 || &got[0] != &items[0] {
+		t.Fatal("unchanged snapshot did not reuse the existing slice")
+	}
+
+	updated := items[0]
+	updated.Status = "pause"
+	got = snapshotItemsIfChanged(items, map[string]domain.Item{updated.Key(): updated})
+	if len(got) != 1 || got[0].Status != "pause" {
+		t.Fatalf("changed snapshot = %#v, want updated item", got)
+	}
+}
+
 func TestApplyRefreshUpdatesWorkbenchData(t *testing.T) {
 	lastSuccess := time.Date(2026, 11, 27, 20, 0, 0, 0, time.Local)
 	item := domain.Item{ID: "7", Type: domain.ItemBug, Title: "登录后白屏", Status: "active"}
@@ -328,6 +344,7 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "parse", err: fmt.Errorf("page 1: %w", zentao.ErrUnexpectedStructure), want: parseMessage},
 		{name: "login response parse", err: errors.New("invalid zentao login response"), want: parseMessage},
 		{name: "response size", err: fmt.Errorf("fetch: %w", zentao.ErrResponseTooLarge), want: responseSizeMessage},
+		{name: "snapshot too large", err: fmt.Errorf("fetch: %w", application.ErrSnapshotTooLarge), want: snapshotTooLargeMessage},
 		{name: "secure store", err: fmt.Errorf("read: %w", core.ErrSecretsUnavailable), want: secureReadMessage},
 		{name: "cancelled", err: fmt.Errorf("refresh: %w", context.Canceled), want: cancelledMessage},
 		{name: "network", err: errors.New("private transport detail"), want: networkMessage},

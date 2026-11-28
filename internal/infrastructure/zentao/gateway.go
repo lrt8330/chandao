@@ -86,6 +86,9 @@ func (g *Gateway) FetchAssignedItems(ctx context.Context) ([]domain.Item, error)
 	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
 		fetched, err := g.api.fetchPages(ctx, kind, endpoints[kind], nil, apiMaxPages)
 		if err != nil {
+			if errors.Is(err, ErrSnapshotTooLarge) {
+				return nil, application.ErrSnapshotTooLarge
+			}
 			return nil, fmt.Errorf("fetch assigned items: %w", err)
 		}
 		for _, item := range fetched {
@@ -108,6 +111,9 @@ func (g *Gateway) FetchAssignedItemsUpdatedSince(ctx context.Context, since time
 	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
 		fetched, err := g.api.fetchPages(ctx, kind, endpoints[kind], &since, incrementalPageBudget)
 		if err != nil {
+			if errors.Is(err, ErrSnapshotTooLarge) {
+				return nil, application.ErrSnapshotTooLarge
+			}
 			if errors.Is(err, ErrPageLimitExceeded) {
 				return nil, application.ErrIncrementalBudgetExceeded
 			}

@@ -13,6 +13,7 @@ import (
 var (
 	ErrSessionExpired            = errors.New("session expired")
 	ErrIncrementalBudgetExceeded = errors.New("incremental sync exceeded page budget")
+	ErrSnapshotTooLarge          = errors.New("snapshot exceeds item limit")
 	ErrStateLoad                 = errors.New("load application state")
 	ErrInvalidSettings           = errors.New("invalid settings")
 	ErrItemChanged               = errors.New("item no longer exists or its status changed")
@@ -32,8 +33,12 @@ const (
 	reconcileEvery = 20
 	// largeAccountItems / largeAccountReconcileInterval 大账号（指派列表
 	// 巨大，全量爬取对服务端压力显著）按时间节流对账频率。
-	largeAccountItems             = 50000
+	largeAccountItems             = 10000
 	largeAccountReconcileInterval = time.Hour
+	maxSnapshotItems              = 20000
+	persistEveryIncremental       = 10
+	errorRetryInterval            = time.Minute
+	resourceRetryInterval         = 5 * time.Minute
 )
 
 // syncSafetyMargin 覆盖禅道时间戳精度与时钟偏差。
@@ -143,34 +148,57 @@ func (c *Controller) run(ctx context.Context, done chan struct{}, refreshImmedia
 	default:
 	}
 
-	report := func() {
+	report := func() error {
 		result, err := c.Refresh(ctx)
 		if err != nil {
 			if onError != nil {
 				onError(err)
 			}
-			return
+			return err
 		}
 		if onResult != nil {
 			onResult(result)
 		}
+		return nil
 	}
+	interval := c.pollInterval()
 	if refreshImmediately {
-		report()
+		if err := report(); err != nil {
+			interval = retryInterval(interval, err)
+		}
 	}
 
-	ticker := time.NewTicker(c.pollInterval())
-	defer ticker.Stop()
+	timer := time.NewTimer(interval)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			report()
+		case <-timer.C:
+			err := report()
+			interval = retryInterval(c.pollInterval(), err)
+			timer.Reset(interval)
 		case <-c.settingsChanged:
-			ticker.Reset(c.pollInterval())
+			interval = c.pollInterval()
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+			timer.Reset(interval)
 		}
 	}
+}
+
+func retryInterval(pollInterval time.Duration, err error) time.Duration {
+	if errors.Is(err, ErrSnapshotTooLarge) {
+		return max(pollInterval, resourceRetryInterval)
+	}
+	if err != nil {
+		return max(pollInterval, errorRetryInterval)
+	}
+	return pollInterval
 }
 
 func (c *Controller) pollInterval() time.Duration {
@@ -275,6 +303,10 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 	for _, item := range items {
 		current[item.Key()] = item
 	}
+	if len(current) > maxSnapshotItems {
+		c.refreshMu.Unlock()
+		return RefreshResult{}, ErrSnapshotTooLarge
+	}
 
 	var changes []domain.Change
 	snapshot := c.snapshot
@@ -305,6 +337,10 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 			}
 			merged[key] = item
 		}
+		if len(merged) > maxSnapshotItems {
+			c.refreshMu.Unlock()
+			return RefreshResult{}, ErrSnapshotTooLarge
+		}
 		changes = domain.DetectChanges(previousSub, currentSub, false)
 		snapshot.Items = merged
 		c.reconciles++
@@ -320,9 +356,12 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 		c.refreshMu.Unlock()
 		return RefreshResult{}, err
 	}
-	if err := c.store.Save(ctx, snapshot); err != nil {
-		c.refreshMu.Unlock()
-		return RefreshResult{}, fmt.Errorf("save snapshot: %w", err)
+	shouldPersist := !useIncremental || len(changes) > 0 || c.reconciles%persistEveryIncremental == 0
+	if shouldPersist {
+		if err := c.store.Save(ctx, snapshot); err != nil {
+			c.refreshMu.Unlock()
+			return RefreshResult{}, fmt.Errorf("save snapshot: %w", err)
+		}
 	}
 	c.snapshot = snapshot
 	onSnapshot, onChanges := c.onSnapshot, c.onChanges

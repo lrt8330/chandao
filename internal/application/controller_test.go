@@ -776,8 +776,53 @@ func TestRefreshDuplicateDoesNotNotify(t *testing.T) {
 	if got := notifier.notifications(); len(got) != 0 {
 		t.Errorf("Notify() calls = %d, want 0", len(got))
 	}
-	if _, saveCalls := store.state(); saveCalls != 1 {
-		t.Errorf("Save() calls = %d, want 1 for successful duplicate refresh", saveCalls)
+	if _, saveCalls := store.state(); saveCalls != 0 {
+		t.Errorf("Save() calls = %d, want 0 for an unchanged incremental refresh", saveCalls)
+	}
+}
+
+func TestIncrementalRefreshPersistsEveryTenRounds(t *testing.T) {
+	item := testItem("1", domain.ItemTask, "doing")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(item)
+	gateway := &fakeGateway{updatedItems: []domain.Item{item}}
+	store := &fakeStore{snapshot: snapshot}
+	controller := newTestController(t, gateway, store, &fakeNotifier{})
+
+	for round := 1; round <= 10; round++ {
+		if _, err := controller.Refresh(context.Background()); err != nil {
+			t.Fatalf("Refresh() round %d: %v", round, err)
+		}
+		_, saveCalls := store.state()
+		wantSaves := 0
+		if round == 10 {
+			wantSaves = 1
+		}
+		if saveCalls != wantSaves {
+			t.Fatalf("round %d Save() calls = %d, want %d", round, saveCalls, wantSaves)
+		}
+	}
+}
+
+func TestRefreshRejectsOversizedSnapshot(t *testing.T) {
+	items := make([]domain.Item, 20001)
+	for index := range items {
+		items[index] = testItem(fmt.Sprint(index+1), domain.ItemTask, "doing")
+	}
+	gateway := &fakeGateway{items: items}
+	store := &fakeStore{snapshot: application.DefaultSnapshot()}
+	notifier := &fakeNotifier{}
+	controller := newTestController(t, gateway, store, notifier)
+
+	if _, err := controller.Refresh(context.Background()); !errors.Is(err, application.ErrSnapshotTooLarge) {
+		t.Fatalf("Refresh() error = %v, want ErrSnapshotTooLarge", err)
+	}
+	if _, saveCalls := store.state(); saveCalls != 0 {
+		t.Fatalf("Save() calls = %d, want 0 for rejected snapshot", saveCalls)
+	}
+	if got := notifier.notifications(); len(got) != 0 {
+		t.Fatalf("Notify() calls = %d, want 0 for rejected snapshot", len(got))
 	}
 }
 
@@ -818,12 +863,12 @@ func TestRefreshFirstBaselineSavesWithoutNotification(t *testing.T) {
 	}
 }
 
-// TestLargeAccountReconcileThrottledByTime 验证大账号（超过 5 万条）的
+// TestLargeAccountReconcileThrottledByTime 验证大账号（超过 1 万条）的
 // 全量对账按时间节流：1 小时窗口内持续增量、不触发全量爬取；窗口过后
 // 回退一次全量对账。
 func TestLargeAccountReconcileThrottledByTime(t *testing.T) {
-	largeItems := make([]domain.Item, 0, 50001)
-	for index := 1; index <= 50001; index++ {
+	largeItems := make([]domain.Item, 0, 10001)
+	for index := 1; index <= 10001; index++ {
 		largeItems = append(largeItems, domain.Item{
 			ID: strconv.Itoa(index), Type: domain.ItemBug, Title: "大批量", Status: "active",
 		})

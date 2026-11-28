@@ -17,9 +17,9 @@ import (
 
 const (
 	serviceRecPerPage = 100
-	// maxServicePages 支撑超大账号（如 10 万条指派 = 1000 页）并保留
-	// 防失控上限。
-	maxServicePages = 2000
+	// maxServicePages / maxServiceItems 限制单次全量同步的内存与请求预算。
+	maxServicePages = 200
+	maxServiceItems = 20000
 	// incrementalPageBudget 限制单次增量同步的页数：正常增量只有几页；
 	// 超预算说明变化面过大，调用方应回退全量对账。
 	incrementalPageBudget = 50
@@ -29,6 +29,7 @@ var (
 	ErrConflictingDuplicate      = errors.New("conflicting duplicate zentao item")
 	ErrPageLimitExceeded         = errors.New("zentao pagination exceeded page budget")
 	ErrIncrementalBudgetExceeded = errors.New("incremental sync exceeded page budget")
+	ErrSnapshotTooLarge          = errors.New("zentao snapshot exceeds item limit")
 )
 
 // Service aggregates all assigned task and bug pages into one snapshot.
@@ -170,16 +171,33 @@ func parseLastEdited(value string) (time.Time, bool) {
 // Any failure discards all items accumulated during the refresh. 需求抓取失败
 // 同样返回错误：调用方保留上一份完整快照，不把失败当成需求已清零。
 func (s *Service) FetchAssignedItems(ctx context.Context) ([]domain.Item, error) {
+	totalItems := 0
+	checkLimit := func(items []domain.Item) error {
+		totalItems += len(items)
+		if totalItems > maxServiceItems {
+			return ErrSnapshotTooLarge
+		}
+		return nil
+	}
 	tasks, err := s.fetchPages(ctx, "task", s.client.FetchAssignedTasksPage, ParseAssignedTasks)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLimit(tasks); err != nil {
 		return nil, err
 	}
 	bugs, err := s.fetchPages(ctx, "bug", s.client.FetchAssignedBugsPage, ParseAssignedBugs)
 	if err != nil {
 		return nil, err
 	}
+	if err := checkLimit(bugs); err != nil {
+		return nil, err
+	}
 	stories, err := s.fetchPages(ctx, "story", s.client.FetchAssignedStoriesPage, ParseAssignedStories)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkLimit(stories); err != nil {
 		return nil, err
 	}
 
@@ -221,6 +239,9 @@ func (s *Service) fetchPages(
 			return nil, fmt.Errorf("parse assigned %s page %d: %w", objectType, pageID, serviceError(err))
 		}
 		all = append(all, items...)
+		if len(all) > maxServiceItems {
+			return nil, ErrSnapshotTooLarge
+		}
 		if err == nil {
 			return all, nil
 		}
@@ -237,6 +258,9 @@ func serviceError(err error) error {
 	}
 	if errors.Is(err, ErrIncrementalBudgetExceeded) {
 		return application.ErrIncrementalBudgetExceeded
+	}
+	if errors.Is(err, ErrSnapshotTooLarge) {
+		return application.ErrSnapshotTooLarge
 	}
 	return err
 }

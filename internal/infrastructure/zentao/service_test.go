@@ -199,11 +199,26 @@ func TestServiceStopsAfterMaximumPageCount(t *testing.T) {
 	if !errors.Is(err, ErrPageLimitExceeded) {
 		t.Fatalf("error = %v, want an explicit page-budget limit error", err)
 	}
-	if got := taskRequests.Load(); got != 2000 {
-		t.Errorf("task requests = %d, want 2000", got)
+	if got := taskRequests.Load(); got != maxServicePages {
+		t.Errorf("task requests = %d, want %d", got, maxServicePages)
 	}
 	if got := bugRequests.Load(); got != 0 {
 		t.Errorf("bug requests = %d, want 0", got)
+	}
+}
+
+func TestFetchPagesRejectsOversizedSnapshot(t *testing.T) {
+	client, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	service := NewService(client)
+	fetch := func(context.Context, int, int) ([]byte, error) { return []byte("page"), nil }
+	parse := func([]byte, string) ([]domain.Item, error) {
+		return make([]domain.Item, maxServiceItems+1), nil
+	}
+	if _, err := service.fetchPages(context.Background(), "task", fetch, parse); !errors.Is(err, ErrSnapshotTooLarge) {
+		t.Fatalf("fetchPages() error = %v, want ErrSnapshotTooLarge", err)
 	}
 }
 

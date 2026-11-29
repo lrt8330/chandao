@@ -68,15 +68,17 @@ type itemActionController struct {
 	feedback *core.Signal[itemActionFeedback]
 	// running 记录正在执行的事项；同一事项在完成前不接受重复提交。
 	running *core.Signal[string]
+	toaster *ui.Toaster
 }
 
-func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func() domain.Item) *itemActionController {
+func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func() domain.Item, toaster *ui.Toaster) *itemActionController {
 	c := &itemActionController{
 		props:    props,
 		selected: selected,
 		pending:  core.NewSignal(cx, itemActionRequest{}),
 		feedback: core.NewSignal(cx, itemActionFeedback{}),
 		running:  core.NewSignal(cx, ""),
+		toaster:  toaster,
 	}
 	// 待确认的事项被刷新移除、状态变化或用户改选其他事项时，关闭确认框，
 	// 避免对着过期内容点确认。
@@ -155,9 +157,11 @@ func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 			c.running.Set("")
 			if errorMessage == "" {
 				c.feedback.Set(itemActionFeedback{key: key, message: "已提交，正在刷新…"})
+				showFeedback(c.toaster, ui.ToastSuccess, "操作已提交", current.action.label+"成功，正在刷新事项状态")
 				return
 			}
 			c.feedback.Set(itemActionFeedback{key: key, message: errorMessage})
+			showFeedback(c.toaster, ui.ToastError, "操作失败", errorMessage)
 		})
 	}
 	return ui.AlertDialog{

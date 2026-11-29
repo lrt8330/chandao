@@ -47,11 +47,12 @@ func TestItemActionFlowFromDetailToConfirm(t *testing.T) {
 	if invokeDone == nil {
 		t.Fatal("done callback missing")
 	}
-	invokeDone("网络连接异常或禅道暂时不可用，请稍后重试。")
+	app.Post(func() { invokeDone("网络连接异常或禅道暂时不可用，请稍后重试。") })
 	app.Settle()
 	if !app.Exists(`id:item-actions >> text:网络连接异常或禅道暂时不可用，请稍后重试。`) {
 		t.Fatal("action error feedback is not shown")
 	}
+	app.Find("text:操作失败")
 }
 
 // 取消路径：打开确认弹窗后点取消，不触发任何回调。
@@ -123,7 +124,7 @@ func TestItemActionSubmitsOnceWhileRunning(t *testing.T) {
 	calls := 0
 	var done func(string)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnRunItemAction = func(domain.Item, string, func(string)) { calls++; done = func(string) {} }
+	props.OnRunItemAction = func(_ domain.Item, _ string, callback func(string)) { calls++; done = callback }
 	app := startWorkbench(t, props)
 
 	app.Press("id:item-list >> text:慢请求任务")
@@ -148,4 +149,7 @@ func TestItemActionSubmitsOnceWhileRunning(t *testing.T) {
 	if done == nil {
 		t.Fatal("done callback missing")
 	}
+	app.Post(func() { done("") })
+	app.Settle()
+	app.Find("text:操作已提交")
 }

@@ -38,6 +38,8 @@ func TestItemExportWindowCopiesCompleteText(t *testing.T) {
 	if app.Clipboard != formatItemExport(item, detail) {
 		t.Fatalf("clipboard = %q, want complete export", app.Clipboard)
 	}
+	app.Find("text:复制成功")
+	app.Find("text:完整导出内容已复制到剪贴板")
 }
 
 func TestWorkbenchExportButtonRequestsSelectedItem(t *testing.T) {

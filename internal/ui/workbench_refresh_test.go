@@ -39,6 +39,7 @@ func TestDetailFollowsRefreshedItem(t *testing.T) {
 			if app.Clipboard != updated[0].URL {
 				t.Fatalf("copied %q, want %q", app.Clipboard, updated[0].URL)
 			}
+			app.Find("text:复制成功")
 			app.Press("id:item-action-finish")
 			app.Find("id:item-action-confirm")
 			app.Post(func() { data.Items = updated[1:]; state.Set(data) })

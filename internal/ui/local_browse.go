@@ -15,10 +15,11 @@ import (
 type localBrowse struct {
 	draft, query, project *core.Signal[string]
 	projectsOpen          *core.Signal[bool]
+	toaster               *ui.Toaster
 }
 
-func newLocalBrowse(cx *core.Scope) *localBrowse {
-	return &localBrowse{core.NewSignal(cx, ""), core.NewSignal(cx, ""), core.NewSignal(cx, ""), core.NewSignal(cx, false)}
+func newLocalBrowse(cx *core.Scope, toaster *ui.Toaster) *localBrowse {
+	return &localBrowse{core.NewSignal(cx, ""), core.NewSignal(cx, ""), core.NewSignal(cx, ""), core.NewSignal(cx, false), toaster}
 }
 
 func projectName(name string) string {
@@ -42,16 +43,26 @@ func matchesLocalQuery(item domain.Item, query string) bool {
 }
 
 func (b *localBrowse) controls(cx *core.Scope) core.Node {
-	submit := func(s string) { b.query.Set(strings.ToLower(strings.TrimSpace(s))) }
+	submit := func(s string) {
+		b.query.Set(strings.ToLower(strings.TrimSpace(s)))
+		showFeedback(b.toaster, ui.ToastSuccess, "筛选已更新", "搜索范围仅限当前已加载页")
+	}
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
 		ui.Input{Label: "搜索本机待办", TestID: "local-query", Placeholder: "标题、项目、#编号", Value: b.draft.Get, OnChange: b.draft.Set, OnSubmit: submit, ReturnKeyType: core.ReturnKeySearch, Style: core.Style{Width: core.Pt(180), FlexShrink: 1, MaxWidth: core.Pct(100)}},
 		ui.Button{Text: "搜索", TestID: "local-search", Variant: ui.ButtonOutline, OnPress: func() { submit(b.draft.Get()) }},
 		ui.Button{Text: "项目概览", TestID: "open-projects", Variant: ui.ButtonOutline, OnPress: func() { b.projectsOpen.Set(true) }},
 		core.Show{When: func() bool { return b.query.Get() != "" || b.draft.Get() != "" }, Then: func(*core.Scope) core.Node {
-			return ui.Button{Text: "清除搜索", TestID: "clear-local-query", Variant: ui.ButtonGhost, OnPress: func() { b.draft.Set(""); b.query.Set("") }}
+			return ui.Button{Text: "清除搜索", TestID: "clear-local-query", Variant: ui.ButtonGhost, OnPress: func() {
+				b.draft.Set("")
+				b.query.Set("")
+				showFeedback(b.toaster, ui.ToastSuccess, "已清除搜索", "当前页显示全部已加载记录")
+			}}
 		}},
 		core.Show{When: func() bool { return b.project.Get() != "" }, Then: func(*core.Scope) core.Node {
-			return ui.Button{Text: "取消项目限制", TestID: "clear-project", Variant: ui.ButtonGhost, OnPress: func() { b.project.Set("") }}
+			return ui.Button{Text: "取消项目限制", TestID: "clear-project", Variant: ui.ButtonGhost, OnPress: func() {
+				b.project.Set("")
+				showFeedback(b.toaster, ui.ToastSuccess, "已取消项目筛选", "当前页显示全部已加载项目")
+			}}
 		}},
 	}}
 }

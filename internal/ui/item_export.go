@@ -85,6 +85,7 @@ func (w *ItemExportWindow) Close() {
 
 func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData], close func()) core.Node {
 	colors := ui.ColorsOf(cx)
+	toaster := ui.NewToaster(cx)
 	return core.View{
 		TestID: "item-export-window",
 		Style: core.Style{
@@ -148,10 +149,12 @@ func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData],
 						current := data.Get()
 						if !current.Loading && current.Error == "" {
 							cx.SetClipboard(formatItemExport(current.Item, current.Detail))
+							showFeedback(toaster, ui.ToastSuccess, "复制成功", "完整导出内容已复制到剪贴板")
 						}
 					},
 				},
 			}},
+			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "item-export-toasts", CloseLabel: "关闭提示"},
 		},
 	}
 }

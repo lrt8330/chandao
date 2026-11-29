@@ -43,7 +43,8 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		}
 		selectedKey.Set("")
 	}
-	browse := newLocalBrowse(cx)
+	toaster := ui.NewToaster(cx)
+	browse := newLocalBrowse(cx, toaster)
 	exports := NewItemExportWindow(cx)
 	cx.Cleanup(exports.Close)
 	exportItem := func(item domain.Item) {
@@ -157,7 +158,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		}
 		return domain.Item{}
 	}).Get
-	actions := newItemActionController(cx, props, selectedItem)
+	actions := newItemActionController(cx, props, selectedItem, toaster)
 	return core.View{
 		TestID: "workbench",
 		Style: core.Style{
@@ -165,7 +166,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		},
 		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
-			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen),
+			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, toaster),
 			settingsDialog(cx, props, settingsOpen),
 			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
@@ -182,9 +183,10 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem)
+					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, toaster)
 				},
 			},
+			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "workbench-toasts", CloseLabel: "关闭提示"},
 		},
 	}
 }
@@ -229,7 +231,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem func(domain.Item)) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem func(domain.Item), toaster *ui.Toaster) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -259,7 +261,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 				Children: []core.Node{
 					list,
-					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem),
+					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, toaster),
 				},
 			}
 		}
@@ -270,7 +272,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 				core.Show{
 					When: func() bool { return selectedItem().ID != "" },
 					Then: func(cx *core.Scope) core.Node {
-						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem)
+						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem, toaster)
 					},
 				},
 			},
@@ -614,7 +616,7 @@ func finishedStatus(status string) bool {
 
 // workbenchHeader 是账户型头部：kicker、账号名主标题、连接与刷新元信息，
 // 右侧保留设置和唯一主操作「立即刷新」。
-func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen *core.Signal[bool]) core.Node {
+func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen *core.Signal[bool], toaster *ui.Toaster) core.Node {
 	colors := ui.ColorsOf(cx)
 	account := func() string {
 		value := strings.TrimSpace(props.data().Account)
@@ -682,7 +684,10 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 		Disabled: func() bool { return props.data().Loading || props.data().NeedsLogin },
 	}
 	if props.OnRefresh != nil {
-		refresh.OnPress = props.OnRefresh
+		refresh.OnPress = func() {
+			showFeedback(toaster, ui.ToastInfo, "正在刷新", "后台读取最近变化和总数")
+			props.OnRefresh()
+		}
 	}
 
 	return core.View{

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -1103,4 +1104,22 @@ func TestSettingsShowAgentGroup(t *testing.T) {
 	app.Find("id:agent-projects-dir")
 	app.Press("id:cancel-settings")
 	app.Settle()
+}
+
+// 自动模式下按钮显示「自动解决」，注入后由运行时发送。
+func TestDetailDispatchLabelFollowsMode(t *testing.T) {
+	items := []domain.Item{{ID: "7", Type: domain.ItemBug, Title: "自动模式事项", Project: "Web 平台", Status: "active", URL: "https://zentao.example.invalid/biz/bug-view-7.html"}}
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items, Agent: agentSettingsForTest("auto")}})
+	app.Press("id:item-list >> text:自动模式事项")
+	app.Settle()
+	app.Find(`id:item-detail >> text:自动解决`)
+
+	appManual := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items, Agent: agentSettingsForTest("manual")}})
+	appManual.Press("id:item-list >> text:自动模式事项")
+	appManual.Settle()
+	appManual.Find(`id:item-detail >> text:交给桌面智能体`)
+}
+
+func agentSettingsForTest(mode string) application.AgentSettings {
+	return application.AgentSettings{Client: "qoder", Mode: mode, TimeoutMinutes: 30}
 }

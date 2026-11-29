@@ -19,8 +19,19 @@ type AgentSettings struct {
 	Client         string `json:"client"` // "" 未配置 / zcode / qoder
 	ExePath        string `json:"exePath"`
 	WindowTitle    string `json:"windowTitle"`
+	// Mode 调度模式：manual = 注入后不发送（人工确认），auto = 注入并发送。
+	// 空串按 manual 处理；SendEnter 是旧字段，仅作兼容保留。
+	Mode           string `json:"mode"`
 	SendEnter      bool   `json:"sendEnter"`
 	TimeoutMinutes int    `json:"timeoutMinutes"`
+}
+
+// ShouldSend 自动模式（或旧开关打开）时注入后发送。
+func (a AgentSettings) ShouldSend() bool {
+	if a.Mode == "auto" {
+		return true
+	}
+	return a.Mode == "" && a.SendEnter
 }
 
 // Validate 检查智能体设置；未配置（Client 为空）时其余字段不校验。
@@ -29,6 +40,11 @@ func (a AgentSettings) Validate() error {
 	case "", "zcode", "qoder":
 	default:
 		return fmt.Errorf("agent client must be empty, zcode or qoder, got %q", a.Client)
+	}
+	switch a.Mode {
+	case "", "manual", "auto":
+	default:
+		return fmt.Errorf("agent mode must be empty, manual or auto, got %q", a.Mode)
 	}
 	if a.Client == "" {
 		return nil

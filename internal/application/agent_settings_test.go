@@ -19,6 +19,9 @@ func TestUpdateAgentSettingsValidatesAndPersists(t *testing.T) {
 		t.Fatalf("invalid timeout error = %v", err)
 	}
 	agent := application.AgentSettings{ProjectsDir: "D:/projects", Client: "qoder", ExePath: "Qoder.exe", TimeoutMinutes: 30, SendEnter: true}
+	if err := controller.UpdateAgentSettings(context.Background(), application.AgentSettings{Client: "zcode", Mode: "other", TimeoutMinutes: 30}); !errors.Is(err, application.ErrInvalidSettings) {
+		t.Fatalf("invalid mode error = %v", err)
+	}
 	if err := controller.UpdateAgentSettings(context.Background(), agent); err != nil {
 		t.Fatalf("UpdateAgentSettings: %v", err)
 	}

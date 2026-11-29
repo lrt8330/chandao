@@ -9,6 +9,7 @@ import (
 )
 
 func (s *Service) installPlatform() {
+	s.processRunning = func(string) bool { return false }
 	s.launchApp = func(string) error { return errors.New("桌面智能体调度仅支持 Windows") }
 	s.findWindow = func(string, time.Duration) (uintptr, bool) { return 0, false }
 	s.focusWindow = func(uintptr) bool { return false }

@@ -68,6 +68,13 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			showFeedback(toaster, ui.ToastInfo, "桌面智能体", message)
 		})
 	}
+	// 按钮文案跟随调度模式：手动=只注入不发送；自动=注入并发送。
+	dispatchLabel := func() string {
+		if props.data().Agent.Mode == "auto" {
+			return "自动解决"
+		}
+		return "交给桌面智能体"
+	}
 	filteredItems := core.NewMemoFunc(cx, func() []domain.Item {
 		data := props.data()
 		query, project := browse.query.Get(), browse.project.Get()
@@ -195,7 +202,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, toaster)
+					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster)
 				},
 			},
 			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "workbench-toasts", CloseLabel: "关闭提示"},
@@ -243,7 +250,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), toaster *ui.Toaster) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -273,7 +280,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 				Children: []core.Node{
 					list,
-					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, toaster),
+					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster),
 				},
 			}
 		}
@@ -284,7 +291,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 				core.Show{
 					When: func() bool { return selectedItem().ID != "" },
 					Then: func(cx *core.Scope) core.Node {
-						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem, dispatchItem, toaster)
+						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem, dispatchItem, dispatchLabel, toaster)
 					},
 				},
 			},

@@ -97,6 +97,9 @@ type Service struct {
 	// pollInterval 是 result.md 的轮询周期；测试可调小。
 	pollInterval time.Duration
 
+	// processRunning 检查客户端进程是否已在运行；存在则不重复启动。
+	processRunning func(exePath string) bool
+
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
 	launchApp     func(exePath string) error
 	findWindow    func(titleKeyword string, wait time.Duration) (uintptr, bool)
@@ -163,12 +166,24 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 	title := settings.windowTitle()
 	hwnd, found := s.findWindow(title, windowWaitQuick)
 	if !found && strings.TrimSpace(settings.ExePath) != "" {
-		if err := s.launchApp(settings.ExePath); err != nil {
-			message := fmt.Sprintf("启动 %s 失败，prompt 已复制到剪贴板，请手动粘贴。", title)
-			return message, false
+		if s.processRunning(settings.ExePath) {
+			// 客户端进程已在运行（可能最小化到托盘）：不重复打开，等窗口出现。
+			run.Event(time.Now(), "waiting", "客户端进程已在运行，等待其窗口")
+			hwnd, found = s.findWindow(title, windowWaitTotal-windowWaitQuick)
+			if !found {
+				if s.copyOnly(prompt) {
+					return fmt.Sprintf("%s 进程在运行但窗口未出现，prompt 已复制到剪贴板，请手动粘贴。", title), false
+				}
+				return "客户端进程在运行但窗口未出现，prompt 已保存在 " + run.Dir(), false
+			}
+		} else {
+			if err := s.launchApp(settings.ExePath); err != nil {
+				message := fmt.Sprintf("启动 %s 失败，prompt 已复制到剪贴板，请手动粘贴。", title)
+				return message, false
+			}
+			run.Event(time.Now(), "launched", "已启动客户端 "+settings.ExePath)
+			hwnd, found = s.findWindow(title, windowWaitTotal-windowWaitQuick)
 		}
-		run.Event(time.Now(), "launched", "已启动客户端 "+settings.ExePath)
-		hwnd, found = s.findWindow(title, windowWaitTotal-windowWaitQuick)
 	}
 	if !found {
 		if s.copyOnly(prompt) {
@@ -208,11 +223,10 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 	if !pasted {
 		return fmt.Sprintf("粘贴失败，prompt 已复制到剪贴板，请在 %s 中手动粘贴（Ctrl+V）。", title), false
 	}
-	suffix := ""
 	if settings.SendEnter {
-		suffix = " 并已发送"
+		return fmt.Sprintf("已发送到 %s，智能体开始处理；result.md 出现后会通知你。", title), true
 	}
-	return fmt.Sprintf("已把任务粘贴到 %s%s；结论请看客户端，或等 result.md 出现。", title, suffix), true
+	return fmt.Sprintf("已把任务粘贴到 %s（未发送，请人工确认后再发送）；result.md 出现后会通知你。", title), true
 }
 
 // copyOnly 降级路径：prompt 留在剪贴板里等用户手动粘贴，不恢复旧内容。

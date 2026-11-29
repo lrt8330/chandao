@@ -20,6 +20,14 @@ const (
 	agentErrorText  = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
 )
 
+// modeText 空模式按 manual 展示。
+func modeText(mode string) string {
+	if strings.ToLower(strings.TrimSpace(mode)) == "auto" {
+		return "auto"
+	}
+	return "manual"
+}
+
 func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool]) core.Node {
 	colors := ui.ColorsOf(cx)
 	pollText := core.NewSignal(cx, strconv.Itoa(props.data().PollSeconds))
@@ -31,7 +39,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	agentClient := core.NewSignal(cx, props.data().Agent.Client)
 	agentExePath := core.NewSignal(cx, props.data().Agent.ExePath)
 	agentWindowTitle := core.NewSignal(cx, props.data().Agent.WindowTitle)
-	agentSendEnter := core.NewSignal(cx, props.data().Agent.SendEnter)
+	agentMode := core.NewSignal(cx, modeText(props.data().Agent.Mode))
 	// 未设置过超时（0）按默认 30 分钟展示与保存。
 	timeoutText := func(minutes int) string {
 		if minutes <= 0 {
@@ -65,13 +73,18 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		if props.OnSettings != nil {
 			props.OnSettings(seconds, notifications.Get(), popupSeconds)
 		}
+		mode := strings.ToLower(strings.TrimSpace(agentMode.Get()))
+		if mode != "manual" && mode != "auto" {
+			mode = "manual"
+		}
 		if props.OnAgentSettings != nil {
 			props.OnAgentSettings(application.AgentSettings{
 				ProjectsDir:    strings.TrimSpace(agentProjectsDir.Get()),
 				Client:         client,
 				ExePath:        strings.TrimSpace(agentExePath.Get()),
 				WindowTitle:    strings.TrimSpace(agentWindowTitle.Get()),
-				SendEnter:      agentSendEnter.Get(),
+				Mode:           mode,
+				SendEnter:      mode == "auto",
 				TimeoutMinutes: timeoutMinutes,
 			})
 		}
@@ -97,7 +110,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		agentClient.Set(data.Agent.Client)
 		agentExePath.Set(data.Agent.ExePath)
 		agentWindowTitle.Set(data.Agent.WindowTitle)
-		agentSendEnter.Set(data.Agent.SendEnter)
+		agentMode.Set(modeText(data.Agent.Mode))
 		agentTimeout.Set(timeoutText(data.Agent.TimeoutMinutes))
 		validationError.Set("")
 		popupError.Set("")
@@ -181,7 +194,13 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
 						ui.Input{TestID: "agent-timeout", Label: "超时（分钟）", Placeholder: "30", Value: agentTimeout.Get, OnChange: agentTimeout.Set},
 					}},
-					ui.Switch{TestID: "agent-send-enter", Label: "粘贴后发送回车", Checked: agentSendEnter.Get, OnChange: agentSendEnter.Set},
+					ui.Tabs[string]{
+						Label: "调度模式", Value: agentMode.Get, OnChange: agentMode.Set,
+						Options: []ui.Option[string]{
+							{Value: "manual", Label: "手动（不发送）", TestID: "agent-mode-manual"},
+							{Value: "auto", Label: "自动（发送）", TestID: "agent-mode-auto"},
+						},
+					},
 				}},
 			}),
 			settingsGroup(cx, []core.Node{

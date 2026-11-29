@@ -507,7 +507,7 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 				ExePath:      agentSettings.ExePath,
 				WindowTitle:  agentSettings.WindowTitle,
 				Timeout:      timeout,
-				SendEnter:    agentSettings.SendEnter,
+				SendEnter:    agentSettings.ShouldSend(),
 			},
 			Ctx: r.ctx,
 			OnFinish: func(status, message string) {

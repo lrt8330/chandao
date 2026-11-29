@@ -6,6 +6,7 @@ package agentdispatch
 import (
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -13,6 +14,7 @@ import (
 )
 
 func (s *Service) installPlatform() {
+	s.processRunning = processRunningWin
 	s.launchApp = launchAppExec
 	s.findWindow = findWindowByTitle
 	s.focusWindow = focusWindowWin
@@ -52,6 +54,9 @@ var (
 	procMouseEvent        = user32.NewProc("mouse_event")
 	procSendInput         = user32.NewProc("SendInput")
 	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
+	procCreateToolhelp    = kernel32.NewProc("CreateToolhelp32Snapshot")
+	procProcess32First    = kernel32.NewProc("Process32FirstW")
+	procProcess32Next     = kernel32.NewProc("Process32NextW")
 	procOpenClipboard     = user32.NewProc("OpenClipboard")
 	procCloseClipboard    = user32.NewProc("CloseClipboard")
 	procEmptyClipboard    = user32.NewProc("EmptyClipboard")
@@ -64,6 +69,7 @@ var (
 	procGlobalLock         = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock       = kernel32.NewProc("GlobalUnlock")
 	procGlobalSize         = kernel32.NewProc("GlobalSize")
+	procCloseHandle        = kernel32.NewProc("CloseHandle")
 	procRtlMoveMemory      = ntdll.NewProc("RtlMoveMemory")
 )
 
@@ -85,6 +91,46 @@ const (
 
 type rect struct {
 	Left, Top, Right, Bottom int32
+}
+
+type processEntry32W struct {
+	Size            uint32
+	CountUsage      uint32
+	ProcessID       uint32
+	DefaultHeapID   uintptr
+	ModuleID        uint32
+	Threads         uint32
+	ParentProcessID uint32
+	PriClassBase    int32
+	Flags           uint32
+	ExeFile         [260]uint16
+}
+
+// processRunningWin 遍历进程快照，按 exe 文件名（不分大小写）判断客户端
+// 是否已在运行，避免重复打开第二个实例。
+func processRunningWin(exePath string) bool {
+	name := strings.ToLower(filepath.Base(strings.TrimSpace(exePath)))
+	if name == "" {
+		return false
+	}
+	const th32csSnapProcess = 0x2
+	snapshot, _, _ := procCreateToolhelp.Call(uintptr(th32csSnapProcess), 0)
+	if snapshot == 0 {
+		return false
+	}
+	defer procCloseHandle.Call(snapshot)
+	entry := processEntry32W{Size: uint32(unsafe.Sizeof(processEntry32W{}))}
+	if !callBool(procProcess32First, snapshot, uintptr(unsafe.Pointer(&entry))) {
+		return false
+	}
+	for {
+		if strings.EqualFold(syscall.UTF16ToString(entry.ExeFile[:]), name) {
+			return true
+		}
+		if !callBool(procProcess32Next, snapshot, uintptr(unsafe.Pointer(&entry))) {
+			return false
+		}
+	}
 }
 
 // clickWindowAtWin 把窗口内相对位置 (rx, ry) 映射为屏幕绝对坐标后点击，

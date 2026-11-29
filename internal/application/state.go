@@ -15,10 +15,10 @@ const (
 
 // AgentSettings 是「交给桌面智能体」的配置；随快照一起持久化。
 type AgentSettings struct {
-	ProjectsDir    string `json:"projectsDir"`
-	Client         string `json:"client"` // "" 未配置 / zcode / qoder
-	ExePath        string `json:"exePath"`
-	WindowTitle    string `json:"windowTitle"`
+	ProjectsDir string `json:"projectsDir"`
+	Client      string `json:"client"` // "" 未配置 / zcode / qoder
+	ExePath     string `json:"exePath"`
+	WindowTitle string `json:"windowTitle"`
 	// Mode 调度模式：manual = 注入后不发送（人工确认），auto = 注入并发送。
 	// 空串按 manual 处理；SendEnter 是旧字段，仅作兼容保留。
 	Mode           string `json:"mode"`

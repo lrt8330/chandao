@@ -1123,3 +1123,26 @@ func TestDetailDispatchLabelFollowsMode(t *testing.T) {
 func agentSettingsForTest(mode string) application.AgentSettings {
 	return application.AgentSettings{Client: "qoder", Mode: mode, TimeoutMinutes: 30}
 }
+
+// 设置里的开机启动开关：切换立即回调；数据状态驱动选中态。
+func TestSettingsAutoStartToggle(t *testing.T) {
+	var requested []bool
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, PollSeconds: 60, StartupLaunch: true}, OnAutoStart: func(on bool) { requested = append(requested, on) }})
+	app.Press("id:open-settings")
+	app.Settle()
+	if got := app.Find("id:autostart-enabled").Props.Checked; !got {
+		t.Fatal("autostart switch is not checked by default")
+	}
+	app.Press("id:autostart-enabled")
+	app.Settle()
+	if len(requested) != 1 || requested[0] != false {
+		t.Fatalf("autostart requests = %v, want [false]", requested)
+	}
+	app.Press("id:autostart-enabled")
+	app.Settle()
+	if len(requested) != 2 || requested[1] != true {
+		t.Fatalf("autostart requests = %v, want second true", requested)
+	}
+	app.Press("id:cancel-settings")
+	app.Settle()
+}

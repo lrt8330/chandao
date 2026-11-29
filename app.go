@@ -26,6 +26,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 		PollSeconds:          60,
 		NotificationsEnabled: true,
 		PopupSeconds:         8,
+		StartupLaunch:        true,
 	}, nil)
 	selectedKey := core.NewSignal(cx, "")
 
@@ -54,6 +55,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnRunItemAction: runtime.runItemAction,
 				OnDispatchAgent: runtime.dispatchAgent,
 				OnAgentSettings: runtime.updateAgentSettings,
+				OnAutoStart:     runtime.updateAutoStart,
 				OnExportItem:    runtime.exportItem,
 			}
 			var view core.Node

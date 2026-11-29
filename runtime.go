@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +19,7 @@ import (
 	"chandao/zentaotray/internal/infrastructure/zentao"
 	"chandao/zentaotray/internal/ui"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 )
 
 const defaultZentaoBaseURL = "http://192.168.2.225/biz/"
@@ -154,7 +157,43 @@ func (r *workbenchRuntime) exportItem(item domain.Item, done func(domain.ItemDet
 
 func (r *workbenchRuntime) start() {
 	r.cx.OnQuit(func(context.Context) { r.stop() })
+	go r.ensureAutoStart()
 	go r.loadSavedCredentials()
+}
+
+// ensureAutoStart 落实「默认勾选开机启动」：用户从未明确关闭（无 opt-out
+// 标记）时自动注册登录自启动；随后把系统实际生效状态同步到界面。
+func (r *workbenchRuntime) ensureAutoStart() {
+	optout := filepath.Join(r.dataDir, "autostart.optout")
+	if _, err := os.Stat(optout); errors.Is(err, fs.ErrNotExist) {
+		desktop.SetLaunchAtLogin(r.cx, true)
+	}
+	desktop.LaunchAtLogin(r.cx, func(on bool) {
+		r.cx.Post(func() { r.setAutoStart(on, "") })
+	})
+}
+
+func (r *workbenchRuntime) updateAutoStart(enabled bool) {
+	desktop.SetLaunchAtLogin(r.cx, enabled)
+	optout := filepath.Join(r.dataDir, "autostart.optout")
+	if enabled {
+		_ = os.Remove(optout)
+	} else {
+		_ = os.WriteFile(optout, []byte("0"), 0o644)
+	}
+	desktop.LaunchAtLogin(r.cx, func(on bool) {
+		r.cx.Post(func() { r.setAutoStart(on, "") })
+	})
+}
+
+func (r *workbenchRuntime) setAutoStart(on bool, message string) {
+	r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+		data.StartupLaunch = on
+		if message != "" {
+			data.ErrorMessage = message
+		}
+		return data
+	})
 }
 
 func (r *workbenchRuntime) stop() {
@@ -288,7 +327,7 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 			if s.history != nil {
 				r.report = ui.NewReportWindow(r.cx, s.history)
 			}
-			next := applyRefresh(ui.WorkbenchData{PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true}, s.account, result)
+			next := applyRefresh(ui.WorkbenchData{PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
 			next.SyncMode = s.syncMode()
 			next.Items = nil
 			next.Page = 1

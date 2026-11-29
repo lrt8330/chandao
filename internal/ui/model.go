@@ -31,6 +31,8 @@ type WorkbenchData struct {
 	// SyncMode 是本次登录固定下来的数据通道：api / web；空串表示尚未探测。
 	SyncMode string
 	Agent    application.AgentSettings
+	// StartupLaunch 开机启动（读取系统实际生效状态）。
+	StartupLaunch bool
 }
 
 // WorkbenchProps connects the workbench to application and platform actions.
@@ -52,7 +54,9 @@ type WorkbenchProps struct {
 	OnDispatchAgent func(item domain.Item, done func(message string))
 	// OnAgentSettings 保存「交给桌面智能体」的配置。
 	OnAgentSettings func(agent application.AgentSettings)
-	NotifyHistory   *notifyhistory.Store
+	// OnAutoStart 切换开机启动；立即生效。
+	OnAutoStart   func(enabled bool)
+	NotifyHistory *notifyhistory.Store
 }
 
 func (props WorkbenchProps) data() WorkbenchData {

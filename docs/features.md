@@ -104,9 +104,18 @@ projects/                             （规划中）按禅道项目名组织的
   exe 路径、窗口标题、超时、粘贴后回车），随快照持久化
 - 全局单并发；测试通过注入接缝（findWindow/setClipboard/paste 等）模拟
 
-### 3.8 其他
+### 3.8 开机启动
+
+- 设置 → 「开机启动」开关（`id:autostart-enabled`）：默认开启，关闭一次即
+  记住（数据目录 `autostart.optout` 标记）
+- 实现：NSGo `desktop.SetLaunchAtLogin/LaunchAtLogin`（Windows 写用户
+  Run key）；界面显示系统实际生效状态（被策略/启动应用禁用时显示关）
+- 启动时落实默认值：无 opt-out 标记 → 自动注册
+
+### 3.9 其他
 
 - 托盘：打开工作台、立即刷新、消息弹窗开关、退出
+- 开机启动：见 3.8
 - 命令面板 `Ctrl+K`；`Ctrl+R` 刷新
 - 错误文案：内部错误统一映射为固定中文（`runtime.go userMessage`），不泄露 URL/路径
 

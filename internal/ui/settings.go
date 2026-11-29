@@ -39,6 +39,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	agentClient := core.NewSignal(cx, props.data().Agent.Client)
 	agentExePath := core.NewSignal(cx, props.data().Agent.ExePath)
 	agentWindowTitle := core.NewSignal(cx, props.data().Agent.WindowTitle)
+	autoStart := core.NewSignal(cx, props.data().StartupLaunch)
 	agentMode := core.NewSignal(cx, modeText(props.data().Agent.Mode))
 	// 未设置过超时（0）按默认 30 分钟展示与保存。
 	timeoutText := func(minutes int) string {
@@ -110,6 +111,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		agentClient.Set(data.Agent.Client)
 		agentExePath.Set(data.Agent.ExePath)
 		agentWindowTitle.Set(data.Agent.WindowTitle)
+		autoStart.Set(data.StartupLaunch)
 		agentMode.Set(modeText(data.Agent.Mode))
 		agentTimeout.Set(timeoutText(data.Agent.TimeoutMinutes))
 		validationError.Set("")
@@ -126,97 +128,124 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		},
 		Style: dialogChrome(cx),
 		Children: []core.Node{
-			settingsGroup(cx, []core.Node{
-				core.Text{Content: "轮询间隔（秒）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-				ui.Input{
-					TestID: "poll-seconds", Label: "轮询间隔（秒）", Placeholder: "30–300",
-					Value: pollText.Get,
-					OnChange: func(text string) {
-						pollText.Set(text)
-						if validationError.Get() != "" {
-							validationError.Set("")
-						}
-					},
-					Invalid: func() bool { return validationError.Get() != "" },
-					Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
-				},
-				core.Text{Content: "每 30–300 秒自动刷新一次", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-				core.Show{
-					When: func() bool { return validationError.Get() != "" },
-					Then: func(cx *core.Scope) core.Node {
-						return settingsError(cx, validationError.Get, "settings-error")
-					},
-				},
-			}),
-			settingsGroup(cx, []core.Node{
-				core.Text{Content: "消息弹窗保留时间（秒）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-				ui.Input{
-					TestID: "popup-seconds", Label: "消息弹窗保留时间（秒）", Placeholder: "0–60",
-					Value: popupText.Get,
-					OnChange: func(text string) {
-						popupText.Set(text)
-						if popupError.Get() != "" {
-							popupError.Set("")
-						}
-					},
-					Invalid: func() bool { return popupError.Get() != "" },
-					Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
-				},
-				core.Text{Content: "0 表示一直保留；鼠标悬停可暂停自动消失", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-				core.Show{
-					When: func() bool { return popupError.Get() != "" },
-					Then: func(cx *core.Scope) core.Node {
-						return settingsError(cx, popupError.Get, "popup-settings-error")
-					},
-				},
-			}),
-			settingsGroup(cx, []core.Node{
-				core.Text{Content: "数据通道", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-				core.Text{ContentFunc: func() string {
-					switch props.data().SyncMode {
-					case "api":
-						return "REST API（登录时自动探测，读写均走 API）"
-					case "web":
-						return "网页抓取（API 不可用时自动回退）"
-					}
-					return "登录时自动探测"
-				}, TestID: "sync-mode", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
-			}),
-			settingsGroup(cx, []core.Node{
-				core.Text{Content: "桌面智能体（ZCode / Qoder）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-				ui.Input{TestID: "agent-projects-dir", Label: "项目目录根路径", Placeholder: "如 D:/aiTools/chandao/projects", Value: agentProjectsDir.Get, OnChange: agentProjectsDir.Set},
-				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
-					ui.Input{TestID: "agent-client", Label: "客户端", Placeholder: "zcode / qoder", Value: agentClient.Get, OnChange: agentClient.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-					ui.Input{TestID: "agent-window-title", Label: "窗口标题关键字", Placeholder: "默认 ZCode / Qoder", Value: agentWindowTitle.Get, OnChange: agentWindowTitle.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-				}},
-				ui.Input{TestID: "agent-exe-path", Label: "客户端 exe 路径", Placeholder: "安装位置的可执行文件", Value: agentExePath.Get, OnChange: agentExePath.Set},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
-					core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
-						ui.Input{TestID: "agent-timeout", Label: "超时（分钟）", Placeholder: "30", Value: agentTimeout.Get, OnChange: agentTimeout.Set},
-					}},
-					ui.Tabs[string]{
-						Label: "调度模式", Value: agentMode.Get, OnChange: agentMode.Set,
-						Options: []ui.Option[string]{
-							{Value: "manual", Label: "手动（不发送）", TestID: "agent-mode-manual"},
-							{Value: "auto", Label: "自动（发送）", TestID: "agent-mode-auto"},
+			ui.ScrollView{
+				Style:        ui.FillRest,
+				ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}},
+				Children: []core.Node{
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "轮询间隔（秒）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						ui.Input{
+							TestID: "poll-seconds", Label: "轮询间隔（秒）", Placeholder: "30–300",
+							Value: pollText.Get,
+							OnChange: func(text string) {
+								pollText.Set(text)
+								if validationError.Get() != "" {
+									validationError.Set("")
+								}
+							},
+							Invalid: func() bool { return validationError.Get() != "" },
+							Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
 						},
-					},
-				}},
-			}),
-			settingsGroup(cx, []core.Node{
-				core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
-					Children: []core.Node{
-						ui.Switch{
-							TestID: "notifications-enabled", Label: "消息弹窗", Checked: notifications.Get, OnChange: notifications.Set,
+						core.Text{Content: "每 30–300 秒自动刷新一次", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{
+							When: func() bool { return validationError.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return settingsError(cx, validationError.Get, "settings-error")
+							},
 						},
-						core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-							core.Text{Content: "消息弹窗", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-							core.Text{Content: "有新增或状态变化时在屏幕右下角提醒我", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+					}),
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "消息弹窗保留时间（秒）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						ui.Input{
+							TestID: "popup-seconds", Label: "消息弹窗保留时间（秒）", Placeholder: "0–60",
+							Value: popupText.Get,
+							OnChange: func(text string) {
+								popupText.Set(text)
+								if popupError.Get() != "" {
+									popupError.Set("")
+								}
+							},
+							Invalid: func() bool { return popupError.Get() != "" },
+							Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+						},
+						core.Text{Content: "0 表示一直保留；鼠标悬停可暂停自动消失", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{
+							When: func() bool { return popupError.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return settingsError(cx, popupError.Get, "popup-settings-error")
+							},
+						},
+					}),
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "数据通道", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						core.Text{ContentFunc: func() string {
+							switch props.data().SyncMode {
+							case "api":
+								return "REST API（登录时自动探测，读写均走 API）"
+							case "web":
+								return "网页抓取（API 不可用时自动回退）"
+							}
+							return "登录时自动探测"
+						}, TestID: "sync-mode", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+					}),
+					settingsGroup(cx, []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+							Children: []core.Node{
+								ui.Switch{
+									TestID: "autostart-enabled", Label: "开机启动", Checked: autoStart.Get,
+									OnChange: func(on bool) {
+										autoStart.Set(on)
+										if props.OnAutoStart != nil {
+											props.OnAutoStart(on)
+										}
+									},
+								},
+								core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+									core.Text{Content: "开机启动", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+									core.Text{Content: "登录 Windows 后自动运行禅道助手（默认开启，关闭一次即记住）", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+								}},
+							},
+						},
+					}),
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "桌面智能体（ZCode / Qoder）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						core.Text{Content: "项目根路径 / 客户端 / exe / 窗口标题 / 超时分钟，按顺序填写", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						ui.Input{TestID: "agent-projects-dir", Placeholder: "如 D:/aiTools/chandao/projects", Value: agentProjectsDir.Get, OnChange: agentProjectsDir.Set},
+						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
+							ui.Input{TestID: "agent-client", Placeholder: "zcode / qoder", Value: agentClient.Get, OnChange: agentClient.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+							ui.Input{TestID: "agent-window-title", Placeholder: "默认 ZCode / Qoder", Value: agentWindowTitle.Get, OnChange: agentWindowTitle.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
 						}},
-					},
+						ui.Input{TestID: "agent-exe-path", Placeholder: "安装位置的可执行文件", Value: agentExePath.Get, OnChange: agentExePath.Set},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
+							core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
+								ui.Input{TestID: "agent-timeout", Placeholder: "30", Value: agentTimeout.Get, OnChange: agentTimeout.Set},
+							}},
+							ui.Tabs[string]{
+								Label: "调度模式", Value: agentMode.Get, OnChange: agentMode.Set,
+								Options: []ui.Option[string]{
+									{Value: "manual", Label: "手动（不发送）", TestID: "agent-mode-manual"},
+									{Value: "auto", Label: "自动（发送）", TestID: "agent-mode-auto"},
+								},
+							},
+						}},
+					}),
+					settingsGroup(cx, []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+							Children: []core.Node{
+								ui.Switch{
+									TestID: "notifications-enabled", Label: "消息弹窗", Checked: notifications.Get, OnChange: notifications.Set,
+								},
+								core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+									core.Text{Content: "消息弹窗", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+									core.Text{Content: "有新增或状态变化时在屏幕右下角提醒我", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+								}},
+							},
+						},
+					}),
 				},
-			}),
+			},
 		},
 		Footer: []core.Node{
 			ui.Button{Text: "取消", TestID: "cancel-settings", Variant: ui.ButtonOutline, OnPress: close},

@@ -239,6 +239,11 @@ func (g *Gateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id 
 	return g.web.FetchItemDetail(ctx, kind, id)
 }
 
+// AddComment 评论走网页表单（API 评论端点未验证），两路会话在 Login 都已建立。
+func (g *Gateway) AddComment(ctx context.Context, itemType domain.ItemType, id, comment string) error {
+	return g.web.AddComment(ctx, itemType, id, comment)
+}
+
 // RunItemAction 优先 API；只有路由不存在时才对该动作改用网页表单。
 func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
 	g.mu.Lock()

@@ -188,7 +188,8 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		Children: []core.Node{
 			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, toaster),
 			settingsDialog(cx, props, settingsOpen),
-			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen, props.OnImportAgentResult, toaster),
+			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
+				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),
 			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
 			actions.confirmDialog(cx),

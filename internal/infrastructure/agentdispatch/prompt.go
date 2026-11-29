@@ -111,4 +111,8 @@ type runStatus struct {
 	Message     string    `json:"message,omitempty"`
 	Completion  string    `json:"completion,omitempty"`
 	ResultFound bool      `json:"resultFound,omitempty"`
+	Suggest     string    `json:"suggest,omitempty"`
+	ItemKey     string    `json:"itemKey,omitempty"`
+	ItemType    string    `json:"itemType,omitempty"`
+	ItemID      string    `json:"itemId,omitempty"`
 }

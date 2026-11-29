@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -245,6 +246,41 @@ func (c *Controller) SetOnSnapshot(fn func(Snapshot)) {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	c.onSnapshot = fn
+}
+
+// AddComment 在事项详情页追加一条评论（备注）。评论不校验事项状态：
+// 完结事项也可备注。会话过期自动重登录并重试一次。
+func (c *Controller) AddComment(ctx context.Context, item domain.Item, comment string) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(comment) == "" {
+		return fmt.Errorf("comment is empty")
+	}
+	if !c.loggedIn {
+		if err := c.gateway.Login(ctx); err != nil {
+			return fmt.Errorf("login: %w", err)
+		}
+		c.loggedIn = true
+	}
+	err := c.gateway.AddComment(ctx, item.Type, item.ID, comment)
+	if errors.Is(err, ErrSessionExpired) {
+		c.loggedIn = false
+		if err := c.gateway.Login(ctx); err != nil {
+			return fmt.Errorf("re-login: %w", err)
+		}
+		c.loggedIn = true
+		err = c.gateway.AddComment(ctx, item.Type, item.ID, comment)
+		if errors.Is(err, ErrSessionExpired) {
+			c.loggedIn = false
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("add comment: %w", err)
+	}
+	return nil
 }
 
 // SetOnChanges registers a callback for nonempty change batches after a successful

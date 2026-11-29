@@ -39,12 +39,32 @@ type WorkbenchData struct {
 
 // AgentRunView 是智能体运行记录的界面视图。
 type AgentRunView struct {
+	Dir        string
 	ItemKey    string
+	ItemType   string
+	ItemID     string
+	Suggest    string
 	Status     string // launched / injected / degraded / done / timeout / abandoned
 	Completion string
 	Message    string
 	StartedAt  time.Time
 	FinishedAt time.Time
+}
+
+// AgentRunDetailView 是一条运行的完整记录：事件时间线 + 回报全文。
+type AgentRunDetailView struct {
+	Events   []AgentRunEventView
+	Result   string
+	Suggest  string
+	ItemType string
+	ItemID   string
+}
+
+// AgentRunEventView 是事件时间线里的一行。
+type AgentRunEventView struct {
+	Time    time.Time
+	Type    string
+	Message string
 }
 
 // WorkbenchProps connects the workbench to application and platform actions.
@@ -68,6 +88,12 @@ type WorkbenchProps struct {
 	OnAgentSettings func(agent application.AgentSettings)
 	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
 	OnImportAgentResult func(done func(message string))
+	// OnWriteBackComment 把最近一次运行的回报写回对应禅道事项备注。
+	OnWriteBackComment func(done func(message string))
+	// OnAgentRunDetail 读取一条运行的完整记录（事件时间线 + 回报全文）。
+	OnAgentRunDetail func(dir string, done func(detail AgentRunDetailView, errMessage string))
+	// OnFocusAgentRunItem 打开对应事项（选中并滚动到详情）。
+	OnFocusAgentRunItem func(itemKey string)
 	// OnAutoStart 切换开机启动；立即生效。
 	OnAutoStart   func(enabled bool)
 	NotifyHistory *notifyhistory.Store

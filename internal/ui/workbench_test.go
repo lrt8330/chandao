@@ -1149,13 +1149,25 @@ func TestSettingsAutoStartToggle(t *testing.T) {
 
 // 智能体任务对话框：空态提示、记录行渲染、剪贴板导入回调。
 func TestAgentRunsDialog(t *testing.T) {
-	var requests int
+	var requests, writebacks, focused int
 	app := startWorkbench(t, WorkbenchProps{
 		Data: WorkbenchData{Connected: true, PollSeconds: 60, AgentRuns: []AgentRunView{
-			{ItemKey: "task-999", Status: "done", Completion: "完全解决", Message: "已在 result.md 收到回报。", StartedAt: time.Now()},
+			{Dir: "C:/runs/task-999/x", ItemKey: "task-999", ItemType: "task", ItemID: "999",
+				Suggest: "任务可标记为完成", Status: "done", Completion: "完全解决",
+				Message: "已在 result.md 收到回报。", StartedAt: time.Now()},
 			{ItemKey: "task-998", Status: "timeout", Message: "等待结果超时。", StartedAt: time.Now().Add(-time.Hour)},
 		}},
 		OnImportAgentResult: func(done func(string)) { requests++; done("") },
+		OnWriteBackComment:  func(done func(string)) { writebacks++; done("") },
+		OnAgentRunDetail: func(dir string, done func(detail AgentRunDetailView, errMessage string)) {
+			done(AgentRunDetailView{
+				Events:   []AgentRunEventView{{Time: time.Now(), Type: "injected", Message: "已把任务粘贴到 Qoder"}},
+				Result:   "## 问题分析\n根因说明",
+				Suggest:  "任务可标记为完成",
+				ItemType: "task", ItemID: "999",
+			}, "")
+		},
+		OnFocusAgentRunItem: func(itemKey string) { focused++ },
 	})
 	app.Press("id:open-agent-runs")
 	app.Settle()
@@ -1163,6 +1175,32 @@ func TestAgentRunsDialog(t *testing.T) {
 	app.Find("text:已完成 · task-999 · 完全解决")
 	app.Find("text:超时 · task-998")
 
+	// 点行 → 加载详情 → 时间线、回报全文与建议操作。
+	app.Press("text:已完成 · task-999 · 完全解决")
+	app.Settle()
+	app.Find("id:agent-run-detail")
+	app.Find(`text:回报全文
+## 问题分析
+根因说明`)
+	app.Find("text:建议的禅道操作：任务可标记为完成")
+
+	// 建议操作 → 跳转事项（对话框关闭）。
+	app.Press("id:focus-agent-item")
+	app.Settle()
+	app.WaitForGone("id:agent-runs", time.Second)
+	if focused != 1 {
+		t.Fatalf("focus requests = %d, want 1", focused)
+	}
+
+	// 重新打开验证写回与导入回调。
+	app.Press("id:open-agent-runs")
+	app.Settle()
+	app.Press("id:writeback-agent-comment")
+	app.Settle()
+	if writebacks != 1 {
+		t.Fatalf("writeback requests = %d, want 1", writebacks)
+	}
+	app.Find(`text:写回成功`)
 	app.Press("id:import-agent-result")
 	app.Settle()
 	if requests != 1 {

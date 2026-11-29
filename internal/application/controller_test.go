@@ -33,6 +33,11 @@ type fakeGateway struct {
 	lastAction     string
 }
 
+// AddComment 评论不参与本文件的用例，直接拒绝以防误用。
+func (g *fakeGateway) AddComment(context.Context, domain.ItemType, string, string) error {
+	return errors.New("unexpected AddComment in this test")
+}
+
 // RunItemAction 记录调用并按预设错误序列返回。
 func (g *fakeGateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
 	g.mu.Lock()

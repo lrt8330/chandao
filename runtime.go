@@ -510,7 +510,8 @@ func (r *workbenchRuntime) refreshAgentRuns() {
 	views := make([]ui.AgentRunView, 0, len(runs))
 	for _, run := range runs {
 		views = append(views, ui.AgentRunView{
-			ItemKey: run.ItemKey, Status: run.Status, Completion: run.Completion,
+			Dir: run.Dir, ItemKey: run.ItemKey, ItemType: run.ItemType, ItemID: run.ItemID,
+			Suggest: run.Suggest, Status: run.Status, Completion: run.Completion,
 			Message: run.Message, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
 		})
 	}
@@ -540,7 +541,87 @@ func (r *workbenchRuntime) importAgentResult(done func(message string)) {
 	done(message)
 }
 
-// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
+// writeBackComment 把最近一次运行的回报写回对应禅道事项的备注。
+// 评论不校验事项状态（完结事项也可备注），走控制器的登录重试。
+func (r *workbenchRuntime) writeBackComment(done func(message string)) {
+	r.runsMu.Lock()
+	run := r.latestRun
+	r.runsMu.Unlock()
+	if run == nil {
+		done("还没有进行过智能体调度。")
+		return
+	}
+	key := run.ItemKey()
+	parts := strings.SplitN(key, ":", 2)
+	if len(parts) != 2 {
+		done("运行记录缺少事项信息，无法写回。")
+		return
+	}
+	var itemType domain.ItemType
+	switch parts[0] {
+	case "task":
+		itemType = domain.ItemTask
+	case "bug":
+		itemType = domain.ItemBug
+	case "story":
+		itemType = domain.ItemStory
+	default:
+		done("未知事项类型 " + parts[0] + "，无法写回。")
+		return
+	}
+	result, err := os.ReadFile(filepath.Join(run.Dir(), "result.md"))
+	if err != nil {
+		done("运行记录里还没有回报内容，请先完成结果回收。")
+		return
+	}
+	comment := strings.TrimSpace(string(result))
+	if comment == "" {
+		done("回报内容为空。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done("请先登录禅道账号。")
+		return
+	}
+	item := domain.Item{ID: parts[1], Type: itemType}
+	go func() {
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		err := controller.AddComment(ctx, item, comment)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if err != nil {
+				done(userMessage(err))
+				return
+			}
+			done("")
+		})
+	}()
+}
+
+// agentRunDetail 读取一条运行的完整记录（磁盘读取，不经控制器）。
+func (r *workbenchRuntime) agentRunDetail(dir string, done func(detail ui.AgentRunDetailView, errMessage string)) {
+	go func() {
+		detail, err := agentdispatch.DetailFromDir(dir)
+		if err != nil {
+			r.cx.Post(func() { done(ui.AgentRunDetailView{}, err.Error()) })
+			return
+		}
+		view := ui.AgentRunDetailView{Result: detail.Result, Suggest: detail.Suggest, ItemType: detail.ItemType, ItemID: detail.ItemID}
+		for _, event := range detail.Events {
+			view.Events = append(view.Events, ui.AgentRunEventView{Time: event.Time, Type: event.Type, Message: event.Message})
+		}
+		r.cx.Post(func() { done(view, "") })
+	}()
+}
+
+// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
 func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message string)) {
 	if r.data.Get().NeedsLogin {
 		done("请先登录禅道账号。")

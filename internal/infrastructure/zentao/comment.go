@@ -1,0 +1,109 @@
+// 禅道事项评论回写：抓取详情页的评论表单（含隐藏域），把结论作为备注
+// 提交。等效于在详情页填写评论后点保存。
+package zentao
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"chandao/zentaotray/internal/domain"
+	"golang.org/x/net/html"
+)
+
+// ErrCommentFormNotFound 详情页里没有评论表单。
+var ErrCommentFormNotFound = errors.New("zentao comment form not found")
+
+// commentPagePath 返回详情页地址（评论表单所在）。
+func commentPagePath(objectType domain.ItemType, id string) (string, error) {
+	switch objectType {
+	case "task", "bug", "story":
+	default:
+		return "", ErrInvalidPagination
+	}
+	return fmt.Sprintf("index.php?m=%s&f=view&%sID=%s", string(objectType), string(objectType), url.QueryEscape(id)), nil
+}
+
+// AddComment 在事项详情页提交一条评论（备注）。
+// 评论始终走网页表单：API 模式下网页会话也已建立（Login 同时登录两路）。
+func (s *Service) AddComment(ctx context.Context, objectType domain.ItemType, id, comment string) error {
+	pagePath, err := commentPagePath(objectType, id)
+	if err != nil {
+		return err
+	}
+	body, err := s.client.request(ctx, http.MethodGet, pagePath, nil, "")
+	if err != nil {
+		return fmt.Errorf("fetch zentao %s view page: %w", string(objectType), err)
+	}
+	if isLoginPage(body) {
+		return serviceError(ErrSessionExpired)
+	}
+	form, err := parseCommentForm(body, string(objectType), s.client.BaseURL+pagePath, s.client.BaseURL)
+	if err != nil {
+		return fmt.Errorf("parse zentao %s comment form: %w", string(objectType), err)
+	}
+	overrides := url.Values{}
+	overrides.Set("comment", comment)
+	if _, err := s.client.SubmitAction(ctx, form, overrides); err != nil {
+		return serviceError(err)
+	}
+	return nil
+}
+
+// parseCommentForm 在详情页里定位评论表单：action 含 f=comment（或表单里
+// 有名为 comment 的文本域），收集隐藏域与预填值。
+func parseCommentForm(body []byte, objectType, pageURL, baseURL string) (*ActionForm, error) {
+	doc, err := html.Parse(strings.NewReader(string(body)))
+	if err != nil {
+		return nil, fmt.Errorf("parse HTML: %w", err)
+	}
+	var found *ActionForm
+	var targetErr error
+	walkHTMLElements(doc, func(node *html.Node) {
+		if found != nil || node.Data != "form" {
+			return
+		}
+		action := strings.ToLower(attr(node, "action"))
+		isComment := strings.Contains(action, "f=comment")
+		if !isComment && !formHasCommentTextarea(node) {
+			return
+		}
+		if !formHasCommentTextarea(node) {
+			return
+		}
+		form := &ActionForm{Fields: url.Values{}}
+		collectFormFields(node, form.Fields)
+		// 评论文本域在页面上通常为空，提交时由 overrides 覆盖。
+		raw := strings.TrimSpace(attr(node, "action"))
+		if raw == "" {
+			raw = pageURL
+		}
+		path, err := formTargetPath(raw, pageURL, baseURL)
+		if err != nil {
+			targetErr = err
+			return
+		}
+		form.Path = path
+		found = form
+	})
+	if found == nil {
+		if targetErr != nil {
+			return nil, targetErr
+		}
+		return nil, ErrCommentFormNotFound
+	}
+	return found, nil
+}
+
+func formHasCommentTextarea(form *html.Node) bool {
+	has := false
+	walkHTMLElements(form, func(node *html.Node) {
+		if node.Data == "textarea" && strings.TrimSpace(attr(node, "name")) == "comment" {
+			has = true
+		}
+	})
+	return has
+}

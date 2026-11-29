@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -21,6 +22,9 @@ type Run struct {
 // RunInfo 是对外展示的一次运行摘要（ListRuns 返回）。
 type RunInfo struct {
 	ItemKey     string
+	ItemType    string
+	ItemID      string
+	Suggest     string
 	Dir         string
 	Status      string
 	Completion  string
@@ -32,6 +36,11 @@ type RunInfo struct {
 
 // ID 返回运行目录名，作为回传 API 的 runId。
 func (r *Run) ID() string { return filepath.Base(r.dir) }
+
+// ItemKey 返回 runs 目录里的事项键（type:id）。
+func (r *Run) ItemKey() string {
+	return filepath.Base(filepath.Dir(r.dir))
+}
 
 // CreateRun 建立 run 目录、起始事件与初始 status.json。
 func CreateRun(root string, itemKey string, at time.Time) (*Run, error) {
@@ -93,6 +102,15 @@ func (r *Run) Status() runStatus {
 	return r.status
 }
 
+// itemFields 从目录键解析 type:id。
+func (r *Run) itemFields() (key, itemType, itemID string) {
+	key = r.ItemKey()
+	if parts := strings.SplitN(key, ":", 2); len(parts) == 2 {
+		return key, parts[0], parts[1]
+	}
+	return key, "", ""
+}
+
 // WriteResult 覆盖写入 result.md（回传 API 的兜底落盘）。
 func (r *Run) WriteResult(text string) error {
 	return os.WriteFile(r.ResultPath(), []byte(text), 0o644)
@@ -120,6 +138,8 @@ func (r *Run) CompleteFromReport(text, source string) (string, bool) {
 	r.status.Message = "已收到回报（来源：" + source + "）。"
 	r.status.Completion = completion
 	r.status.ResultFound = true
+	r.status.Suggest = parseSuggestAction(report)
+	r.status.ItemKey, r.status.ItemType, r.status.ItemID = r.itemFields()
 	r.status.FinishedAt = now
 	r.finished = true
 	_ = r.appendEvent(now, "done", r.status.Message)
@@ -194,7 +214,8 @@ func ListRuns(root string, limit int) []RunInfo {
 		dir := filepath.Dir(m)
 		itemKey := filepath.Base(filepath.Dir(dir))
 		infos = append(infos, RunInfo{
-			ItemKey: itemKey, Dir: dir,
+			ItemKey: itemKey, ItemType: st.ItemType, ItemID: st.ItemID, Suggest: st.Suggest,
+			Dir:    dir,
 			Status: st.Status, Completion: st.Completion, Message: st.Message,
 			StartedAt: st.StartedAt, FinishedAt: st.FinishedAt, ResultFound: st.ResultFound,
 		})
@@ -204,4 +225,81 @@ func ListRuns(root string, limit int) []RunInfo {
 		infos = infos[:limit]
 	}
 	return infos
+}
+
+// RunDetailEvent 是 events.jsonl 里的一行。
+type RunDetailEvent struct {
+	Time    time.Time
+	Type    string
+	Message string
+}
+
+// RunDetail 是一次运行的完整记录视图：事件时间线 + 回报全文。
+type RunDetail struct {
+	Events   []RunDetailEvent
+	Result   string
+	Suggest  string
+	ItemType string
+	ItemID   string
+}
+
+// Detail 读取该 run 的 events.jsonl 与 result.md；回报里的「建议的禅道
+// 操作」一并解析出来供界面引导。
+func (r *Run) Detail() (RunDetail, error) {
+	detail := RunDetail{}
+	data, err := os.ReadFile(filepath.Join(r.dir, "events.jsonl"))
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" {
+				continue
+			}
+			var entry struct {
+				TS      string `json:"ts"`
+				Type    string `json:"type"`
+				Message string `json:"message"`
+			}
+			if json.Unmarshal([]byte(line), &entry) != nil {
+				continue
+			}
+			at, _ := time.Parse(time.RFC3339Nano, entry.TS)
+			detail.Events = append(detail.Events, RunDetailEvent{Time: at, Type: entry.Type, Message: entry.Message})
+		}
+	}
+	if result, err := os.ReadFile(r.ResultPath()); err == nil {
+		detail.Result = string(result)
+		detail.Suggest = parseSuggestAction(detail.Result)
+	}
+	if key := r.ItemKey(); strings.Contains(key, ":") {
+		parts := strings.SplitN(key, ":", 2)
+		detail.ItemType, detail.ItemID = parts[0], parts[1]
+	}
+	return detail, nil
+}
+
+// DetailFromDir 从运行目录直接读取（界面不需要持有 *Run）。
+func DetailFromDir(dir string) (RunDetail, error) {
+	run := Run{dir: dir}
+	return run.Detail()
+}
+
+// parseSuggestAction 提取回报里「## 建议的禅道操作」小节的首个要点行。
+func parseSuggestAction(report string) string {
+	lines := strings.Split(report, "\n")
+	inSection := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "## ") {
+			inSection = strings.Contains(trimmed, "建议的禅道操作")
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		return strings.TrimPrefix(trimmed, "- ")
+	}
+	return ""
 }

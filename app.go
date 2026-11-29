@@ -57,6 +57,9 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnAgentSettings:     runtime.updateAgentSettings,
 				OnAutoStart:         runtime.updateAutoStart,
 				OnImportAgentResult: runtime.importAgentResult,
+				OnWriteBackComment:  runtime.writeBackComment,
+				OnAgentRunDetail:    runtime.agentRunDetail,
+				OnFocusAgentRunItem: func(itemKey string) { selectedKey.Set(itemKey) },
 				OnExportItem:        runtime.exportItem,
 			}
 			var view core.Node

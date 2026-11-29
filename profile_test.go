@@ -28,6 +28,10 @@ func (g *fixedGateway) FetchAssignedItemsUpdatedSince(context.Context, time.Time
 	return g.delta, nil
 }
 
+func (g *fixedGateway) AddComment(context.Context, domain.ItemType, string, string) error {
+	return nil
+}
+
 func (g *fixedGateway) RunItemAction(_ context.Context, itemType domain.ItemType, id, action string) error {
 	g.actions = append(g.actions, string(itemType)+":"+id+":"+action)
 	return nil

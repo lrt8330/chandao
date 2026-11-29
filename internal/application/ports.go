@@ -50,6 +50,9 @@ type ZentaoGateway interface {
 	// cancel/close；bug: resolve/activate/close）。会话失效返回会话过期类
 	// 错误，调用方可重新登录后重试。
 	RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error
+	// AddComment 在事项详情页追加一条评论（备注）。会话失效返回会话过期
+	// 类错误；评论不校验事项状态（完结事项也可备注）。
+	AddComment(ctx context.Context, itemType domain.ItemType, id, comment string) error
 }
 
 // Notifier delivers changes detected by a successful refresh.

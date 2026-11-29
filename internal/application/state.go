@@ -13,6 +13,37 @@ const (
 	maxPopupSeconds = 60
 )
 
+// AgentSettings 是「交给桌面智能体」的配置；随快照一起持久化。
+type AgentSettings struct {
+	ProjectsDir    string `json:"projectsDir"`
+	Client         string `json:"client"` // "" 未配置 / zcode / qoder
+	ExePath        string `json:"exePath"`
+	WindowTitle    string `json:"windowTitle"`
+	SendEnter      bool   `json:"sendEnter"`
+	TimeoutMinutes int    `json:"timeoutMinutes"`
+}
+
+// Validate 检查智能体设置；未配置（Client 为空）时其余字段不校验。
+func (a AgentSettings) Validate() error {
+	switch a.Client {
+	case "", "zcode", "qoder":
+	default:
+		return fmt.Errorf("agent client must be empty, zcode or qoder, got %q", a.Client)
+	}
+	if a.Client == "" {
+		return nil
+	}
+	if a.TimeoutMinutes < 1 || a.TimeoutMinutes > 240 {
+		return fmt.Errorf("agent timeout minutes must be between 1 and 240, got %d", a.TimeoutMinutes)
+	}
+	return nil
+}
+
+// Configured 表示是否已具备发起调度所需的全部字段。
+func (a AgentSettings) Configured() bool {
+	return a.Client != "" && a.ProjectsDir != "" && a.ExePath != ""
+}
+
 // Snapshot is the local baseline and polling configuration. Credentials and
 // session data are deliberately not part of the persisted state.
 type Snapshot struct {
@@ -24,6 +55,7 @@ type Snapshot struct {
 	PollSeconds          int                     `json:"pollSeconds"`
 	Initialized          bool                    `json:"initialized"`
 	LastReconcile        time.Time               `json:"lastReconcile"`
+	Agent                AgentSettings           `json:"agent"`
 }
 
 // Validate rejects settings that cannot be used safely.
@@ -33,6 +65,9 @@ func (s Snapshot) Validate() error {
 	}
 	if s.PopupSeconds < 0 || s.PopupSeconds > maxPopupSeconds {
 		return fmt.Errorf("popup seconds must be between 0 and %d, got %d", maxPopupSeconds, s.PopupSeconds)
+	}
+	if err := s.Agent.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -45,5 +80,6 @@ func DefaultSnapshot() Snapshot {
 		NotificationsEnabled: true,
 		PopupSeconds:         8,
 		PollSeconds:          60,
+		Agent:                AgentSettings{TimeoutMinutes: 30},
 	}
 }

@@ -1,0 +1,146 @@
+# 禅道助手 · 功能分析
+
+> 面向后续开发的功能清单与模块地图。代码结构以此为准，改动功能前先查本文档定位入口。
+> 更新日期：2026-11-29（对应 main `f136bda`）
+
+## 1. 应用一句话
+
+Windows 托盘常驻的禅道客户端：登录禅道，增量同步「指派给我」的任务/需求/Bug，
+变化弹窗提醒、本地历史与报表，支持应用内完成生命周期操作、导出完整事项给
+AI 分析；数据通道优先 REST API，不可用时自动回退网页抓取。
+
+## 2. 模块地图（依赖由外向内）
+
+```
+app.go / runtime.go / profile.go     窗口装配、会话运行时、按实例+账号的隔离存储
+internal/ui/                          工作台、详情、导出、弹窗、历史、报表、设置、命令面板
+internal/application/                 控制器：轮询、增量/对账、操作、详情、事件回调
+internal/domain/                      Item / ItemDetail / Change / Finished 等纯模型
+internal/infrastructure/zentao/       HTTP 客户端、网页解析、REST API 适配、通道网关
+internal/infrastructure/notifyhistory SQLite 通知历史 + 报表快照
+internal/infrastructure/storage/      state.json 快照仓库
+internal/infrastructure/security/     凭据管理器适配
+cmd/zentaoctl/                        实机校验工具（-api 只读探测 API 能力）
+projects/                             （规划中）按禅道项目名组织的智能体工作目录
+```
+
+依赖规则：ui → application → domain；infrastructure 实现 application 定义的
+端口（`ports.go`）；domain 不依赖任何其他项目包。
+
+## 3. 功能清单
+
+### 3.1 登录与凭据
+
+| 项 | 说明 |
+|---|---|
+| 入口 | 登录面板（`ui/login.go`）→ `runtime.login` |
+| 凭据 | 按「规范化实例地址哈希 + 账号哈希」存系统凭据管理器（`profile.go saveLogin/readLogin`） |
+| 隔离 | 快照与历史库按 `profiles/<实例>/<账号>/` 分目录；切换账号重建视图 |
+| 首次 | 升级后需重新登录一次（旧凭据不迁移） |
+
+### 3.2 数据同步（双通道）
+
+| 项 | 说明 |
+|---|---|
+| 通道选择 | 登录时只读探测 REST API（token、三类列表、动作路由），通过则本会话读写走 API，否则回退网页抓取（`zentao/gateway.go`） |
+| API 适配 | 面向禅道 22.7：任务用 search 模式，Bug/需求按产品分组查询后本地过滤指派人，cookie 与网页会话隔离（`zentao/api.go`，`97868ae`） |
+| 增量 | 按 `lastEditedDate` 倒序翻页到旧数据（−2 分钟安全余量），单类 50 页预算，超限回退全量 |
+| 全量 | 每 20 轮或超预算时对账；条目上限 2 万条（`maxSnapshotItems`，`8552428`）；大账号对账节流 1 小时 |
+| 退避 | 刷新失败按指数退避重试，避免持续打挂服务端 |
+| 落盘 | 快照无变化不写盘；基线在保存成功后才推进（copy-on-write） |
+| 探测工具 | `go run ./cmd/zentaoctl … -api`（只读） |
+
+### 3.3 工作台（`ui/workbench.go`）
+
+- 列表：按项目分组、类型筛选（全部/任务/需求/Bug）、仅看本轮变化、
+  本地搜索（标题/项目/`#编号`/`类型:编号`）、项目概览（离线可用）
+- **分页**：列表分页加载，每页条数可调（`6bcdb60`），`OnLoadPage` 按需取数
+- KPI：任务/Bug/需求计数、本轮新增与状态变化
+- 状态栏：连接状态 + 数据通道徽标（API 同步 / 网页抓取）+ 上次刷新
+- 离线快照：未连接时仍可浏览、搜索、筛选（`ui/local_browse.go`）
+
+### 3.4 事项详情与操作
+
+| 项 | 说明 |
+|---|---|
+| 详情 | 主栏 + 侧栏字段、变更历史、图片、附件（名称/URL/大小） |
+| 操作 | 按状态提供 开始/完成/暂停/继续/取消/关闭（任务）、解决/激活/关闭（Bug）；确认前复核状态，执行中防重，反馈绑定事项（`ui/item_actions.go`） |
+| 提示 | 统一 NSGo toast 反馈（`ui/feedback.go`，`f136bda`） |
+| 导出 | 「导出事项」独立窗口：抓取完整详情文档，一键复制给 AI（`ui/item_export.go`、`zentao/detail.go`，`95804a0`） |
+
+详情导出的数据链：`OnExportItem` → `runtime.exportItem` →
+`Controller.FetchItemDetail`（会话过期自动重登录）→ 网关
+`FetchItemDetail` → 网页详情页解析（API 模式同样走网页详情页）。
+
+### 3.5 通知与历史
+
+- 检出的变化写 SQLite 历史（与弹窗开关解耦，静音仍记录）
+- 弹窗：小批次逐条、大批次摘要卡，点击定位列表行；切换账号时注销旧弹窗
+- 通知历史对话框：最近 100 条、一键已读、打开时重读
+- 启动时裁剪历史到最近 1 万条
+
+### 3.6 报表（独立窗体 `ui/report_dialog.go`）
+
+- 待办总量趋势（快照序列，去重记录）、按天新增/状态变化统计、
+  事件明细查询（范围/类型/关键字）、任务/Bug 构成
+- 数据源 = 该账号自己的 notify.db；筛选按内容比较刷新
+
+### 3.7 桌面智能体调度（`infrastructure/agentdispatch`，P0）
+
+- 入口：详情操作行「交给桌面智能体」（`ui/item_detail.go` `id:dispatch-agent`）
+- 链路：`runtime.dispatchAgent` → `FetchItemDetail` → `agentdispatch.Service.Dispatch`
+- 项目目录：`projects/<项目名>/`（`项目说明.md` + `Agent指引.md` 必须非空；
+  目录名大小写不敏感，非法字符转 `-`）
+- 注入：启动客户端 exe → 标题关键字找窗 → 聚焦 → 剪贴板粘贴（可选回车）；
+  找不到窗口降级为「已复制到剪贴板，请手动粘贴」
+- 记录：数据目录 `runs/<事项Key>/<时间戳>/`：`prompt.md`、`events.jsonl`、
+  `status.json`；`result.md` 出现正式回报（`## 问题分析` 开头）即闭环，
+  超时（默认 30 分钟）记 timeout 并发系统通知
+- 设置：设置对话框「桌面智能体」分组（项目根路径、客户端 zcode/qoder、
+  exe 路径、窗口标题、超时、粘贴后回车），随快照持久化
+- 全局单并发；测试通过注入接缝（findWindow/setClipboard/paste 等）模拟
+
+### 3.8 其他
+
+- 托盘：打开工作台、立即刷新、消息弹窗开关、退出
+- 命令面板 `Ctrl+K`；`Ctrl+R` 刷新
+- 错误文案：内部错误统一映射为固定中文（`runtime.go userMessage`），不泄露 URL/路径
+
+## 4. 核心数据模型（`domain`）
+
+| 类型 | 要点 |
+|---|---|
+| `Item` | 类型/ID/标题/项目/状态/更新时间/URL；`Key()` = `type:id`；`Finished()` 判定终结状态 |
+| `ItemDetail` | Main/Side 文本、History、Images、Attachments（`95804a0`） |
+| `Snapshot` | Items 索引 + LastSuccess/LastReconcile/Initialized + 设置（轮询/通知/弹窗秒数） |
+| `Change` | Kind=new/status、Old/New 状态；成功保存后经 `SetOnChanges` 落历史 |
+
+## 5. 关键调用链（改功能前先看）
+
+```
+登录:   WorkbenchProps.OnLogin → runtime.login → zentao.OpenGateway → Controller.Refresh（含 API 探测）
+轮询:   Controller.run → Refresh → Gateway.FetchAssignedItems(UpdatedSince) → DetectChanges → Save → onChanges/onSnapshot
+操作:   OnRunItemAction → Controller.RunItemAction（基线校验→登录→API 路由或网页表单）→ 成功后 refresh
+详情:   OnExportItem → Controller.FetchItemDetail → Gateway.FetchItemDetail（网页详情页解析）
+```
+
+## 6. 测试地图
+
+| 包 | 覆盖 |
+|---|---|
+| 根包 | 窗口/托盘装配、账号隔离（`profile_test.go`）、错误文案映射 |
+| application | 基线/增量/对账/预算/退避/操作校验/事件回调 |
+| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情解析、22.7 端点 |
+| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标 |
+
+命令：`go test ./...`；竞态逐包 `go test -race ./internal/...`；
+构建 `go tool nsgo build -target windows_x64`（安装目录与 dist 哈希须一致，
+见 docs/zentao-integration.md 排障节）。
+
+## 7. 已知边界与注意点
+
+1. 需求列表列名假设未经真实环境充分验证（夹具为合成），实机失败先跑 zentaoctl。
+2. 详情抓取只走网页详情页；API 模式下详情/评论/附件上传等仍走网页路径。
+3. 评论回写、附件下载尚未实现（导出只有附件名称与 URL）。
+4. `tmp-seed/` 为本机诊断脚本（已 gitignore），不入库。
+5. 写操作语义：只有明确成功才报成功；「结果未知」提示刷新核实，绝不自动重试。

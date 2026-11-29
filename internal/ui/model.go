@@ -3,6 +3,7 @@ package ui
 import (
 	"time"
 
+	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/infrastructure/notifyhistory"
 
 	"chandao/zentaotray/internal/domain"
@@ -29,6 +30,7 @@ type WorkbenchData struct {
 	PopupSeconds         int
 	// SyncMode 是本次登录固定下来的数据通道：api / web；空串表示尚未探测。
 	SyncMode string
+	Agent    application.AgentSettings
 }
 
 // WorkbenchProps connects the workbench to application and platform actions.
@@ -46,6 +48,10 @@ type WorkbenchProps struct {
 	// 人类可读的错误（成功为空串）。
 	OnRunItemAction func(item domain.Item, action string, done func(errorMessage string))
 	OnExportItem    func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
+	// OnDispatchAgent 把事项交给桌面智能体处理；done 收到给用户看的说明。
+	OnDispatchAgent func(item domain.Item, done func(message string))
+	// OnAgentSettings 保存「交给桌面智能体」的配置。
+	OnAgentSettings func(agent application.AgentSettings)
 	NotifyHistory   *notifyhistory.Store
 }
 

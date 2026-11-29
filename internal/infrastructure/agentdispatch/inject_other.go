@@ -1,0 +1,18 @@
+//go:build !windows
+
+// 非 Windows 平台仅保留降级行为：复制到剪贴板都不可用，调度返回提示。
+package agentdispatch
+
+import (
+	"errors"
+	"time"
+)
+
+func (s *Service) installPlatform() {
+	s.launchApp = func(string) error { return errors.New("桌面智能体调度仅支持 Windows") }
+	s.findWindow = func(string, time.Duration) (uintptr, bool) { return 0, false }
+	s.focusWindow = func(uintptr) bool { return false }
+	s.setClipboard = func(string) (func(), bool) { return func() {}, false }
+	s.paste = func() bool { return false }
+	s.pressEnter = func() bool { return false }
+}

@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem func(domain.Item), toaster *ui.Toaster) core.Node {
+func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), toaster *ui.Toaster) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{
 		TestID: "item-detail",
@@ -31,12 +31,12 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item)},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
-			detailLinks(cx, item, onOpenURL, exportItem, toaster),
+			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, toaster),
 		},
 	}
 }
 
-func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem func(domain.Item), toaster *ui.Toaster) core.Node {
+func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), toaster *ui.Toaster) core.Node {
 	return ui.Dialog{
 		TestID: "item-detail",
 		Open:   func() bool { return item().ID != "" },
@@ -51,7 +51,7 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 		Footer: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
 			ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close},
-			detailLinks(cx, item, onOpenURL, exportItem, toaster),
+			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, toaster),
 		},
 	}
 }
@@ -99,7 +99,7 @@ func detailField(cx *core.Scope, label string, value func() string, testID strin
 	}}
 }
 
-func detailLinks(cx *core.Scope, item func() domain.Item, onOpenURL func(string), exportItem func(domain.Item), toaster *ui.Toaster) core.Node {
+func detailLinks(cx *core.Scope, item func() domain.Item, onOpenURL func(string), exportItem, dispatchItem func(domain.Item), toaster *ui.Toaster) core.Node {
 	return core.View{Style: core.Style{Direction: core.Row, Gap: 6, Wrap: core.Wrap, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
 		ui.Button{Text: "导出", TestID: "export-item", Variant: ui.ButtonOutline, Icon: lucide.Download,
 			Disabled: func() bool { return exportItem == nil }, OnPress: func() {
@@ -113,6 +113,13 @@ func detailLinks(cx *core.Scope, item func() domain.Item, onOpenURL func(string)
 				if link := item().URL; link != "" {
 					cx.SetClipboard(link)
 					showFeedback(toaster, ui.ToastSuccess, "复制成功", "事项链接已复制到剪贴板")
+				}
+			},
+		},
+		ui.Button{Text: "交给桌面智能体", TestID: "dispatch-agent", Variant: ui.ButtonOutline, Icon: lucide.Bot,
+			Disabled: func() bool { return dispatchItem == nil }, OnPress: func() {
+				if dispatchItem != nil {
+					dispatchItem(item())
 				}
 			},
 		},

@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 
+	"chandao/zentaotray/internal/application"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -15,6 +17,7 @@ const (
 	maxPopupSeconds = 60
 	pollErrorText   = "轮询间隔必须是 30 到 300 之间的整数"
 	popupErrorText  = "消息弹窗保留时间必须是 0 到 60 之间的整数"
+	agentErrorText  = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
 )
 
 func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool]) core.Node {
@@ -24,6 +27,19 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	popupText := core.NewSignal(cx, strconv.Itoa(props.data().PopupSeconds))
 	validationError := core.NewSignal(cx, "")
 	popupError := core.NewSignal(cx, "")
+	agentProjectsDir := core.NewSignal(cx, props.data().Agent.ProjectsDir)
+	agentClient := core.NewSignal(cx, props.data().Agent.Client)
+	agentExePath := core.NewSignal(cx, props.data().Agent.ExePath)
+	agentWindowTitle := core.NewSignal(cx, props.data().Agent.WindowTitle)
+	agentSendEnter := core.NewSignal(cx, props.data().Agent.SendEnter)
+	// 未设置过超时（0）按默认 30 分钟展示与保存。
+	timeoutText := func(minutes int) string {
+		if minutes <= 0 {
+			return "30"
+		}
+		return strconv.Itoa(minutes)
+	}
+	agentTimeout := core.NewSignal(cx, timeoutText(props.data().Agent.TimeoutMinutes))
 	close := func() { open.Set(false) }
 	save := func() {
 		seconds, err := strconv.Atoi(strings.TrimSpace(pollText.Get()))
@@ -36,8 +52,28 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			popupError.Set(popupErrorText)
 			return
 		}
+		timeoutMinutes, err := strconv.Atoi(strings.TrimSpace(agentTimeout.Get()))
+		if err != nil || timeoutMinutes < 1 || timeoutMinutes > 240 {
+			validationError.Set(agentErrorText)
+			return
+		}
+		client := strings.ToLower(strings.TrimSpace(agentClient.Get()))
+		if client != "" && client != "zcode" && client != "qoder" {
+			validationError.Set(agentErrorText)
+			return
+		}
 		if props.OnSettings != nil {
 			props.OnSettings(seconds, notifications.Get(), popupSeconds)
+		}
+		if props.OnAgentSettings != nil {
+			props.OnAgentSettings(application.AgentSettings{
+				ProjectsDir:    strings.TrimSpace(agentProjectsDir.Get()),
+				Client:         client,
+				ExePath:        strings.TrimSpace(agentExePath.Get()),
+				WindowTitle:    strings.TrimSpace(agentWindowTitle.Get()),
+				SendEnter:      agentSendEnter.Get(),
+				TimeoutMinutes: timeoutMinutes,
+			})
 		}
 		close()
 	}
@@ -57,6 +93,12 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		pollText.Set(strconv.Itoa(data.PollSeconds))
 		notifications.Set(data.NotificationsEnabled)
 		popupText.Set(strconv.Itoa(data.PopupSeconds))
+		agentProjectsDir.Set(data.Agent.ProjectsDir)
+		agentClient.Set(data.Agent.Client)
+		agentExePath.Set(data.Agent.ExePath)
+		agentWindowTitle.Set(data.Agent.WindowTitle)
+		agentSendEnter.Set(data.Agent.SendEnter)
+		agentTimeout.Set(timeoutText(data.Agent.TimeoutMinutes))
 		validationError.Set("")
 		popupError.Set("")
 	})
@@ -126,6 +168,21 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					}
 					return "登录时自动探测"
 				}, TestID: "sync-mode", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+			}),
+			settingsGroup(cx, []core.Node{
+				core.Text{Content: "桌面智能体（ZCode / Qoder）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+				ui.Input{TestID: "agent-projects-dir", Label: "项目目录根路径", Placeholder: "如 D:/aiTools/chandao/projects", Value: agentProjectsDir.Get, OnChange: agentProjectsDir.Set},
+				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
+					ui.Input{TestID: "agent-client", Label: "客户端", Placeholder: "zcode / qoder", Value: agentClient.Get, OnChange: agentClient.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+					ui.Input{TestID: "agent-window-title", Label: "窗口标题关键字", Placeholder: "默认 ZCode / Qoder", Value: agentWindowTitle.Get, OnChange: agentWindowTitle.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+				}},
+				ui.Input{TestID: "agent-exe-path", Label: "客户端 exe 路径", Placeholder: "安装位置的可执行文件", Value: agentExePath.Get, OnChange: agentExePath.Set},
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
+					core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
+						ui.Input{TestID: "agent-timeout", Label: "超时（分钟）", Placeholder: "30", Value: agentTimeout.Get, OnChange: agentTimeout.Set},
+					}},
+					ui.Switch{TestID: "agent-send-enter", Label: "粘贴后发送回车", Checked: agentSendEnter.Get, OnChange: agentSendEnter.Set},
+				}},
 			}),
 			settingsGroup(cx, []core.Node{
 				core.View{

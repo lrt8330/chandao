@@ -106,6 +106,23 @@ func (c *Controller) UpdateSettings(ctx context.Context, pollSeconds int, notifi
 	return nil
 }
 
+// UpdateAgentSettings 校验并持久化「交给桌面智能体」的配置。
+func (c *Controller) UpdateAgentSettings(ctx context.Context, agent AgentSettings) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	snapshot := c.snapshot
+	snapshot.Agent = agent
+	if err := snapshot.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidSettings, err)
+	}
+	if err := c.store.Save(ctx, snapshot); err != nil {
+		return fmt.Errorf("save settings: %w", err)
+	}
+	c.snapshot = snapshot
+	return nil
+}
+
 // Start begins an immediate refresh followed by polling until stopped.
 func (c *Controller) Start(ctx context.Context, onResult func(RefreshResult), onError func(error)) {
 	c.start(ctx, true, onResult, onError)

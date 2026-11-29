@@ -12,6 +12,7 @@ import (
 
 	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentdispatch"
 	"chandao/zentaotray/internal/infrastructure/security"
 	"chandao/zentaotray/internal/infrastructure/zentao"
 	"chandao/zentaotray/internal/ui"
@@ -44,6 +45,8 @@ type workbenchRuntime struct {
 	credentials application.CredentialStore
 	dataDir     string
 	baseURL     string
+
+	agent *agentdispatch.Service
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -423,6 +426,112 @@ func (r *workbenchRuntime) updateSettings(pollSeconds int, notificationsEnabled 
 	}()
 }
 
+func (r *workbenchRuntime) updateAgentSettings(agent application.AgentSettings) {
+	go func() {
+		r.opMu.Lock()
+		defer r.opMu.Unlock()
+
+		controller, generation, _, ok := r.currentController()
+		if !ok {
+			r.postError("请先登录后再保存智能体设置。", false)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		defer cancel()
+		if err := controller.UpdateAgentSettings(ctx, agent); err != nil {
+			r.cx.Post(func() {
+				if !r.isCurrent(generation) {
+					return
+				}
+				r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+					data.ErrorMessage = "智能体设置保存失败，请检查客户端类型与超时取值。"
+					return data
+				})
+			})
+			return
+		}
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.Agent = agent
+				data.ErrorMessage = ""
+				return data
+			})
+		})
+	}()
+}
+
+// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
+func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message string)) {
+	if r.data.Get().NeedsLogin {
+		done("请先登录禅道账号。")
+		return
+	}
+	agentSettings := r.data.Get().Agent
+	if !agentSettings.Configured() {
+		done("请先在设置里配置桌面智能体：客户端、项目目录根路径与 exe 路径。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done("请先登录禅道账号。")
+		return
+	}
+	go func() {
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		detail, err := controller.FetchItemDetail(ctx, item)
+		cancel()
+		r.opMu.Unlock()
+		if err != nil {
+			r.cx.Post(func() { done(userMessage(err)) })
+			return
+		}
+		timeout := time.Duration(agentSettings.TimeoutMinutes) * time.Minute
+		if timeout <= 0 {
+			timeout = 30 * time.Minute
+		}
+		req := agentdispatch.DispatchRequest{
+			Item:     item,
+			Detail:   detail,
+			RunsRoot: r.dataDir,
+			Settings: agentdispatch.Settings{
+				ProjectsRoot: agentSettings.ProjectsDir,
+				Client:       agentdispatch.ClientKind(agentSettings.Client),
+				ExePath:      agentSettings.ExePath,
+				WindowTitle:  agentSettings.WindowTitle,
+				Timeout:      timeout,
+				SendEnter:    agentSettings.SendEnter,
+			},
+			Ctx: r.ctx,
+			OnFinish: func(status, message string) {
+				r.cx.Post(func() { r.notifyAgentFinished(item, status, message) })
+			},
+		}
+		message, err := r.agent.Dispatch(req)
+		r.cx.Post(func() { done(message) })
+	}()
+}
+
+// notifyAgentFinished 用系统通知告知结果跟踪的最终状态。
+func (r *workbenchRuntime) notifyAgentFinished(item domain.Item, status, message string) {
+	title := "桌面智能体已完成"
+	if status != "done" {
+		title = "桌面智能体任务未闭环"
+	}
+	_ = r.cx.ShowNotification(core.Notification{
+		ID:    "agent-dispatch-" + item.Key(),
+		Title: title,
+		Body:  message,
+	}, nil)
+}
+
 func (r *workbenchRuntime) openURL(rawURL string) {
 	openError := "无法打开禅道页面，请检查链接或默认浏览器设置。"
 	if core.CheckURL(rawURL) != nil {
@@ -617,6 +726,7 @@ func applyRefresh(current ui.WorkbenchData, account string, result application.R
 	current.PollSeconds = result.Snapshot.PollSeconds
 	current.NotificationsEnabled = result.Snapshot.NotificationsEnabled
 	current.PopupSeconds = result.Snapshot.PopupSeconds
+	current.Agent = result.Snapshot.Agent
 	return current
 }
 

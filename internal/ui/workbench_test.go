@@ -1069,3 +1069,38 @@ func TestSettingsShowsSyncMode(t *testing.T) {
 	app.Press("id:cancel-settings")
 	app.Settle()
 }
+
+// 详情操作行提供「交给桌面智能体」，点击调用运行时并提示结果。
+func TestDetailDispatchesToDesktopAgent(t *testing.T) {
+	items := []domain.Item{
+		{ID: "108", Type: domain.ItemTask, Title: "智能体任务", Project: "Web 平台", Status: "doing", URL: "https://zentao.example.invalid/biz/task-view-108.html"},
+	}
+	var dispatched domain.Item
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnDispatchAgent = func(item domain.Item, done func(string)) {
+		dispatched = item
+		done("已把任务粘贴到 ZCode")
+	}
+	app := startWorkbench(t, props)
+
+	app.Press("id:item-list >> text:智能体任务")
+	app.Settle()
+	app.Find("id:dispatch-agent")
+	app.Press("id:dispatch-agent")
+	app.Settle()
+	if dispatched.ID != "108" {
+		t.Fatalf("dispatched item = %+v", dispatched)
+	}
+	app.Find("text:已把任务粘贴到 ZCode") // toast 渲染在工作台层
+}
+
+// 设置对话框包含桌面智能体配置分组。
+func TestSettingsShowAgentGroup(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, PollSeconds: 60}})
+	app.Press("id:open-settings")
+	app.Settle()
+	app.Find("id:agent-client")
+	app.Find("id:agent-projects-dir")
+	app.Press("id:cancel-settings")
+	app.Settle()
+}

@@ -16,6 +16,7 @@ func (s *Service) installPlatform() {
 	s.launchApp = launchAppExec
 	s.findWindow = findWindowByTitle
 	s.focusWindow = focusWindowWin
+	s.clickWindowAt = clickWindowAtWin
 	s.setClipboard = setClipboardWin
 	s.paste = pasteClipboardWin
 	s.pressEnter = pressEnterWin
@@ -44,14 +45,19 @@ var (
 	procGetForegroundWindow  = user32.NewProc("GetForegroundWindow")
 	procBringWindowToTop     = user32.NewProc("BringWindowToTop")
 	procGetWindowThreadProc  = user32.NewProc("GetWindowThreadProcessId")
-	procAttachThreadInput    = user32.NewProc("AttachThreadInput")
-	procKeybdEvent           = user32.NewProc("keybd_event")
-	procOpenClipboard        = user32.NewProc("OpenClipboard")
-	procCloseClipboard       = user32.NewProc("CloseClipboard")
-	procEmptyClipboard       = user32.NewProc("EmptyClipboard")
-	procSetClipboardData     = user32.NewProc("SetClipboardData")
-	procGetClipboardData     = user32.NewProc("GetClipboardData")
-	procIsClipboardFormat    = user32.NewProc("IsClipboardFormatAvailable")
+	procGetWindowRect        = user32.NewProc("GetWindowRect")
+
+	procAttachThreadInput = user32.NewProc("AttachThreadInput")
+	procKeybdEvent        = user32.NewProc("keybd_event")
+	procMouseEvent        = user32.NewProc("mouse_event")
+	procSendInput         = user32.NewProc("SendInput")
+	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
+	procOpenClipboard     = user32.NewProc("OpenClipboard")
+	procCloseClipboard    = user32.NewProc("CloseClipboard")
+	procEmptyClipboard    = user32.NewProc("EmptyClipboard")
+	procSetClipboardData  = user32.NewProc("SetClipboardData")
+	procGetClipboardData  = user32.NewProc("GetClipboardData")
+	procIsClipboardFormat = user32.NewProc("IsClipboardFormatAvailable")
 
 	procGetCurrentThreadId = kernel32.NewProc("GetCurrentThreadId")
 	procGlobalAlloc        = kernel32.NewProc("GlobalAlloc")
@@ -70,7 +76,43 @@ const (
 	vkReturn       = 0x0D
 	vkMenu         = 0x12
 	keyeventfKeyup = 0x0002
+
+	mouseeventfMove     = 0x0001
+	mouseeventfLeftdown = 0x0002
+	mouseeventfLeftup   = 0x0004
+	mouseeventfAbsolute = 0x8000
 )
+
+type rect struct {
+	Left, Top, Right, Bottom int32
+}
+
+// clickWindowAtWin 把窗口内相对位置 (rx, ry) 映射为屏幕绝对坐标后点击，
+// 用于把键盘焦点交给 Electron 客户端的输入框。
+func clickWindowAtWin(hwnd uintptr, rx, ry float64) bool {
+	var r rect
+	if !callBool(procGetWindowRect, hwnd, uintptr(unsafe.Pointer(&r))) {
+		return false
+	}
+	width, height := r.Right-r.Left, r.Bottom-r.Top
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	screenW, _, _ := procGetSystemMetrics.Call(0)
+	screenH, _, _ := procGetSystemMetrics.Call(1)
+	if screenW <= 1 || screenH <= 1 {
+		return false
+	}
+	x := r.Left + int32(float64(width)*rx)
+	y := r.Top + int32(float64(height)*ry)
+	nx := uintptr(x) * 65535 / (screenW - 1)
+	ny := uintptr(y) * 65535 / (screenH - 1)
+	procMouseEvent.Call(uintptr(mouseeventfAbsolute|mouseeventfMove), nx, ny, 0, 0)
+	time.Sleep(60 * time.Millisecond)
+	procMouseEvent.Call(uintptr(mouseeventfAbsolute|mouseeventfLeftdown), 0, 0, 0, 0)
+	procMouseEvent.Call(uintptr(mouseeventfAbsolute|mouseeventfLeftup), 0, 0, 0, 0)
+	return true
+}
 
 func callBool(proc *syscall.LazyProc, args ...uintptr) bool {
 	r1, _, _ := proc.Call(args...)
@@ -210,6 +252,50 @@ func writeClipboardWin(text string) bool {
 	}
 	procRtlMoveMemory.Call(handle, uintptr(unsafe.Pointer(&encoded[0])), size)
 	return callBool(procSetClipboardData, uintptr(cfUnicodeText), handle)
+}
+
+const (
+	keyeventfUnicode   = 0x0004
+	keyeventfUnicodeUp = 0x0008
+	inputKeyboard      = 1
+)
+
+type keyboardInput struct {
+	wVk, wScan uint16
+	dwFlags    uint32
+	time       uint32
+	extra      uintptr
+}
+
+type winInput struct {
+	typ uint32
+	_   [4]byte
+	ki  keyboardInput
+}
+
+// typeTextWin 用 SendInput 的 KEYEVENTF_UNICODE 直接把文本作为键盘输入
+// 注入（绕过剪贴板与输入法）。文本较长时仍很快（每字符两个事件）。
+func typeTextWin(text string) bool {
+	runes := []rune(text)
+	inputs := make([]winInput, 0, len(runes)*2)
+	for _, r := range runes {
+		units := []uint16{uint16(r)}
+		if r > 0xFFFF {
+			r -= 0x10000
+			units = []uint16{uint16(0xD800 + (r >> 10)), uint16(0xDC00 + (r & 0x3FF))}
+		}
+		for _, unit := range units {
+			inputs = append(inputs,
+				winInput{typ: inputKeyboard, ki: keyboardInput{wScan: unit, dwFlags: keyeventfUnicode}},
+				winInput{typ: inputKeyboard, ki: keyboardInput{wScan: unit, dwFlags: keyeventfUnicode | keyeventfUnicodeUp}},
+			)
+		}
+	}
+	if len(inputs) == 0 {
+		return true
+	}
+	sent, _, _ := procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(winInput{})))
+	return int(sent) == len(inputs)
 }
 
 func pasteClipboardWin() bool {

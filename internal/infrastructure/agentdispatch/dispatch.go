@@ -28,6 +28,14 @@ var DefaultWindowTitle = map[ClientKind]string{
 const (
 	windowWaitTotal = 30 * time.Second
 	windowWaitQuick = 3 * time.Second
+
+	// defaultClickX/Y 是粘贴前点击的窗口相对位置（Electron 聊天客户端的
+	// 输入框通常在底部居中）。置为负数可禁用点击。
+	defaultClickX = 0.50
+	defaultClickY = 0.85
+
+	// focusSettle 等待窗口内部完成初始化并把焦点交给输入框。
+	focusSettle = 1500 * time.Millisecond
 )
 
 // Settings 是调度所需的全部配置；来自应用设置。
@@ -38,6 +46,9 @@ type Settings struct {
 	WindowTitle  string
 	Timeout      time.Duration
 	SendEnter    bool
+	// ClickX/ClickY 覆盖默认点击比例；负数禁用点击。
+	ClickX float64
+	ClickY float64
 }
 
 func (s Settings) windowTitle() string {
@@ -87,12 +98,13 @@ type Service struct {
 	pollInterval time.Duration
 
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
-	launchApp    func(exePath string) error
-	findWindow   func(titleKeyword string, wait time.Duration) (uintptr, bool)
-	focusWindow  func(hwnd uintptr) bool
-	setClipboard func(text string) (restore func(), ok bool)
-	paste        func() bool
-	pressEnter   func() bool
+	launchApp     func(exePath string) error
+	findWindow    func(titleKeyword string, wait time.Duration) (uintptr, bool)
+	focusWindow   func(hwnd uintptr) bool
+	clickWindowAt func(hwnd uintptr, rx, ry float64) bool
+	setClipboard  func(text string) (restore func(), ok bool)
+	paste         func() bool
+	pressEnter    func() bool
 }
 
 func NewService() *Service {
@@ -170,6 +182,14 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 		}
 		return "无法聚焦客户端窗口，prompt 已保存在 " + run.Dir(), false
 	}
+	time.Sleep(focusSettle)
+	clickX, clickY := settings.ClickX, settings.ClickY
+	if clickX == 0 && clickY == 0 {
+		clickX, clickY = defaultClickX, defaultClickY
+	}
+	if clickX >= 0 && clickY >= 0 && !s.clickWindowAt(hwnd, clickX, clickY) {
+		run.Event(time.Now(), "click-failed", "输入框点击失败，粘贴可能落空")
+	}
 	restore, ok := s.setClipboard(prompt)
 	if !ok {
 		return "剪贴板不可用，prompt 已保存在 " + run.Dir(), false
@@ -178,7 +198,13 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 	if pasted && settings.SendEnter {
 		s.pressEnter()
 	}
-	restore()
+	if pasted {
+		// webview 异步读取剪贴板：立刻恢复旧内容会抢在读取之前，导致粘贴
+		// 落空。延迟恢复；降级路径（copyOnly）则完全不恢复。
+		time.AfterFunc(900*time.Millisecond, restore)
+	} else {
+		restore()
+	}
 	if !pasted {
 		return fmt.Sprintf("粘贴失败，prompt 已复制到剪贴板，请在 %s 中手动粘贴（Ctrl+V）。", title), false
 	}
@@ -189,13 +215,10 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 	return fmt.Sprintf("已把任务粘贴到 %s%s；结论请看客户端，或等 result.md 出现。", title, suffix), true
 }
 
+// copyOnly 降级路径：prompt 留在剪贴板里等用户手动粘贴，不恢复旧内容。
 func (s *Service) copyOnly(text string) bool {
-	restore, ok := s.setClipboard(text)
-	if !ok {
-		return false
-	}
-	restore()
-	return true
+	_, ok := s.setClipboard(text)
+	return ok
 }
 
 // trackResult 跟踪 result.md 与完成状态；结束后回写 run 并回调。

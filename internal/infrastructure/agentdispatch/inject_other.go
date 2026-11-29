@@ -12,6 +12,7 @@ func (s *Service) installPlatform() {
 	s.launchApp = func(string) error { return errors.New("桌面智能体调度仅支持 Windows") }
 	s.findWindow = func(string, time.Duration) (uintptr, bool) { return 0, false }
 	s.focusWindow = func(uintptr) bool { return false }
+	s.clickWindowAt = func(uintptr, float64, float64) bool { return false }
 	s.setClipboard = func(string) (func(), bool) { return func() {}, false }
 	s.paste = func() bool { return false }
 	s.pressEnter = func() bool { return false }

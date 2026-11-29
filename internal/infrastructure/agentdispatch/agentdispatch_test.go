@@ -120,6 +120,7 @@ func (f *fakePlatform) install(s *Service) {
 		f.focused = true
 		return true
 	}
+	s.clickWindowAt = func(uintptr, float64, float64) bool { return true }
 	s.setClipboard = func(text string) (func(), bool) {
 		f.mu.Lock()
 		f.clipboard = text

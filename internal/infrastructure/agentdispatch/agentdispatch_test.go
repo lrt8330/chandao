@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -259,5 +260,55 @@ func TestSettingsValidate(t *testing.T) {
 	}
 	if err := (Settings{Client: ClientQoder, Timeout: time.Second}).validate(); err == nil {
 		t.Fatal("missing projects root must fail")
+	}
+}
+
+// 对照表优先：映射到根外的绝对路径也能用；找不到映射才走同名智能匹配。
+func TestResolveProjectDirPrefersMappingTable(t *testing.T) {
+	external := t.TempDir()
+	if err := os.WriteFile(filepath.Join(external, ProjectBriefFile), []byte("# 外部项目"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(external, AgentGuideFile), []byte("# 外部指引"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	writeProject(t, root, "Web 平台")
+	table := `{"imgSaas": ` + strconv.Quote(filepath.ToSlash(external)) + `, "中台服务": "Web 平台"}`
+	if err := os.WriteFile(filepath.Join(root, MappingFile), []byte(table), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 绝对路径映射：禅道项目名与目录名完全不同也能对上。
+	dir, brief, _, err := ResolveProjectDir(root, "imgSaas")
+	if err != nil || !strings.EqualFold(filepath.Base(dir), filepath.Base(external)) || !strings.Contains(brief, "外部项目") {
+		t.Fatalf("absolute mapping: dir=%q brief=%q err=%v", dir, brief, err)
+	}
+	// 相对路径映射 + 键大小写不敏感。
+	if dir, _, _, err = ResolveProjectDir(root, "中台服务"); err != nil || !strings.HasSuffix(dir, "Web 平台") {
+		t.Fatalf("relative mapping: dir=%q err=%v", dir, err)
+	}
+	// 未列入对照表 → 回落同名匹配。
+	if _, _, _, err = ResolveProjectDir(root, "web 平台"); err != nil {
+		t.Fatalf("fallback match: %v", err)
+	}
+	// 映射指向不存在的目录：显式配置不静默回落，必须报错。
+	if err := os.WriteFile(filepath.Join(root, MappingFile), []byte(`{"imgSaas": "D:/no/such/dir"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ResolveProjectDir(root, "imgSaas"); err == nil || !strings.Contains(err.Error(), "对照表") {
+		t.Fatalf("bad mapping error = %v", err)
+	}
+	// 对照表不是 JSON：报错而非静默忽略。
+	if err := os.WriteFile(filepath.Join(root, MappingFile), []byte("not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ResolveProjectDir(root, "imgSaas"); err == nil || !strings.Contains(err.Error(), MappingFile) {
+		t.Fatalf("malformed mapping error = %v", err)
+	}
+	// 没有对照表文件：原有行为不变。
+	empty := t.TempDir()
+	writeProject(t, empty, "Web 平台")
+	if _, _, _, err := ResolveProjectDir(empty, "Web 平台"); err != nil {
+		t.Fatalf("no-table resolve: %v", err)
 	}
 }

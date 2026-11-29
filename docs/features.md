@@ -89,8 +89,9 @@ projects/                             （规划中）按禅道项目名组织的
 
 - 入口：详情操作行「交给桌面智能体」（`ui/item_detail.go` `id:dispatch-agent`）
 - 链路：`runtime.dispatchAgent` → `FetchItemDetail` → `agentdispatch.Service.Dispatch`
-- 项目目录：`projects/<项目名>/`（`项目说明.md` + `Agent指引.md` 必须非空；
-  目录名大小写不敏感，非法字符转 `-`）
+- 项目目录：优先读 `projects/项目对照表.json`（禅道项目名 → 本地目录，
+  支持绝对路径），未列入时回落同名目录匹配（大小写不敏感、非法字符转
+  `-`）；`项目说明.md` + `Agent指引.md` 必须非空
 - 注入：粘贴前先点击输入框区域（默认窗口底部中心 0.5/0.85）；粘贴后延迟
   900ms 才恢复用户剪贴板（webview 异步读取）；找不到窗口降级为
   「已复制到剪贴板，请手动粘贴」；客户端进程已在运行时不重复启动

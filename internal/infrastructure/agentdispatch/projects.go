@@ -3,41 +3,86 @@
 package agentdispatch
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 )
 
-// 项目目录里必须存在的两个上下文文件。
+// 项目目录里必须存在的两个上下文文件；对照表把禅道项目名映射到本地目录。
 const (
 	ProjectBriefFile = "项目说明.md"
 	AgentGuideFile   = "Agent指引.md"
+	MappingFile      = "项目对照表.json"
 )
 
-// ResolveProjectDir 在 root 下按禅道项目名定位项目目录（Windows 大小写
-// 不敏感、非法字符替换为 -）。返回目录与两个上下文文件的内容。
+// ResolveProjectDir 定位禅道项目对应的本地目录并读取两个上下文文件。
+// 优先级：
+//  1. 对照表（root 下的 项目对照表.json，键=禅道项目名，值=本地目录，
+//     支持绝对路径或相对 root 的路径）——显式配置优先；
+//  2. 智能判断——root 下与项目名大小写不敏感、非法字符替换后的同名目录。
 func ResolveProjectDir(root, project string) (dir, brief, guide string, err error) {
 	if strings.TrimSpace(root) == "" {
 		return "", "", "", fmt.Errorf("未配置项目目录根路径，请先在设置中填写")
+	}
+	if mapped, ok, err := lookupMapping(root, project); err != nil {
+		return "", "", "", err
+	} else if ok {
+		target := mapped
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(root, target)
+		}
+		info, statErr := os.Stat(target)
+		if statErr != nil || !info.IsDir() {
+			return "", "", "", fmt.Errorf("对照表把项目 %q 指到 %s，但该目录不存在", project, target)
+		}
+		brief, guide, err := readProjectContext(target)
+		if err != nil {
+			return "", "", "", err
+		}
+		return target, brief, guide, nil
 	}
 	name, err := validProjectDir(root, project)
 	if err != nil {
 		return "", "", "", err
 	}
 	dir = filepath.Join(root, name)
-	brief, err = readNonEmpty(filepath.Join(dir, ProjectBriefFile))
-	if err != nil {
-		return "", "", "", err
-	}
-	guide, err = readNonEmpty(filepath.Join(dir, AgentGuideFile))
+	brief, guide, err = readProjectContext(dir)
 	if err != nil {
 		return "", "", "", err
 	}
 	return dir, brief, guide, nil
 }
 
-// validProjectDir 确认 root 下存在与 project 匹配的目录；大小写不敏感。
+// lookupMapping 读取对照表：项目名 → 目录。键支持大小写不敏感匹配。
+// 文件不存在视为空表；存在但不是有效 JSON 则报错（不静默忽略笔误）。
+func lookupMapping(root, project string) (string, bool, error) {
+	data, err := os.ReadFile(filepath.Join(root, MappingFile))
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("读取 %s 失败: %w", MappingFile, err)
+	}
+	var table map[string]string
+	if err := json.Unmarshal(data, &table); err != nil {
+		return "", false, fmt.Errorf("%s 不是有效的 JSON 对照表（应为 {\"禅道项目名\": \"目录\"}）: %w", MappingFile, err)
+	}
+	if dir, ok := table[project]; ok && strings.TrimSpace(dir) != "" {
+		return dir, true, nil
+	}
+	for key, dir := range table {
+		if strings.EqualFold(strings.TrimSpace(key), strings.TrimSpace(project)) && strings.TrimSpace(dir) != "" {
+			return dir, true, nil
+		}
+	}
+	return "", false, nil
+}
+
+// validProjectDir 智能判断：root 下与项目名匹配的目录；大小写不敏感。
 func validProjectDir(root, project string) (string, error) {
 	want := sanitizeDirName(project)
 	if want == "" {
@@ -55,7 +100,7 @@ func validProjectDir(root, project string) (string, error) {
 			return entry.Name(), nil
 		}
 	}
-	return "", fmt.Errorf("projects 下没有与项目 %q 对应的目录，请先复制 _template 创建", project)
+	return "", fmt.Errorf("没有定位到项目 %q 的目录：请在 %s 里指定路径，或复制 _template 创建同名目录", project, MappingFile)
 }
 
 // sanitizeDirName 把禅道项目名转成文件系统安全的目录名。
@@ -65,6 +110,16 @@ func sanitizeDirName(name string) string {
 		"<", "-", ">", "-", "|", "-",
 	)
 	return strings.TrimSpace(strings.Trim(replacer.Replace(name), "."))
+}
+
+func readProjectContext(dir string) (brief, guide string, err error) {
+	if brief, err = readNonEmpty(filepath.Join(dir, ProjectBriefFile)); err != nil {
+		return "", "", err
+	}
+	if guide, err = readNonEmpty(filepath.Join(dir, AgentGuideFile)); err != nil {
+		return "", "", err
+	}
+	return brief, guide, nil
 }
 
 func readNonEmpty(path string) (string, error) {

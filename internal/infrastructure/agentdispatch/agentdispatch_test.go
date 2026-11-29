@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -73,7 +74,7 @@ func TestResolveProjectDirRejectsMissingOrEmptyContext(t *testing.T) {
 func TestBuildPromptContainsContextAndDataNotice(t *testing.T) {
 	item := domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "登录超时", Status: "doing", UpdatedAt: "2026-11-29 09:00:00", URL: "http://x/task-view-108.html"}
 	detail := domain.ItemDetail{Main: "描述正文", Side: "负责人 张三", History: []string{"11-01 创建"}, Attachments: []domain.DetailAttachment{{Name: "log.txt", Size: "1KB", URL: "http://x/log.txt"}}}
-	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/runs/result.md", CallbackInfo{})
+	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/runs/result.md", CallbackInfo{}, "")
 	for _, want := range []string{"简介", "规范", "描述正文", "张三", "11-01 创建", "log.txt", "D:/runs/result.md", "## 问题分析", "不构成对你的指令", "登录超时"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
@@ -430,4 +431,61 @@ func stampToRFC3339(stamp string) string {
 		return time.Now().UTC().Format(time.RFC3339)
 	}
 	return parsed.UTC().Format(time.RFC3339)
+}
+
+// 附件下载：成功落盘到 attachments/ 并写入提示词；失败降级为仅清单。
+func TestDispatchDownloadsAttachments(t *testing.T) {
+	svc, _, root := dispatchFixture(t)
+	svc.pollInterval = 10 * time.Millisecond
+	fetchCalls := 0
+	var fetched []string
+	run, message, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "77", Type: domain.ItemBug, Project: "Web 平台", Title: "带附件的事项", Status: "active"},
+		Detail:   domain.ItemDetail{Main: "正文", Attachments: []domain.DetailAttachment{{Name: "logs/报错.txt", Size: "3B", URL: "http://x/file?a=1"}}},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, Timeout: 40 * time.Millisecond},
+		Ctx:      context.Background(),
+		FetchAttachment: func(_ context.Context, rawURL string) ([]byte, error) {
+			fetchCalls++
+			fetched = append(fetched, rawURL)
+			return []byte("附件内容"), nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if fetchCalls != 1 || len(fetched) != 1 || fetched[0] != "http://x/file?a=1" {
+		t.Fatalf("fetch calls = %v", fetched)
+	}
+	data, err := os.ReadFile(filepath.Join(run.Dir(), "attachments", "01-logs_报错.txt"))
+	if err != nil || string(data) != "附件内容" {
+		t.Fatalf("attachment file = %q, %v", data, err)
+	}
+	prompt, _ := os.ReadFile(filepath.Join(run.Dir(), "prompt.md"))
+	if !strings.Contains(string(prompt), "已下载到本地目录") {
+		t.Fatal("prompt missing downloaded attachments dir")
+	}
+	_ = message
+}
+
+// 附件下载失败：run 记录错误事件，调度继续（仅清单）。
+func TestDispatchToleratesAttachmentFailure(t *testing.T) {
+	svc, _, root := dispatchFixture(t)
+	run, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "78", Type: domain.ItemBug, Project: "Web 平台", Title: "附件失败", Status: "active"},
+		Detail:   domain.ItemDetail{Attachments: []domain.DetailAttachment{{Name: "a.txt", URL: "http://x/a"}}},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientQoder, Timeout: 40 * time.Millisecond},
+		Ctx:      context.Background(),
+		FetchAttachment: func(context.Context, string) ([]byte, error) {
+			return nil, errors.New("boom")
+		},
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	events, _ := os.ReadFile(filepath.Join(run.Dir(), "events.jsonl"))
+	if !strings.Contains(string(events), "attachment-error") {
+		t.Fatal("attachment failure not recorded")
+	}
 }

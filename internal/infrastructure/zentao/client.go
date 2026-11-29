@@ -107,6 +107,63 @@ func (c *Client) Login(ctx context.Context) error {
 	return nil
 }
 
+// Download 校验 rawURL 仍是当前实例同源 /biz 路径后，带会话 Cookie 下载
+// 内容（附件）。超过 maxBytes 视为过大直接报错。
+func (c *Client) Download(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Path == "" {
+		return nil, fmt.Errorf("invalid attachment url")
+	}
+	if !sameOrigin(parsed, mustURL(c.BaseURL)) || !hasBizPrefix(parsed.Path) {
+		return nil, fmt.Errorf("attachment url is not same-origin: %s", sanitizedURL(rawURL))
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxResponseSize
+	}
+	timeout := c.RequestTimeout
+	if timeout <= 0 {
+		timeout = defaultRequestTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+	if err != nil {
+		return nil, fmt.Errorf("create attachment request: %w", err)
+	}
+	req.Header.Set("Accept", "*/*")
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download attachment: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		return nil, fmt.Errorf("download attachment: HTTP %d", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read attachment: %w", err)
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("attachment exceeds %d bytes", maxBytes)
+	}
+	return data, nil
+}
+
+func mustURL(raw string) *url.URL {
+	parsed, _ := url.Parse(raw)
+	return parsed
+}
+
+// sanitizedURL 去掉查询串（可能带附件会话参数）供错误信息使用。
+func sanitizedURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "(unparsable)"
+	}
+	parsed.RawQuery = ""
+	return parsed.String()
+}
+
 // FetchAssignedTasks returns the raw first page of the current user's assigned tasks.
 func (c *Client) FetchAssignedTasks(ctx context.Context) ([]byte, error) {
 	return c.FetchAssignedTasksPage(ctx, 1, defaultRecPerPage)

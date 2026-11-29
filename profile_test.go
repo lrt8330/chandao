@@ -28,6 +28,10 @@ func (g *fixedGateway) FetchAssignedItemsUpdatedSince(context.Context, time.Time
 	return g.delta, nil
 }
 
+func (g *fixedGateway) DownloadAttachment(context.Context, string, int64) ([]byte, error) {
+	return nil, nil
+}
+
 func (g *fixedGateway) AddComment(context.Context, domain.ItemType, string, string) error {
 	return nil
 }

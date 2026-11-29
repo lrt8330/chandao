@@ -239,6 +239,11 @@ func (g *Gateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id 
 	return g.web.FetchItemDetail(ctx, kind, id)
 }
 
+// DownloadAttachment 带会话下载同源附件（详情页导出链接）。
+func (g *Gateway) DownloadAttachment(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	return g.web.DownloadAttachment(ctx, rawURL, maxBytes)
+}
+
 // AddComment 评论走网页表单（API 评论端点未验证），两路会话在 Login 都已建立。
 func (g *Gateway) AddComment(ctx context.Context, itemType domain.ItemType, id, comment string) error {
 	return g.web.AddComment(ctx, itemType, id, comment)

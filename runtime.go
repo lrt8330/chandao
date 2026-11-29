@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
+	"chandao/zentaotray/internal/infrastructure/applock"
+	"chandao/zentaotray/internal/infrastructure/applog"
 	"chandao/zentaotray/internal/infrastructure/security"
 	"chandao/zentaotray/internal/infrastructure/zentao"
 	"chandao/zentaotray/internal/ui"
@@ -49,9 +52,11 @@ type workbenchRuntime struct {
 	dataDir     string
 	baseURL     string
 
-	agent     *agentdispatch.Service
-	latestRun *agentdispatch.Run
-	runsMu    sync.Mutex
+	agent       *agentdispatch.Service
+	latestRun   *agentdispatch.Run
+	runsMu      sync.Mutex
+	log         *applog.Logger
+	lockRelease func()
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -76,6 +81,8 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
 		dataDir:     cx.DataDir(),
 		baseURL:     zentaoBaseURL,
+		log:         applog.Open(cx.DataDir(), 0),
+		lockRelease: func() {},
 		ctx:         ctx,
 		cancel:      cancel,
 	}
@@ -158,20 +165,62 @@ func (r *workbenchRuntime) exportItem(item domain.Item, done func(domain.ItemDet
 }
 
 func (r *workbenchRuntime) start() {
+	release, acquired, err := applock.Acquire(r.dataDir)
+	if err != nil {
+		r.log.Errorf("单实例锁创建失败 %s", err)
+	} else if !acquired {
+		// 已有实例：留下聚焦信号并退出，不重复打开。
+		_ = os.WriteFile(filepath.Join(r.dataDir, "show.signal"), []byte(time.Now().Format(time.RFC3339Nano)), 0o644)
+		r.log.Infof("已有实例运行，本次启动退出并聚焦旧窗口")
+		r.cx.RequestQuit()
+		return
+	} else {
+		r.lockRelease = release
+	}
 	r.cx.OnQuit(func(context.Context) { r.stop() })
+	r.log.Infof("应用启动 base=%s", r.baseURL)
+	go r.watchShowSignal()
 	go r.ensureAutoStart()
 	go r.loadSavedCredentials()
+}
+
+// watchShowSignal 监听二次启动留下的聚焦信号：把已有窗口带到前台。
+func (r *workbenchRuntime) watchShowSignal() {
+	signal := filepath.Join(r.dataDir, "show.signal")
+	start := time.Now()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-ticker.C:
+			info, err := os.Stat(signal)
+			if err != nil || !info.ModTime().After(start) {
+				continue
+			}
+			_ = os.Remove(signal)
+			r.cx.Post(func() { r.showWindow() })
+		}
+	}
 }
 
 // ensureAutoStart 落实「默认勾选开机启动」：用户从未明确关闭（无 opt-out
 // 标记）时自动注册登录自启动；随后把系统实际生效状态同步到界面。
 func (r *workbenchRuntime) ensureAutoStart() {
 	optout := filepath.Join(r.dataDir, "autostart.optout")
+	defaultOn := false
 	if _, err := os.Stat(optout); errors.Is(err, fs.ErrNotExist) {
-		desktop.SetLaunchAtLogin(r.cx, true)
+		defaultOn = true
 	}
-	desktop.LaunchAtLogin(r.cx, func(on bool) {
-		r.cx.Post(func() { r.setAutoStart(on, "") })
+	// 平台接口必须在引擎线程调用：经 cx.Post 进入，避免与启动竞态。
+	r.cx.Post(func() {
+		if defaultOn {
+			desktop.SetLaunchAtLogin(r.cx, true)
+		}
+		desktop.LaunchAtLogin(r.cx, func(on bool) {
+			r.cx.Post(func() { r.setAutoStart(on, "") })
+		})
 	})
 }
 
@@ -199,6 +248,8 @@ func (r *workbenchRuntime) setAutoStart(on bool, message string) {
 }
 
 func (r *workbenchRuntime) stop() {
+	r.log.Infof("应用退出")
+	r.lockRelease()
 	r.cancel()
 	r.opMu.Lock()
 	defer r.opMu.Unlock()
@@ -247,10 +298,12 @@ func (r *workbenchRuntime) login(account, password string) {
 		result, err := session.controller.Refresh(r.ctx)
 		if err != nil {
 			session.close()
+			r.log.Errorf("登录验证失败 类别=%s", err)
 			// Any failed verification leaves the user on the login panel.
 			r.postError(userMessage(err), true)
 			return
 		}
+		r.log.Infof("登录成功 账号=%s 事项=%d", account, len(result.Snapshot.Items))
 		if err := saveLogin(r.credentials, r.baseURL, loginSecret{Account: account, Password: password}); err != nil {
 			session.close()
 			r.postError(secureSaveMessage, true)
@@ -368,6 +421,7 @@ func (r *workbenchRuntime) refresh() {
 		}
 		result, err := controller.Refresh(r.ctx)
 		if err != nil {
+			r.log.Errorf("手动刷新失败 类别=%s", err)
 			r.postControllerError(generation, account, err)
 			return
 		}
@@ -534,9 +588,11 @@ func (r *workbenchRuntime) importAgentResult(done func(message string)) {
 	}
 	message, err := r.agent.ImportClipboard(run)
 	if err != nil {
+		r.log.Errorf("剪贴板导入失败 %s", err)
 		done(err.Error())
 		return
 	}
+	r.log.Infof("剪贴板导入成功 事项=%s", run.ItemKey())
 	r.refreshAgentRuns()
 	done(message)
 }
@@ -595,6 +651,11 @@ func (r *workbenchRuntime) writeBackComment(done func(message string)) {
 		err := controller.AddComment(ctx, item, comment)
 		cancel()
 		r.opMu.Unlock()
+		if err != nil {
+			r.log.Errorf("评论写回失败 事项=%s 类别=%s", item.Key(), err)
+		} else {
+			r.log.Infof("评论写回成功 事项=%s 字数=%d", item.Key(), len(comment))
+		}
 		r.cx.Post(func() {
 			if err != nil {
 				done(userMessage(err))
@@ -668,16 +729,28 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 				SendEnter:    agentSettings.ShouldSend(),
 			},
 			Ctx: r.ctx,
+			FetchAttachment: func(ctx context.Context, rawURL string) ([]byte, error) {
+				gateway := r.currentGateway()
+				if gateway == nil {
+					return nil, fmt.Errorf("no gateway")
+				}
+				return gateway.DownloadAttachment(ctx, rawURL, 20<<20)
+			},
 			OnFinish: func(status, message string) {
+				r.log.Infof("智能体任务收尾 状态=%s 事项=%s 说明=%s", status, item.Key(), message)
 				r.cx.Post(func() { r.notifyAgentFinished(item, status, message) })
 				r.refreshAgentRuns()
 			},
 		}
+		r.log.Infof("智能体调度开始 项目=%s 事项=%s", item.Project, item.Key())
 		run, message, err := r.agent.Dispatch(req)
 		if err == nil {
 			r.runsMu.Lock()
 			r.latestRun = run
 			r.runsMu.Unlock()
+			r.log.Infof("智能体注入完成 %s", message)
+		} else {
+			r.log.Errorf("智能体调度失败 %s", err)
 		}
 		r.cx.Post(func() { done(message) })
 		if err == nil {
@@ -817,6 +890,17 @@ func (r *workbenchRuntime) applyResult(account string, result application.Refres
 		next.SyncMode = r.sessionMode()
 		return next
 	})
+}
+
+// currentGateway 返回当前会话的网关（附件下载用）。
+func (r *workbenchRuntime) currentGateway() application.ZentaoGateway {
+	r.controllerMu.Lock()
+	session := r.session
+	r.controllerMu.Unlock()
+	if session == nil {
+		return nil
+	}
+	return session.gateway
 }
 
 // sessionMode 读取当前会话固定的数据通道；切换账号后由新会话提供。

@@ -53,6 +53,8 @@ type ZentaoGateway interface {
 	// AddComment 在事项详情页追加一条评论（备注）。会话失效返回会话过期
 	// 类错误；评论不校验事项状态（完结事项也可备注）。
 	AddComment(ctx context.Context, itemType domain.ItemType, id, comment string) error
+	// DownloadAttachment 带会话下载同源附件，至多 maxBytes 字节。
+	DownloadAttachment(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)
 }
 
 // Notifier delivers changes detected by a successful refresh.

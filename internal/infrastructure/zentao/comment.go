@@ -27,6 +27,11 @@ func commentPagePath(objectType domain.ItemType, id string) (string, error) {
 	return fmt.Sprintf("index.php?m=%s&f=view&%sID=%s", string(objectType), string(objectType), url.QueryEscape(id)), nil
 }
 
+// DownloadAttachment 带会话下载同源附件内容，至多 maxBytes。
+func (s *Service) DownloadAttachment(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	return s.client.Download(ctx, rawURL, maxBytes)
+}
+
 // AddComment 在事项详情页提交一条评论（备注）。
 // 评论始终走网页表单：API 模式下网页会话也已建立（Login 同时登录两路）。
 func (s *Service) AddComment(ctx context.Context, objectType domain.ItemType, id, comment string) error {

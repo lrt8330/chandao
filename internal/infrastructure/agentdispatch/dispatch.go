@@ -88,6 +88,8 @@ type DispatchRequest struct {
 	Settings Settings
 	Ctx      context.Context
 	OnFinish func(status, message string)
+	// FetchAttachment 下载同源附件（运行时经网关注入）；nil 跳过下载。
+	FetchAttachment func(ctx context.Context, rawURL string) ([]byte, error)
 }
 
 // Service 串起「解析项目 → 组装 prompt → 落盘 run → 注入客户端窗口 →
@@ -149,11 +151,17 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
+	// 附件先落盘（失败降级为仅清单），提示词里指向本地目录。
+	attachmentsDir, savedFiles, attachErr := SaveAttachments(run, req.Detail, req.FetchAttachment)
+	if attachErr != nil {
+		_ = run.Event(time.Now(), "attachments", "附件下载全部失败: "+attachErr.Error())
+	}
+
 	// 回传服务先起（失败自动降级），提示词里带连接信息。
 	callback := startCallbackServer(run)
 	prompt := BuildPrompt(req.Item, req.Detail, brief, guide, run.ResultPath(), CallbackInfo{
 		URL: callbackURL(callback), Token: callbackToken(callback), RunID: callbackRunID(callback),
-	})
+	}, attachmentsDirFor(attachmentsDir, savedFiles))
 	if err := run.WritePrompt(prompt); err != nil {
 		callback.close()
 		return nil, "", err
@@ -168,6 +176,14 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 
 	go s.trackResult(req, run, callback, injected, message)
 	return run, message, nil
+}
+
+// attachmentsDirFor 返回提示词里展示的附件目录；无附件时为空。
+func attachmentsDirFor(dir string, saved []string) string {
+	if len(saved) == 0 {
+		return ""
+	}
+	return dir
 }
 
 func callbackURL(cs *callbackServer) string {

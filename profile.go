@@ -72,6 +72,7 @@ func readLogin(store application.CredentialStore, server string) (loginSecret, b
 
 type accountSession struct {
 	account    string
+	gateway    application.ZentaoGateway
 	controller *application.Controller
 	history    *notifyhistory.Store
 	mode       func() string
@@ -99,7 +100,7 @@ func openAccountSession(ctx context.Context, root, server, account string, gatew
 	if err != nil {
 		return nil, err
 	}
-	s := &accountSession{account: account, controller: controller, mode: mode}
+	s := &accountSession{account: account, gateway: gateway, controller: controller, mode: mode}
 	// If SQLite is unavailable, lists and popups remain usable.
 	if history, err := notifyhistory.Open(filepath.Join(dir, "notify.db")); err == nil {
 		s.history = history

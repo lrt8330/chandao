@@ -34,6 +34,10 @@ type fakeGateway struct {
 }
 
 // AddComment 评论不参与本文件的用例，直接拒绝以防误用。
+func (g *fakeGateway) DownloadAttachment(context.Context, string, int64) ([]byte, error) {
+	return nil, errors.New("unexpected DownloadAttachment in this test")
+}
+
 func (g *fakeGateway) AddComment(context.Context, domain.ItemType, string, string) error {
 	return errors.New("unexpected AddComment in this test")
 }

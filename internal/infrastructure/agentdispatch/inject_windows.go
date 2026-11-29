@@ -15,6 +15,7 @@ import (
 
 func (s *Service) installPlatform() {
 	s.processRunning = processRunningWin
+	s.readClipboard = readClipboardWin
 	s.launchApp = launchAppExec
 	s.findWindow = findWindowByTitle
 	s.focusWindow = focusWindowWin

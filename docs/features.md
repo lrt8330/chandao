@@ -101,9 +101,16 @@ projects/                             （规划中）按禅道项目名组织的
 - 记录：数据目录 `runs/<事项Key>/<时间戳>/`：`prompt.md`、`events.jsonl`、
   `status.json`；`result.md` 出现正式回报（`## 问题分析` 开头）即闭环，
   超时（默认 30 分钟）记 timeout 并发系统通知
+- 回收三通道：result.md 轮询 / 回传 API（127.0.0.1 随机端口 + 单次
+  token，prompt 里给 curl 示例）/ 剪贴板导入（工作台「智能体」对话框
+  按钮，要求回报以「## 问题分析」开头）；任何一条完成即回调并写
+  result.md，run 目录始终自洽
 - 设置：设置对话框「桌面智能体」分组（项目根路径、客户端 zcode/qoder、
-  exe 路径、窗口标题、超时、粘贴后回车），随快照持久化
-- 全局单并发；测试通过注入接缝（findWindow/setClipboard/paste 等）模拟
+  exe 路径、窗口标题、超时、调度模式），随快照持久化
+- 工作台头部「智能体」对话框：最近 20 条运行（状态/完成程度/消息），
+  底部「从剪贴板导入结果」
+- 全局单并发；测试通过注入接缝（findWindow/setClipboard/paste/
+  readClipboard 等）模拟，回传服务用 httptest 风格单测覆盖
 
 ### 3.8 开机启动
 

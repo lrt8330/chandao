@@ -44,19 +44,20 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 		return core.Dynamic(func(viewCx *core.Scope) core.Node {
 			session := runtime.viewSession.Get()
 			props := ui.WorkbenchProps{
-				DataFunc:        data.Get,
-				SelectedKey:     selectedKey,
-				OnLogin:         runtime.login,
-				OnRefresh:       runtime.refresh,
-				OnLoadPage:      runtime.loadPage,
-				OnSettings:      runtime.updateSettings,
-				OnOpenURL:       runtime.openURL,
-				OnOpenReport:    runtime.openReport,
-				OnRunItemAction: runtime.runItemAction,
-				OnDispatchAgent: runtime.dispatchAgent,
-				OnAgentSettings: runtime.updateAgentSettings,
-				OnAutoStart:     runtime.updateAutoStart,
-				OnExportItem:    runtime.exportItem,
+				DataFunc:            data.Get,
+				SelectedKey:         selectedKey,
+				OnLogin:             runtime.login,
+				OnRefresh:           runtime.refresh,
+				OnLoadPage:          runtime.loadPage,
+				OnSettings:          runtime.updateSettings,
+				OnOpenURL:           runtime.openURL,
+				OnOpenReport:        runtime.openReport,
+				OnRunItemAction:     runtime.runItemAction,
+				OnDispatchAgent:     runtime.dispatchAgent,
+				OnAgentSettings:     runtime.updateAgentSettings,
+				OnAutoStart:         runtime.updateAutoStart,
+				OnImportAgentResult: runtime.importAgentResult,
+				OnExportItem:        runtime.exportItem,
 			}
 			var view core.Node
 			viewCx.Untrack(func() {

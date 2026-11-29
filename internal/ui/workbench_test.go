@@ -1146,3 +1146,38 @@ func TestSettingsAutoStartToggle(t *testing.T) {
 	app.Press("id:cancel-settings")
 	app.Settle()
 }
+
+// 智能体任务对话框：空态提示、记录行渲染、剪贴板导入回调。
+func TestAgentRunsDialog(t *testing.T) {
+	var requests int
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{Connected: true, PollSeconds: 60, AgentRuns: []AgentRunView{
+			{ItemKey: "task-999", Status: "done", Completion: "完全解决", Message: "已在 result.md 收到回报。", StartedAt: time.Now()},
+			{ItemKey: "task-998", Status: "timeout", Message: "等待结果超时。", StartedAt: time.Now().Add(-time.Hour)},
+		}},
+		OnImportAgentResult: func(done func(string)) { requests++; done("") },
+	})
+	app.Press("id:open-agent-runs")
+	app.Settle()
+	app.Find("id:agent-runs")
+	app.Find("text:已完成 · task-999 · 完全解决")
+	app.Find("text:超时 · task-998")
+
+	app.Press("id:import-agent-result")
+	app.Settle()
+	if requests != 1 {
+		t.Fatalf("import requests = %d, want 1", requests)
+	}
+	app.Find(`text:导入成功`)
+	app.Press("id:close-agent-runs")
+	app.WaitForGone("id:agent-runs", time.Second)
+}
+
+func TestAgentRunsDialogEmptyState(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, PollSeconds: 60}})
+	app.Press("id:open-agent-runs")
+	app.Settle()
+	app.Find("id:agent-runs-empty")
+	app.Press("id:close-agent-runs")
+	app.WaitForGone("id:agent-runs", time.Second)
+}

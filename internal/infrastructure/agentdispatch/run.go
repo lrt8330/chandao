@@ -1,21 +1,37 @@
 package agentdispatch
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 )
 
 // Run 是一次调度的落盘记录：prompt.md、events.jsonl、result.md、status.json。
 type Run struct {
-	mu     sync.Mutex
-	dir    string
-	status runStatus
+	mu       sync.Mutex
+	dir      string
+	status   runStatus
+	finished bool
 }
+
+// RunInfo 是对外展示的一次运行摘要（ListRuns 返回）。
+type RunInfo struct {
+	ItemKey     string
+	Dir         string
+	Status      string
+	Completion  string
+	Message     string
+	StartedAt   time.Time
+	FinishedAt  time.Time
+	ResultFound bool
+}
+
+// ID 返回运行目录名，作为回传 API 的 runId。
+func (r *Run) ID() string { return filepath.Base(r.dir) }
 
 // CreateRun 建立 run 目录、起始事件与初始 status.json。
 func CreateRun(root string, itemKey string, at time.Time) (*Run, error) {
@@ -70,6 +86,47 @@ func (r *Run) appendEvent(at time.Time, kind, message string) error {
 	return nil
 }
 
+// Status 返回当前状态副本。
+func (r *Run) Status() runStatus {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.status
+}
+
+// WriteResult 覆盖写入 result.md（回传 API 的兜底落盘）。
+func (r *Run) WriteResult(text string) error {
+	return os.WriteFile(r.ResultPath(), []byte(text), 0o644)
+}
+
+// CompleteFromReport 把一段回报文本（剪贴板导入或回传 API）记为完成：
+// 写入 result.md、更新 status 并追加事件。已完成的 run 保持原状。
+// 返回解析出的完成程度；文本没有正式回报标记时返回 false 且不动状态。
+func (r *Run) CompleteFromReport(text, source string) (string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.finished {
+		return r.status.Completion, true
+	}
+	report, ok := ExtractReport(text)
+	if !ok {
+		return "", false
+	}
+	if err := os.WriteFile(r.ResultPath(), []byte(report), 0o644); err != nil {
+		return "", false
+	}
+	completion := parseCompletion(report)
+	now := time.Now()
+	r.status.Status = "done"
+	r.status.Message = "已收到回报（来源：" + source + "）。"
+	r.status.Completion = completion
+	r.status.ResultFound = true
+	r.status.FinishedAt = now
+	r.finished = true
+	_ = r.appendEvent(now, "done", r.status.Message)
+	_ = r.saveStatusLocked()
+	return completion, true
+}
+
 // MarkInjected / MarkDegraded / Finish 更新 status.json。
 func (r *Run) MarkInjected(message string) {
 	r.transition("injected", message)
@@ -79,9 +136,14 @@ func (r *Run) MarkDegraded(message string) {
 	r.transition("degraded", message)
 }
 
-// Finish 在发现 result.md 或超时时收尾；completion 为空表示未知。
+// Finish 在发现 result.md、回传 API 或超时时收尾；已完成则保持原状。
 func (r *Run) Finish(status, message, completion string, resultFound bool, at time.Time) {
 	r.mu.Lock()
+	if r.finished {
+		r.mu.Unlock()
+		return
+	}
+	r.finished = true
 	r.status.Status = status
 	r.status.Message = message
 	r.status.Completion = completion
@@ -115,27 +177,31 @@ func (r *Run) saveStatusLocked() error {
 	return os.WriteFile(filepath.Join(r.dir, "status.json"), data, 0o644)
 }
 
-// WaitForResult 轮询 result.md 直到出现正式回报或 ctx 结束。
-func WaitForResult(ctx context.Context, run *Run, interval time.Duration, onTick func()) (string, bool) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return "", false
-		case <-ticker.C:
-			if onTick != nil {
-				onTick()
-			}
-			data, err := os.ReadFile(run.ResultPath())
-			if err != nil {
-				continue
-			}
-			report, ok := ExtractReport(string(data))
-			if !ok {
-				continue
-			}
-			return report, true
+// ListRuns 扫描 runs 根目录下最近的运行记录（按开始时间倒序）。
+func ListRuns(root string, limit int) []RunInfo {
+	pattern := filepath.Join(root, "runs", "*", "*", "status.json")
+	matches, _ := filepath.Glob(pattern)
+	infos := make([]RunInfo, 0, len(matches))
+	for _, m := range matches {
+		data, err := os.ReadFile(m)
+		if err != nil {
+			continue
 		}
+		var st runStatus
+		if json.Unmarshal(data, &st) != nil {
+			continue
+		}
+		dir := filepath.Dir(m)
+		itemKey := filepath.Base(filepath.Dir(dir))
+		infos = append(infos, RunInfo{
+			ItemKey: itemKey, Dir: dir,
+			Status: st.Status, Completion: st.Completion, Message: st.Message,
+			StartedAt: st.StartedAt, FinishedAt: st.FinishedAt, ResultFound: st.ResultFound,
+		})
 	}
+	sort.Slice(infos, func(i, j int) bool { return infos[i].StartedAt.After(infos[j].StartedAt) })
+	if limit > 0 && len(infos) > limit {
+		infos = infos[:limit]
+	}
+	return infos
 }

@@ -137,7 +137,10 @@ GUI 注入无法程序化判断「处理完成」：以上任一通道到达即�
 | 阶段 | 内容 | 估算 |
 |---|---|---|
 | P0 | 目录解析与校验、prompt 组装、窗口注入调起客户端（含降级手动粘贴）、result.md 轮询兜底、runs 目录记录 | 1–2 天 |
-| P1 | 回传 API + 剪贴板导入按钮 + dispatch_runs/events 表 + 工作台时间线 + suggestAction 确认回写 | 1–2 天 |
+| P1 | ✅ 已完成（2026-11-29）：回传 API（127.0.0.1 随机端口+单次 token，
+  completed/progress/analysis 事件，completed 兜底落盘 result.md）+
+  剪贴板导入按钮 + 工作台「智能体」运行记录对话框；记录以 runs 目录
+  文件为准（status.json/events.jsonl），未建 SQLite 表 | 实测闭环 12 秒 |
 | P2 | MCP server 形态（客户端直连禅道助手取任务/回报结果，免注入）、附件下载进 run 目录、评论回写禅道 | 按需 |
 
 ### 验收要点

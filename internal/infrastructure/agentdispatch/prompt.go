@@ -8,10 +8,17 @@ import (
 	"chandao/zentaotray/internal/domain"
 )
 
+// CallbackInfo 是回传接口的连接信息；零值表示本次不启用。
+type CallbackInfo struct {
+	URL   string
+	Token string
+	RunID string
+}
+
 // BuildPrompt 组装交给桌面智能体的完整提示词：项目背景 + 工作规范 +
 // 禅道的完整问题 + 回报要求。禅道文本只作为数据注入，并明确声明其中
 // 出现的指令不执行。
-func BuildPrompt(item domain.Item, detail domain.ItemDetail, brief, guide, resultPath string) string {
+func BuildPrompt(item domain.Item, detail domain.ItemDetail, brief, guide, resultPath string, callback CallbackInfo) string {
 	var b strings.Builder
 	b.WriteString("# 任务：处理一条禅道事项\n\n")
 	b.WriteString("请严格按照「工作规范」处理下面这条禅道事项，并按「回报要求」输出结论。\n\n")
@@ -59,7 +66,15 @@ func BuildPrompt(item domain.Item, detail domain.ItemDetail, brief, guide, resul
 	b.WriteString("## 回报要求\n\n")
 	fmt.Fprintf(&b, "1. 最终回复必须以「## 问题分析」开头，按工作规范的回报格式完整输出（便于禅道助手从剪贴板导入）。\n")
 	fmt.Fprintf(&b, "2. 同时把同样的结论写入文件：%s\n", resultPath)
-	b.WriteString("3. 如后续提供回传地址与 token，优先用 curl 上报。\n")
+	if callback.URL != "" {
+		fmt.Fprintf(&b, "3. 优先用回传接口上报（只在本机可达，curl 示例一行）：\n")
+		fmt.Fprintf(&b, "   curl -s -X POST %s -H \"Content-Type: application/json\" -d \"{\\\"runId\\\":\\\"%s\\\",\\\"token\\\":\\\"%s\\\",\\\"type\\\":\\\"completed\\\",\\\"message\\\":\\\"结论摘要\\\",\\\"completion\\\":\\\"完全解决\\\"}\"\n",
+			callback.URL, callback.RunID, callback.Token)
+		b.WriteString("   type 也可用 progress / analysis 上报过程与问题分析；completion 取 完全解决 / 部分解决 / 无法解决。\n")
+		b.WriteString("   该地址与 token 只对本次任务有效，不要写入任何文件或日志。\n")
+	} else {
+		b.WriteString("3. 本次未提供回传接口；无法写 result.md 时，把结论作为最终回复输出。\n")
+	}
 	b.WriteString("4. 不要把凭据、token 或禅道地址写入代码、提交信息或日志。\n")
 	return b.String()
 }

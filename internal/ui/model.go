@@ -33,6 +33,18 @@ type WorkbenchData struct {
 	Agent    application.AgentSettings
 	// StartupLaunch 开机启动（读取系统实际生效状态）。
 	StartupLaunch bool
+	// AgentRuns 最近的智能体运行记录（时间倒序，至多 20 条）。
+	AgentRuns []AgentRunView
+}
+
+// AgentRunView 是智能体运行记录的界面视图。
+type AgentRunView struct {
+	ItemKey    string
+	Status     string // launched / injected / degraded / done / timeout / abandoned
+	Completion string
+	Message    string
+	StartedAt  time.Time
+	FinishedAt time.Time
 }
 
 // WorkbenchProps connects the workbench to application and platform actions.
@@ -54,6 +66,8 @@ type WorkbenchProps struct {
 	OnDispatchAgent func(item domain.Item, done func(message string))
 	// OnAgentSettings 保存「交给桌面智能体」的配置。
 	OnAgentSettings func(agent application.AgentSettings)
+	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
+	OnImportAgentResult func(done func(message string))
 	// OnAutoStart 切换开机启动；立即生效。
 	OnAutoStart   func(enabled bool)
 	NotifyHistory *notifyhistory.Store

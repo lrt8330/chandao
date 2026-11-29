@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"chandao/zentaotray/internal/domain"
+	"fmt"
+	"net/http"
 )
 
 func writeProject(t *testing.T, root, name string) {
@@ -70,7 +73,7 @@ func TestResolveProjectDirRejectsMissingOrEmptyContext(t *testing.T) {
 func TestBuildPromptContainsContextAndDataNotice(t *testing.T) {
 	item := domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "登录超时", Status: "doing", UpdatedAt: "2026-11-29 09:00:00", URL: "http://x/task-view-108.html"}
 	detail := domain.ItemDetail{Main: "描述正文", Side: "负责人 张三", History: []string{"11-01 创建"}, Attachments: []domain.DetailAttachment{{Name: "log.txt", Size: "1KB", URL: "http://x/log.txt"}}}
-	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/runs/result.md")
+	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/runs/result.md", CallbackInfo{})
 	for _, want := range []string{"简介", "规范", "描述正文", "张三", "11-01 创建", "log.txt", "D:/runs/result.md", "## 问题分析", "不构成对你的指令", "登录超时"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
@@ -143,6 +146,11 @@ func (f *fakePlatform) install(s *Service) {
 		f.entered++
 		return true
 	}
+	s.readClipboard = func() (string, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.clipboard, f.clipboard != ""
+	}
 }
 
 func dispatchFixture(t *testing.T) (*Service, *fakePlatform, string) {
@@ -156,8 +164,8 @@ func dispatchFixture(t *testing.T) (*Service, *fakePlatform, string) {
 	return svc, fake, root
 }
 
-func dispatchRequest(svc *Service, root string, timeout time.Duration, onFinish func(string, string)) (string, error) {
-	return svc.Dispatch(DispatchRequest{
+func dispatchRequest(svc *Service, root string, timeout time.Duration, onFinish func(string, string)) (*Run, string, error) {
+	run, message, err := svc.Dispatch(DispatchRequest{
 		Item:     domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "登录超时", Status: "doing"},
 		Detail:   domain.ItemDetail{Main: "正文"},
 		RunsRoot: root,
@@ -165,12 +173,13 @@ func dispatchRequest(svc *Service, root string, timeout time.Duration, onFinish 
 		Ctx:      context.Background(),
 		OnFinish: onFinish,
 	})
+	return run, message, err
 }
 
 func TestDispatchInjectsAndTracksResult(t *testing.T) {
 	svc, fake, root := dispatchFixture(t)
 	finish := make(chan string, 1)
-	message, err := dispatchRequest(svc, root, 5*time.Second, func(status, msg string) { finish <- status })
+	_, message, err := dispatchRequest(svc, root, 5*time.Second, func(status, msg string) { finish <- status })
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -215,7 +224,7 @@ func TestDispatchDegradesToClipboardWhenNoWindow(t *testing.T) {
 	svc, fake, root := dispatchFixture(t)
 	fake.window = 0
 	finish := make(chan struct{}, 1)
-	message, err := dispatchRequest(svc, root, 80*time.Millisecond, func(string, string) { finish <- struct{}{} })
+	_, message, err := dispatchRequest(svc, root, 80*time.Millisecond, func(string, string) { finish <- struct{}{} })
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -238,11 +247,11 @@ func TestDispatchRejectsConcurrentRuns(t *testing.T) {
 	fake.blockPaste = release
 	done := make(chan error, 1)
 	go func() {
-		_, err := dispatchRequest(svc, root, time.Second, nil)
+		_, _, err := dispatchRequest(svc, root, time.Second, nil)
 		done <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
-	if _, err := dispatchRequest(svc, root, time.Second, nil); err == nil || !strings.Contains(err.Error(), "已有智能体任务") {
+	if _, _, err := dispatchRequest(svc, root, time.Second, nil); err == nil || !strings.Contains(err.Error(), "已有智能体任务") {
 		t.Fatalf("second dispatch error = %v", err)
 	}
 	close(release)
@@ -311,4 +320,114 @@ func TestResolveProjectDirPrefersMappingTable(t *testing.T) {
 	if _, _, _, err := ResolveProjectDir(empty, "Web 平台"); err != nil {
 		t.Fatalf("no-table resolve: %v", err)
 	}
+}
+
+// 回传 API：智能体 POST completed 事件 → run 收尾、result.md 落盘；
+// 错误 token 被拒绝且不影响状态。
+func TestCallbackServerCompletesRun(t *testing.T) {
+	svc, _, root := dispatchFixture(t)
+	finish := make(chan string, 1)
+	run, _, err := dispatchRequest(svc, root, 60*time.Second, func(status, msg string) { finish <- status })
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	promptData, _ := os.ReadFile(filepath.Join(run.Dir(), "prompt.md"))
+	prompt := string(promptData)
+	urlMatch := regexp.MustCompile(`http://127\.0\.0\.1:\d+/agent/events`).FindString(prompt)
+	tokenMatch := regexp.MustCompile(`[a-f0-9]{32}`).FindString(prompt)
+	if urlMatch == "" || tokenMatch == "" {
+		t.Logf("prompt tail: %s", prompt[len(prompt)-400:])
+		t.Fatalf("prompt missing callback info: url=%q token=%q", urlMatch, tokenMatch)
+	}
+
+	post := func(token string) int {
+		body := fmt.Sprintf(`{"runId":%q,"token":%q,"type":"completed","message":"结论摘要","completion":"完全解决"}`, run.ID(), token)
+		resp, err := http.Post(urlMatch, "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("POST: %v", err)
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := post("wrong-token"); code != http.StatusForbidden {
+		t.Fatalf("wrong token status = %d, want 403", code)
+	}
+	if code := post(tokenMatch); code != http.StatusOK {
+		t.Fatalf("valid token status = %d, want 200", code)
+	}
+	select {
+	case status := <-finish:
+		if status != "done" {
+			t.Fatalf("finish status = %q", status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnFinish not called after callback")
+	}
+	statusData, _ := os.ReadFile(filepath.Join(run.Dir(), "status.json"))
+	if !strings.Contains(string(statusData), `"done"`) || !strings.Contains(string(statusData), "完全解决") {
+		t.Fatalf("status.json = %s", statusData)
+	}
+	if _, err := os.Stat(filepath.Join(run.Dir(), "result.md")); err != nil {
+		t.Fatal("callback did not write result.md")
+	}
+}
+
+// 剪贴板导入：正式回报收尾；没有标记时报错且状态不变。
+func TestImportClipboardResult(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	run, _, err := dispatchRequest(svc, root, 60*time.Second, nil)
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	fake.mu.Lock()
+	fake.clipboard = "随便一段话，没有回报标记"
+	fake.mu.Unlock()
+	if _, err := svc.ImportClipboard(run); err == nil || !strings.Contains(err.Error(), "## 问题分析") {
+		t.Fatalf("no-marker error = %v", err)
+	}
+	fake.mu.Lock()
+	fake.clipboard = "## 问题分析\n根因\n## 完成程度\n- 完全解决"
+	fake.mu.Unlock()
+	message, err := svc.ImportClipboard(run)
+	if err != nil || !strings.Contains(message, "完全解决") {
+		t.Fatalf("import = %q, %v", message, err)
+	}
+	status := run.Status()
+	if status.Status != "done" || status.Completion != "完全解决" || !status.ResultFound {
+		t.Fatalf("status = %+v", status)
+	}
+}
+
+// ListRuns 按开始时间倒序返回最近运行。
+func TestListRunsSortedAndLimited(t *testing.T) {
+	root := t.TempDir()
+	base := filepath.Join(root, "runs", "task-1")
+	for _, stamp := range []string{"20261129-090000", "20261129-080000", "20261129-100000"} {
+		dir := filepath.Join(base, stamp)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		status := fmt.Sprintf(`{"status":"done","startedAt":%q,"completion":"完全解决"}`, stampToRFC3339(stamp))
+		if err := os.WriteFile(filepath.Join(dir, "status.json"), []byte(status), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs := ListRuns(root, 2)
+	if len(runs) != 2 {
+		t.Fatalf("runs = %d, want 2", len(runs))
+	}
+	if runs[0].Dir == runs[1].Dir || !strings.Contains(runs[0].Dir, "100000") {
+		t.Fatalf("order wrong: %v", runs)
+	}
+	if runs[0].ItemKey != "task-1" || runs[0].Completion != "完全解决" {
+		t.Fatalf("info = %+v", runs[0])
+	}
+}
+
+func stampToRFC3339(stamp string) string {
+	parsed, err := time.Parse("20060102-150405", stamp)
+	if err != nil {
+		return time.Now().UTC().Format(time.RFC3339)
+	}
+	return parsed.UTC().Format(time.RFC3339)
 }

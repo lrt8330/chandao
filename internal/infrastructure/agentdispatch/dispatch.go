@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,8 @@ type Service struct {
 
 	// processRunning 检查客户端进程是否已在运行；存在则不重复启动。
 	processRunning func(exePath string) bool
+	// readClipboard 读取剪贴板文本（剪贴板导入结果用）。
+	readClipboard func() (string, bool)
 
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
 	launchApp     func(exePath string) error
@@ -117,15 +120,16 @@ func NewService() *Service {
 }
 
 // Dispatch 执行一次调度；注入阶段同步返回（可能等待窗口最长约 30 秒），
-// 结果跟踪在后台 goroutine 继续，经 onFinish 通知。
-func (s *Service) Dispatch(req DispatchRequest) (string, error) {
+// 结果跟踪在后台 goroutine 继续，经 onFinish 通知。返回的 run 供界面
+// 查询状态与剪贴板导入。
+func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 	if err := req.Settings.validate(); err != nil {
-		return "", err
+		return nil, "", err
 	}
 	s.mu.Lock()
 	if s.running {
 		s.mu.Unlock()
-		return "", errors.New("已有智能体任务在执行，请等它结束")
+		return nil, "", errors.New("已有智能体任务在执行，请等它结束")
 	}
 	s.running = true
 	s.mu.Unlock()
@@ -137,17 +141,22 @@ func (s *Service) Dispatch(req DispatchRequest) (string, error) {
 
 	dir, brief, guide, err := ResolveProjectDir(req.Settings.ProjectsRoot, req.Item.Project)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
 	_ = dir
 	now := time.Now()
 	run, err := CreateRun(req.RunsRoot, req.Item.Key(), now)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	prompt := BuildPrompt(req.Item, req.Detail, brief, guide, run.ResultPath())
+	// 回传服务先起（失败自动降级），提示词里带连接信息。
+	callback := startCallbackServer(run)
+	prompt := BuildPrompt(req.Item, req.Detail, brief, guide, run.ResultPath(), CallbackInfo{
+		URL: callbackURL(callback), Token: callbackToken(callback), RunID: callbackRunID(callback),
+	})
 	if err := run.WritePrompt(prompt); err != nil {
-		return "", err
+		callback.close()
+		return nil, "", err
 	}
 
 	message, injected := s.inject(req.Settings, run, prompt)
@@ -157,8 +166,29 @@ func (s *Service) Dispatch(req DispatchRequest) (string, error) {
 		run.MarkDegraded(message)
 	}
 
-	go s.trackResult(req, run, injected, message)
-	return message, nil
+	go s.trackResult(req, run, callback, injected, message)
+	return run, message, nil
+}
+
+func callbackURL(cs *callbackServer) string {
+	if cs == nil {
+		return ""
+	}
+	return cs.url
+}
+
+func callbackToken(cs *callbackServer) string {
+	if cs == nil {
+		return ""
+	}
+	return cs.token
+}
+
+func callbackRunID(cs *callbackServer) string {
+	if cs == nil {
+		return ""
+	}
+	return cs.runID
 }
 
 // inject 启动客户端（必要时）、找窗口、聚焦并粘贴；返回给用户的说明。
@@ -229,40 +259,76 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 	return fmt.Sprintf("已把任务粘贴到 %s（未发送，请人工确认后再发送）；result.md 出现后会通知你。", title), true
 }
 
+// ImportClipboard 从剪贴板导入回报，作为最近一次运行的结果收尾。
+// 剪贴板里必须有以「## 问题分析」开头的正式回报。
+func (s *Service) ImportClipboard(run *Run) (string, error) {
+	text, ok := s.readClipboard()
+	if !ok {
+		return "", errors.New("无法读取剪贴板内容")
+	}
+	completion, ok := run.CompleteFromReport(text, "剪贴板导入")
+	if !ok {
+		return "", errors.New("剪贴板里没有以「## 问题分析」开头的回报")
+	}
+	return "已导入回报，完成程度：" + completion, nil
+}
+
 // copyOnly 降级路径：prompt 留在剪贴板里等用户手动粘贴，不恢复旧内容。
 func (s *Service) copyOnly(text string) bool {
 	_, ok := s.setClipboard(text)
 	return ok
 }
 
-// trackResult 跟踪 result.md 与完成状态；结束后回写 run 并回调。
-func (s *Service) trackResult(req DispatchRequest, run *Run, injected bool, injectedMessage string) {
+// trackResult 跟踪结果回收的三条通道（result.md 轮询、回传 API、剪贴板
+// 导入），任何一条完成 run 都立即回调；超时收尾。
+func (s *Service) trackResult(req DispatchRequest, run *Run, callback *callbackServer, injected bool, injectedMessage string) {
 	ctx, cancel := context.WithTimeout(req.Ctx, req.Settings.Timeout)
 	defer cancel()
-	interval := s.pollInterval
-	if interval <= 0 {
-		interval = time.Second
+	defer callback.close()
+	ticker := time.NewTicker(s.pollInterval)
+	defer ticker.Stop()
+	if s.pollInterval <= 0 {
+		ticker.Reset(time.Second)
 	}
-	report, found := WaitForResult(ctx, run, interval, nil)
-	if !found {
-		status := "timeout"
-		if ctx.Err() != nil && !injected {
-			status = "abandoned"
-		}
-		message := "等待结果超时；如已完成，请在客户端复制结论后手工整理。"
-		if !injected {
-			message = "任务未成功注入客户端且未出现 result.md。"
-		}
-		run.Finish(status, message, "", false, time.Now())
+
+	finish := func(status, message string) {
 		if req.OnFinish != nil {
 			req.OnFinish(status, message)
 		}
-		return
 	}
-	completion := parseCompletion(report)
-	run.Finish("done", "已在 result.md 收到回报。", completion, true, time.Now())
-	if req.OnFinish != nil {
-		req.OnFinish("done", "智能体已回写 result.md（完成程度："+completion+"）")
+
+	for {
+		select {
+		case <-ctx.Done():
+			if st := run.Status(); st.Status == "done" {
+				finish("done", st.Message)
+				return
+			}
+			message := "等待结果超时；如已完成，请在客户端复制结论后手工整理。"
+			if !injected {
+				message = "任务未成功注入客户端且未出现 result.md。"
+			}
+			run.Finish("timeout", message, "", false, time.Now())
+			finish("timeout", message)
+			return
+		case <-ticker.C:
+			// 回传 API 或剪贴板导入可能已经收尾。
+			if st := run.Status(); !st.FinishedAt.IsZero() {
+				finish(st.Status, st.Message)
+				return
+			}
+			data, err := os.ReadFile(run.ResultPath())
+			if err != nil {
+				continue
+			}
+			report, ok := ExtractReport(string(data))
+			if !ok {
+				continue
+			}
+			completion, _ := run.CompleteFromReport(report, "result.md")
+			finish("done", "已在 result.md 收到回报（完成程度："+completion+"）")
+			return
+		}
 	}
 }
 

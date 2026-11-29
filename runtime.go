@@ -49,7 +49,9 @@ type workbenchRuntime struct {
 	dataDir     string
 	baseURL     string
 
-	agent *agentdispatch.Service
+	agent     *agentdispatch.Service
+	latestRun *agentdispatch.Run
+	runsMu    sync.Mutex
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -502,6 +504,42 @@ func (r *workbenchRuntime) updateAgentSettings(agent application.AgentSettings) 
 	}()
 }
 
+// refreshAgentRuns 把最近的运行记录同步到界面数据。
+func (r *workbenchRuntime) refreshAgentRuns() {
+	runs := agentdispatch.ListRuns(r.dataDir, 20)
+	views := make([]ui.AgentRunView, 0, len(runs))
+	for _, run := range runs {
+		views = append(views, ui.AgentRunView{
+			ItemKey: run.ItemKey, Status: run.Status, Completion: run.Completion,
+			Message: run.Message, StartedAt: run.StartedAt, FinishedAt: run.FinishedAt,
+		})
+	}
+	r.cx.Post(func() {
+		r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+			data.AgentRuns = views
+			return data
+		})
+	})
+}
+
+// importAgentResult 把剪贴板里的正式回报作为最近一次运行的结果收尾。
+func (r *workbenchRuntime) importAgentResult(done func(message string)) {
+	r.runsMu.Lock()
+	run := r.latestRun
+	r.runsMu.Unlock()
+	if run == nil {
+		done("还没有进行过智能体调度。")
+		return
+	}
+	message, err := r.agent.ImportClipboard(run)
+	if err != nil {
+		done(err.Error())
+		return
+	}
+	r.refreshAgentRuns()
+	done(message)
+}
+
 // dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
 func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message string)) {
 	if r.data.Get().NeedsLogin {
@@ -551,10 +589,19 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 			Ctx: r.ctx,
 			OnFinish: func(status, message string) {
 				r.cx.Post(func() { r.notifyAgentFinished(item, status, message) })
+				r.refreshAgentRuns()
 			},
 		}
-		message, err := r.agent.Dispatch(req)
+		run, message, err := r.agent.Dispatch(req)
+		if err == nil {
+			r.runsMu.Lock()
+			r.latestRun = run
+			r.runsMu.Unlock()
+		}
 		r.cx.Post(func() { done(message) })
+		if err == nil {
+			r.refreshAgentRuns()
+		}
 	}()
 }
 

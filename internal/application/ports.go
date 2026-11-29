@@ -23,6 +23,11 @@ type RecentItems struct {
 	Totals map[domain.ItemType]int
 }
 
+// DetailGateway fetches the full detail document for one assigned item.
+type DetailGateway interface {
+	FetchItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error)
+}
+
 // RecentGateway fetches only the newest assigned records and per-type totals.
 type RecentGateway interface {
 	FetchRecentItems(ctx context.Context, limit int) (RecentItems, error)

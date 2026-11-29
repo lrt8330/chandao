@@ -22,6 +22,20 @@ type Item struct {
 
 func (i Item) Key() string { return string(i.Type) + ":" + i.ID }
 
+type DetailAttachment struct {
+	Name string
+	URL  string
+	Size string
+}
+
+type ItemDetail struct {
+	Main        string
+	Side        string
+	History     []string
+	Images      []string
+	Attachments []DetailAttachment
+}
+
 // Finished 判断状态是否已终结。终结中的事项会在增量同步时从指派列表
 // 移除（与全量抓取「只保留未完成」的语义一致）。
 func Finished(status string) bool {

@@ -1,0 +1,457 @@
+package zentao
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode"
+
+	"chandao/zentaotray/internal/domain"
+	"golang.org/x/net/html"
+)
+
+// FetchItemDetail reads the full web detail page for one task, bug, or story.
+func (s *Service) FetchItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
+	if itemType != domain.ItemTask && itemType != domain.ItemBug && itemType != domain.ItemStory {
+		return domain.ItemDetail{}, fmt.Errorf("invalid item type %q", itemType)
+	}
+	number, err := strconv.Atoi(id)
+	if err != nil || number <= 0 {
+		return domain.ItemDetail{}, fmt.Errorf("invalid item id %q", id)
+	}
+	path := fmt.Sprintf("index.php?m=%s&f=view&%sID=%d", itemType, itemType, number)
+	body, err := s.client.request(ctx, "GET", path, nil, "")
+	if err != nil {
+		return domain.ItemDetail{}, fmt.Errorf("fetch item detail: %w", serviceError(err))
+	}
+	if isLoginPage(body) {
+		return domain.ItemDetail{}, ErrSessionExpired
+	}
+	return ParseItemDetail(body, s.client.BaseURL+path)
+}
+
+// ParseItemDetail converts the visible detail body, side fields, and embedded
+// history into AI-friendly plain text with absolute image and download URLs.
+func ParseItemDetail(body []byte, pageURL string) (domain.ItemDetail, error) {
+	decoded, err := decodeAssignedHTML(body)
+	if err != nil {
+		return domain.ItemDetail{}, fmt.Errorf("%w: %v", ErrUnexpectedStructure, err)
+	}
+	doc, err := html.Parse(bytes.NewReader(decoded))
+	if err != nil {
+		return domain.ItemDetail{}, fmt.Errorf("%w: parse HTML: %w", ErrUnexpectedStructure, err)
+	}
+	root := findByID(doc, "mainContent")
+	if root == nil {
+		return domain.ItemDetail{}, fmt.Errorf("%w: mainContent missing", ErrUnexpectedStructure)
+	}
+	var detail domain.ItemDetail
+	main := firstByClass(root, "detail-main")
+	if main == nil {
+		main = root
+	}
+	detail.Main, detail.Images, err = renderDetailNode(main, pageURL)
+	if err != nil {
+		return domain.ItemDetail{}, err
+	}
+	if side := firstByClass(root, "detail-side"); side != nil {
+		detail.Side, _, err = renderDetailNode(side, pageURL)
+		if err != nil {
+			return domain.ItemDetail{}, err
+		}
+	}
+	history, images, attachments, err := parseHistoryPanel(root, pageURL)
+	if err != nil {
+		return domain.ItemDetail{}, err
+	}
+	detail.History = history
+	detail.Images = appendUnique(detail.Images, images...)
+	detail.Attachments = append(detail.Attachments, attachments...)
+	detail.Attachments = collectDetailLinks(root, pageURL, detail.Attachments)
+	detail.Images = uniqueStrings(detail.Images)
+	detail.Attachments = uniqueAttachments(detail.Attachments)
+	return detail, nil
+}
+
+func renderDetailNode(node *html.Node, pageURL string) (string, []string, error) {
+	var builder strings.Builder
+	var images []string
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current == nil || skipDetailNode(current) {
+			return
+		}
+		switch current.Type {
+		case html.TextNode:
+			writeInlineText(&builder, current.Data)
+			return
+		case html.ElementNode:
+		default:
+			return
+		}
+		tag := strings.ToLower(current.Data)
+		if tag == "img" {
+			src := absoluteDetailURL(pageURL, attr(current, "src"))
+			if src != "" && !strings.HasPrefix(strings.ToLower(src), "data:") {
+				alt := normalizeInline(attr(current, "alt"))
+				if alt == "" {
+					alt = "图片"
+				}
+				builder.WriteString("![" + alt + "](" + src + ")")
+				images = append(images, src)
+			}
+			return
+		}
+		if tag == "br" {
+			builder.WriteString("\n")
+			return
+		}
+		if tag == "a" {
+			text := strings.TrimSpace(renderChildren(current, pageURL, &images))
+			href := absoluteDetailURL(pageURL, attr(current, "href"))
+			if text != "" {
+				builder.WriteString(text)
+				if href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
+					builder.WriteString(" (" + href + ")")
+				}
+			}
+			return
+		}
+		if isBlockTag(tag) {
+			builder.WriteString("\n")
+		}
+		if tag == "li" {
+			builder.WriteString("- ")
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+		if tag == "td" || tag == "th" {
+			builder.WriteString(" | ")
+		}
+		if isBlockTag(tag) {
+			builder.WriteString("\n")
+		}
+	}
+	walk(node)
+	return normalizeDetailText(builder.String()), uniqueStrings(images), nil
+}
+
+func renderChildren(node *html.Node, pageURL string, images *[]string) string {
+	var builder strings.Builder
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current == nil || skipDetailNode(current) {
+			return
+		}
+		if current.Type == html.TextNode {
+			writeInlineText(&builder, current.Data)
+			return
+		}
+		if current.Type != html.ElementNode {
+			return
+		}
+		tag := strings.ToLower(current.Data)
+		if tag == "img" {
+			src := absoluteDetailURL(pageURL, attr(current, "src"))
+			if src != "" && !strings.HasPrefix(strings.ToLower(src), "data:") {
+				alt := normalizeInline(attr(current, "alt"))
+				if alt == "" {
+					alt = "图片"
+				}
+				builder.WriteString("![" + alt + "](" + src + ")")
+				*images = append(*images, src)
+			}
+			return
+		}
+		if tag == "br" {
+			builder.WriteString("\n")
+			return
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return builder.String()
+}
+
+func parseHistoryPanel(root *html.Node, pageURL string) ([]string, []string, []domain.DetailAttachment, error) {
+	var history []string
+	var images []string
+	var attachments []domain.DetailAttachment
+	var config string
+	walkElements(root, func(node *html.Node) {
+		if config != "" {
+			return
+		}
+		for _, attribute := range node.Attr {
+			if strings.EqualFold(attribute.Key, "zui-create-historyPanel") {
+				config = attribute.Val
+				return
+			}
+		}
+	})
+	if config == "" {
+		return history, images, attachments, nil
+	}
+	fileURL := historyFileURL(config)
+	marker := strings.Index(config, `"actions"`)
+	if marker >= 0 {
+		decoder := json.NewDecoder(strings.NewReader(strings.TrimLeft(config[marker+len(`"actions"`):], " \t\r\n:")))
+		var actions []map[string]any
+		if err := decoder.Decode(&actions); err == nil {
+			for _, action := range actions {
+				for _, key := range []string{"content", "comment", "historyChanges"} {
+					fragment := scalarString(action, key)
+					text, renderedImages, err := renderDetailFragment(fragment, pageURL)
+					if err != nil {
+						return nil, nil, nil, err
+					}
+					if text != "" {
+						history = append(history, text)
+					}
+					images = append(images, renderedImages...)
+				}
+				if files, ok := action["files"].([]any); ok {
+					for _, value := range files {
+						file, ok := value.(map[string]any)
+						if !ok {
+							continue
+						}
+						attachments = append(attachments, detailAttachment(file, fileURL, pageURL))
+					}
+				}
+			}
+		}
+	}
+	return history, images, attachments, nil
+}
+
+func renderDetailFragment(fragment, pageURL string) (string, []string, error) {
+	if strings.TrimSpace(fragment) == "" {
+		return "", nil, nil
+	}
+	doc, err := html.Parse(strings.NewReader("<div>" + fragment + "</div>"))
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: history fragment: %v", ErrUnexpectedStructure, err)
+	}
+	body := firstElement(doc, "body")
+	if body == nil {
+		body = doc
+	}
+	wrapper := firstElement(body, "div")
+	if wrapper == nil {
+		wrapper = body
+	}
+	text, images, err := renderDetailNode(wrapper, pageURL)
+	return text, images, err
+}
+
+func historyFileURL(config string) string {
+	marker := strings.Index(config, `"fileUrl"`)
+	if marker < 0 {
+		return ""
+	}
+	decoder := json.NewDecoder(strings.NewReader(strings.TrimLeft(config[marker+len(`"fileUrl"`):], " \t\r\n:")))
+	var value string
+	if decoder.Decode(&value) == nil {
+		return value
+	}
+	return ""
+}
+
+func detailAttachment(file map[string]any, template, pageURL string) domain.DetailAttachment {
+	id := scalarString(file, "id")
+	name := scalarString(file, "title", "name")
+	if name == "" {
+		name = "附件 " + id
+	}
+	rawURL := template
+	if rawURL == "" {
+		rawURL = "index.php?m=file&f=download&fileID=" + id
+	} else {
+		rawURL = strings.ReplaceAll(rawURL, "{id}", id)
+	}
+	return domain.DetailAttachment{
+		Name: name,
+		URL:  cleanDetailURL(absoluteDetailURL(pageURL, rawURL)),
+		Size: scalarString(file, "size"),
+	}
+}
+
+func collectDetailLinks(root *html.Node, pageURL string, attachments []domain.DetailAttachment) []domain.DetailAttachment {
+	walkElements(root, func(node *html.Node) {
+		if !strings.EqualFold(node.Data, "a") {
+			return
+		}
+		href := attr(node, "href")
+		parsed, err := url.Parse(href)
+		if err != nil || parsed.Query().Get("m") != "file" || parsed.Query().Get("f") != "download" {
+			return
+		}
+		name := normalizeInline(normalizedText(node))
+		if name == "" {
+			name = "附件 " + parsed.Query().Get("fileID")
+		}
+		attachments = append(attachments, domain.DetailAttachment{Name: name, URL: cleanDetailURL(absoluteDetailURL(pageURL, href))})
+	})
+	return attachments
+}
+
+func cleanDetailURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	query := parsed.Query()
+	for _, key := range []string{"zentaosid", "session", "session_id", "mouse"} {
+		query.Del(key)
+	}
+	parsed.RawQuery = query.Encode()
+	return parsed.String()
+}
+
+func absoluteDetailURL(base, raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	if parsed.IsAbs() {
+		return cleanDetailURL(parsed.String())
+	}
+	baseURL, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	if strings.HasPrefix(raw, "//") {
+		parsed.Scheme = baseURL.Scheme
+		return cleanDetailURL(parsed.String())
+	}
+	return cleanDetailURL(baseURL.ResolveReference(parsed).String())
+}
+
+func skipDetailNode(node *html.Node) bool {
+	if node.Type != html.ElementNode {
+		return false
+	}
+	switch strings.ToLower(node.Data) {
+	case "script", "style", "noscript", "template", "svg", "button", "input", "select", "textarea":
+		return true
+	}
+	for _, attribute := range node.Attr {
+		if strings.EqualFold(attribute.Key, "zui-key") && strings.EqualFold(attribute.Val, "historyWrapper") {
+			return true
+		}
+	}
+	return hasClass(node, "detail-actions")
+}
+
+func isBlockTag(tag string) bool {
+	switch tag {
+	case "p", "div", "section", "article", "header", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "thead", "tbody", "tr", "blockquote", "pre":
+		return true
+	}
+	return false
+}
+
+func writeInlineText(builder *strings.Builder, value string) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return
+	}
+	leading := len(value) > 0 && unicode.IsSpace(rune(value[0]))
+	trailing := len(value) > 0 && unicode.IsSpace(rune(value[len(value)-1]))
+	if leading && builder.Len() > 0 {
+		current := builder.String()
+		if last := current[len(current)-1]; last != '\n' && last != ' ' {
+			builder.WriteByte(' ')
+		}
+	}
+	builder.WriteString(normalizeInline(trimmed))
+	if trailing {
+		builder.WriteByte(' ')
+	}
+}
+
+func normalizeInline(value string) string {
+	return strings.Join(strings.Fields(strings.ReplaceAll(value, "\u00a0", " ")), " ")
+}
+
+func normalizeDetailText(value string) string {
+	lines := strings.Split(strings.ReplaceAll(value, "\r\n", "\n"), "\n")
+	var cleaned []string
+	blank := false
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		line = strings.Trim(line, "|")
+		line = strings.Join(strings.Fields(line), " ")
+		if line == "" {
+			if len(cleaned) > 0 && !blank {
+				cleaned = append(cleaned, "")
+				blank = true
+			}
+			continue
+		}
+		cleaned = append(cleaned, line)
+		blank = false
+	}
+	return strings.TrimSpace(strings.Join(cleaned, "\n"))
+}
+
+func uniqueStrings(values []string) []string {
+	seen := make(map[string]struct{}, len(values))
+	var result []string
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		result = append(result, value)
+	}
+	sort.Strings(result)
+	return result
+}
+
+func appendUnique(current []string, values ...string) []string {
+	return uniqueStrings(append(append([]string(nil), current...), values...))
+}
+
+func uniqueAttachments(values []domain.DetailAttachment) []domain.DetailAttachment {
+	seen := make(map[string]struct{}, len(values))
+	var result []domain.DetailAttachment
+	for _, value := range values {
+		if value.URL == "" {
+			continue
+		}
+		if _, ok := seen[value.URL]; ok {
+			continue
+		}
+		seen[value.URL] = struct{}{}
+		result = append(result, value)
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	return result
+}
+
+func firstByClass(root *html.Node, class string) *html.Node {
+	var found *html.Node
+	walkElements(root, func(node *html.Node) {
+		if found == nil && hasClass(node, class) {
+			found = node
+		}
+	})
+	return found
+}

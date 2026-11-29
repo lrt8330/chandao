@@ -45,6 +45,7 @@ type WorkbenchProps struct {
 	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到
 	// 人类可读的错误（成功为空串）。
 	OnRunItemAction func(item domain.Item, action string, done func(errorMessage string))
+	OnExportItem    func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	NotifyHistory   *notifyhistory.Store
 }
 

@@ -282,4 +282,7 @@ func serviceError(err error) error {
 	return err
 }
 
-var _ application.ZentaoGateway = (*Service)(nil)
+var (
+	_ application.ZentaoGateway = (*Service)(nil)
+	_ application.DetailGateway = (*Service)(nil)
+)

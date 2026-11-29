@@ -115,6 +115,8 @@ type fakeLazyGateway struct {
 	recent      application.RecentItems
 	recentCalls int
 	page        application.ItemPage
+	detail      domain.ItemDetail
+	detailCalls int
 	pageCalls   int
 	lastKind    domain.ItemType
 	lastPage    int
@@ -130,6 +132,11 @@ func (g *fakeLazyGateway) FetchAssignedPage(ctx context.Context, kind domain.Ite
 	g.pageCalls++
 	g.lastKind, g.lastPage, g.lastSize = kind, page, pageSize
 	return g.page, nil
+}
+
+func (g *fakeLazyGateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id string) (domain.ItemDetail, error) {
+	g.detailCalls++
+	return g.detail, nil
 }
 
 func (g *fakeGateway) counts() (int, int) {
@@ -188,6 +195,16 @@ func TestControllerUsesLightweightPollingAndOnDemandPages(t *testing.T) {
 	}
 	if gateway.pageCalls != 1 {
 		t.Fatalf("page calls = %d, want cached page to avoid a second request", gateway.pageCalls)
+	}
+	gateway.detail = domain.ItemDetail{Main: "完整正文"}
+	detail, err := controller.FetchItemDetail(context.Background(), newBug)
+	if err != nil || detail.Main != "完整正文" || gateway.detailCalls != 1 {
+		t.Fatalf("detail = %#v, err %v, calls %d", detail, err, gateway.detailCalls)
+	}
+	stale := newBug
+	stale.Status = "closed"
+	if _, err := controller.FetchItemDetail(context.Background(), stale); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("stale detail error = %v", err)
 	}
 }
 

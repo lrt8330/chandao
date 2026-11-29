@@ -52,6 +52,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnOpenURL:       runtime.openURL,
 				OnOpenReport:    runtime.openReport,
 				OnRunItemAction: runtime.runItemAction,
+				OnExportItem:    runtime.exportItem,
 			}
 			var view core.Node
 			viewCx.Untrack(func() {

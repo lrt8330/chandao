@@ -107,6 +107,22 @@ UI 上每一步都要过 AlertDialog 确认；确认时会用最新数据复核�
 状态已变化则关闭确认框、不提交过期操作。请求执行期间同一事项的按钮
 禁用，避免重复提交；成功后自动刷新，错误回显在对应事项的操作行。
 
+## 完整详情导出（AI 分析）
+
+事项详情中的「导出」会打开独立 NSGo 窗体，并通过网页会话读取：
+
+```
+GET index.php?m={task|bug|story}&f=view&{type}ID={id}
+```
+
+`zentao/detail.go` 提取 `.detail-main` 正文、`.detail-side` 字段和
+`zui-create-historyPanel` 中的历史/附件配置。导出文本包含标题、编号、项目、
+状态、更新时间、禅道链接、正文、字段、历史、图片 URL 和附件下载 URL。
+
+图片相对地址会基于详情页转为绝对地址；附件统一使用
+`index.php?m=file&f=download&fileID=<id>`，并移除 `zentaosid` 等会话参数，
+避免把登录会话复制给外部 AI。附件链接仍需在已登录禅道的浏览器中打开。
+
 ### ✅ 验证状态（2026-11-29 本地禅道 22.7 实机）
 
 - 任务 API 真分页：`limit=1` 返回总数和 1 条数据，实测约 1.2 KB；`limit=100`
@@ -117,6 +133,8 @@ UI 上每一步都要过 AlertDialog 确认；确认时会用最新数据复核�
   变化。SQL 日志实测列表数据查询均为 `LIMIT 10 OFFSET ...`，没有全表翻页。
 - 安装版实机：状态栏「API + 网页」，混合第 1 页显示 10 条，第 2 页显示
   第 11–18 条；任务筛选显示共 16 条，切换每页 20 条后显示第 1–16 条。
+- 完整导出实机：独立窗口显示正文、字段、历史、图片 URL 和附件下载 URL；
+  复制后剪贴板包含全部内容，且不含 `zentaosid`。
 - API 请求使用独立 HTTP 会话，不污染网页登录 Cookie。
 - 22.7 的动作端点返回 200 但不执行动作，因此动作探测只认 405；写操作按动作
   回退网页表单。测试 Bug `312124`、`312125` 解决成功，测试任务 `9` 暂停成功。
@@ -173,5 +191,6 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 解析器 | `internal/infrastructure/zentao/parse.go` |
 | 轻量轮询、按需分页与页面缓存 | `internal/infrastructure/zentao/gateway.go`、`internal/application/controller.go` |
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
+| 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
 | 夹具 | `testdata/` |
 | 实机校验工具 | `cmd/zentaoctl/` |

@@ -574,6 +574,45 @@ func (c *Controller) fetchAllAssigned(ctx context.Context) ([]domain.Item, error
 	return items, nil
 }
 
+// FetchItemDetail loads the full detail document for export.
+func (c *Controller) FetchItemDetail(ctx context.Context, item domain.Item) (domain.ItemDetail, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return domain.ItemDetail{}, err
+	}
+	current, ok := c.snapshot.Items[item.Key()]
+	if !ok || current.Status != item.Status {
+		return domain.ItemDetail{}, fmt.Errorf("%s: %w", item.Key(), ErrItemChanged)
+	}
+	gateway, ok := c.gateway.(DetailGateway)
+	if !ok {
+		return domain.ItemDetail{}, ErrPageUnsupported
+	}
+	if !c.loggedIn {
+		if err := c.gateway.Login(ctx); err != nil {
+			return domain.ItemDetail{}, fmt.Errorf("login: %w", err)
+		}
+		c.loggedIn = true
+	}
+	detail, err := gateway.FetchItemDetail(ctx, item.Type, item.ID)
+	if errors.Is(err, ErrSessionExpired) {
+		c.loggedIn = false
+		if err := c.gateway.Login(ctx); err != nil {
+			return domain.ItemDetail{}, fmt.Errorf("re-login: %w", err)
+		}
+		c.loggedIn = true
+		detail, err = gateway.FetchItemDetail(ctx, item.Type, item.ID)
+		if errors.Is(err, ErrSessionExpired) {
+			c.loggedIn = false
+		}
+	}
+	if err != nil {
+		return domain.ItemDetail{}, fmt.Errorf("fetch item detail: %w", err)
+	}
+	return detail, nil
+}
+
 // RunItemAction 对一条事项执行生命周期操作（开始/完成/解决/关闭等）。
 // 会话过期时重新登录并重试一次；成功后由调用方触发刷新以反映最新状态。
 func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action string) error {

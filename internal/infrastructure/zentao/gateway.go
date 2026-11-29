@@ -234,6 +234,11 @@ func (g *Gateway) fetchTotals(ctx context.Context) (map[domain.ItemType]int, err
 	return totals, nil
 }
 
+// FetchItemDetail always uses the authenticated web detail page.
+func (g *Gateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id string) (domain.ItemDetail, error) {
+	return g.web.FetchItemDetail(ctx, kind, id)
+}
+
 // RunItemAction 优先 API；只有路由不存在时才对该动作改用网页表单。
 func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
 	g.mu.Lock()
@@ -255,6 +260,7 @@ var (
 	_ application.ZentaoGateway = (*Gateway)(nil)
 	_ application.RecentGateway = (*Gateway)(nil)
 	_ application.PageGateway   = (*Gateway)(nil)
+	_ application.DetailGateway = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

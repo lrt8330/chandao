@@ -17,6 +17,94 @@ import (
 	"chandao/zentaotray/internal/domain"
 )
 
+func TestServiceLoginDetectsEditionOnce(t *testing.T) {
+	emptyTasks := readAssignedFixture(t, "assigned_tasks_empty_enterprise.html")
+	tests := []struct {
+		name           string
+		edition        string
+		enterpriseBody string
+		standardBody   string
+		wantEdition    string
+		wantEnterprise int32
+		wantStandard   int32
+	}{
+		{name: "auto enterprise", edition: EditionAuto, enterpriseBody: string(emptyTasks), wantEdition: EditionEnterprise, wantEnterprise: 1},
+		{name: "auto standard fallback", edition: EditionAuto, enterpriseBody: enterpriseHomepageShell, standardBody: serviceAssignedPage("task", 0), wantEdition: EditionStandard, wantEnterprise: 1, wantStandard: 1},
+		{name: "manual enterprise skips detection", edition: EditionEnterprise, wantEdition: EditionEnterprise},
+		{name: "manual standard skips detection", edition: EditionStandard, wantEdition: EditionStandard},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var loginRequests, enterpriseRequests, standardRequests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case isRefreshRandomRequest(r):
+					fmt.Fprint(w, "123456")
+				case isLoginRequest(r):
+					loginRequests.Add(1)
+					http.SetCookie(w, &http.Cookie{Name: "zentaosid", Value: "test-session", Path: "/biz/"})
+					fmt.Fprint(w, `{"result":"success"}`)
+				case isEnterpriseAssignedRequest(r, "task"):
+					enterpriseRequests.Add(1)
+					if loginRequests.Load() != 1 {
+						t.Error("edition detection ran before login completed")
+					}
+					if cookie, err := r.Cookie("zentaosid"); err != nil || cookie.Value != "test-session" {
+						t.Errorf("detection cookie = %v, %v", cookie, err)
+					}
+					fmt.Fprint(w, tt.enterpriseBody)
+				case isServiceAssignedRequest(r, "task"):
+					standardRequests.Add(1)
+					if loginRequests.Load() != 1 {
+						t.Error("edition detection ran before login completed")
+					}
+					fmt.Fprint(w, tt.standardBody)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.RequestURI())
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Edition = tt.edition
+			service := NewService(client)
+			if err := service.Login(context.Background()); err != nil {
+				t.Fatalf("Service.Login: %v", err)
+			}
+			if err := client.DetectEdition(context.Background()); err != nil {
+				t.Fatalf("repeated DetectEdition: %v", err)
+			}
+			if client.Edition != tt.wantEdition || loginRequests.Load() != 1 ||
+				enterpriseRequests.Load() != tt.wantEnterprise || standardRequests.Load() != tt.wantStandard {
+				t.Fatalf("edition = %q, login/enterprise/standard requests = %d/%d/%d", client.Edition, loginRequests.Load(), enterpriseRequests.Load(), standardRequests.Load())
+			}
+		})
+	}
+}
+
+func TestServiceFetchAssignedPageUsesEnterpriseURL(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		want := "/biz/my-task-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=10&pageID=1"
+		if r.URL.RequestURI() != want {
+			t.Errorf("request = %q, want %q", r.URL.RequestURI(), want)
+		}
+		fmt.Fprint(w, serviceAssignedPage("task", 1, serviceTestItem{ID: "101", Title: "企业版任务", Status: "wait"}))
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	items, total, err := NewService(client).fetchAssignedPage(context.Background(), domain.ItemTask, 1, 10, "id_desc")
+	if err != nil || total != 1 || len(items) != 1 {
+		t.Fatalf("fetchAssignedPage = %#v, %d, %v", items, total, err)
+	}
+}
+
 func TestServiceFetchAssignedPageIncludesFinishedAndReturnsTotal(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if got := r.URL.Query().Get("recPerPage"); got != "10" {
@@ -352,6 +440,8 @@ func TestRefreshPreservesBaselineOnIncompleteStory(t *testing.T) {
 			fmt.Fprint(w, "12")
 		case isLoginRequest(r):
 			fmt.Fprint(w, `{"result":"success"}`)
+		case isEnterpriseAssignedRequest(r, "task"):
+			fmt.Fprint(w, enterpriseHomepageShell)
 		case kind == "story" && incomplete.Load():
 			fmt.Fprint(w, serviceAssignedPage(kind, 2))
 		case kind == "story":
@@ -391,7 +481,7 @@ func TestRefreshPreservesBaselineOnIncompleteStory(t *testing.T) {
 }
 
 func TestRefreshFallsBackWhenStoryIncrementExceedsBudget(t *testing.T) {
-	var deltaPages, fullPages atomic.Int32
+	var deltaPages, fullPages, taskPageRequests atomic.Int32
 	page := serviceAssignedPage("story", (incrementalPageBudget+1)*serviceRecPerPage, serviceTestItems(1, serviceRecPerPage, "active")...)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind := r.URL.Query().Get("f")
@@ -400,7 +490,13 @@ func TestRefreshFallsBackWhenStoryIncrementExceedsBudget(t *testing.T) {
 			fmt.Fprint(w, "12")
 		case isLoginRequest(r):
 			fmt.Fprint(w, `{"result":"success"}`)
+		case isEnterpriseAssignedRequest(r, "task"):
+			fmt.Fprint(w, enterpriseHomepageShell)
 		case r.URL.Query().Get("orderBy") == "id_desc":
+			if kind == "task" && taskPageRequests.Add(1) == 1 {
+				fmt.Fprint(w, serviceAssignedPage(kind, 0))
+				return
+			}
 			fullPages.Add(1)
 			fmt.Fprint(w, serviceAssignedPage(kind, 0))
 		case kind == "story":
@@ -426,6 +522,10 @@ func TestRefreshFallsBackWhenStoryIncrementExceedsBudget(t *testing.T) {
 	if err != nil || deltaPages.Load() != incrementalPageBudget || fullPages.Load() != 3 || store.saves != 1 || len(store.current().Items) != 0 {
 		t.Fatalf("refresh: %v; delta/full pages %d/%d, saves %d", err, deltaPages.Load(), fullPages.Load(), store.saves)
 	}
+}
+
+func isEnterpriseAssignedRequest(r *http.Request, method string) bool {
+	return r.URL.Path == "/biz/my-"+method+"-type=assignedTo.html" && r.URL.Query().Get("orderBy") != ""
 }
 
 func isServiceAssignedRequest(r *http.Request, method string) bool {

@@ -196,6 +196,68 @@ func TestAssignedPageTotalReadsInputAndDtableMetadata(t *testing.T) {
 	}
 }
 
+func TestParseAssignedEnterpriseEmptyStates(t *testing.T) {
+	tests := []struct {
+		name     string
+		fixture  string
+		pageURL  string
+		parse    assignedPageParser
+		parseAll assignedPageParser
+	}{
+		{name: "tasks", fixture: "assigned_tasks_empty_enterprise.html", pageURL: assignedTasksPageURL, parse: ParseAssignedTasks, parseAll: ParseAssignedTasksWithFinished},
+		{name: "bugs", fixture: "assigned_bugs_empty_enterprise.html", pageURL: assignedBugsPageURL, parse: ParseAssignedBugs, parseAll: ParseAssignedBugsWithFinished},
+		{name: "stories", fixture: "", pageURL: assignedStoriesPageURL, parse: ParseAssignedStories, parseAll: ParseAssignedStoriesWithFinished},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := []byte(`<html><body><div class='table-empty-tip'>暂无需求。</div><script>stories = [];</script></body></html>`)
+			if tt.fixture != "" {
+				body = readAssignedFixture(t, tt.fixture)
+			}
+			for _, parse := range []assignedPageParser{tt.parse, tt.parseAll} {
+				items, err := parse(body, tt.pageURL)
+				if err != nil {
+					t.Fatalf("parse empty page: %v", err)
+				}
+				if items == nil || len(items) != 0 {
+					t.Fatalf("items = %#v, want a non-nil empty slice", items)
+				}
+			}
+			total, err := AssignedPageTotal(body)
+			if err != nil || total != 0 {
+				t.Fatalf("AssignedPageTotal = %d, %v, want 0", total, err)
+			}
+		})
+	}
+}
+
+func TestAssignedEmptyStateRequiresMatchingTipAndObject(t *testing.T) {
+	bugPage := readAssignedFixture(t, "assigned_bugs_empty_enterprise.html")
+	tests := []struct {
+		name string
+		body []byte
+	}{
+		{name: "different object type", body: bugPage},
+		{name: "missing empty marker", body: []byte(`<div class="table-empty-tip">任务列表</div>`)},
+		{name: "missing tip class", body: []byte(`<div class="notice">暂时没有任务。</div>`)},
+		{name: "empty script alone", body: []byte(`<script>tasks = [];</script>`)},
+		{name: "homepage shell", body: []byte(enterpriseHomepageShell)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			items, err := ParseAssignedTasks(tt.body, assignedTasksPageURL)
+			if !errors.Is(err, ErrUnexpectedStructure) || items != nil {
+				t.Fatalf("items = %#v, error = %v, want nil and ErrUnexpectedStructure", items, err)
+			}
+			if tt.name != "different object type" {
+				if total, err := AssignedPageTotal(tt.body); !errors.Is(err, ErrUnexpectedStructure) || total != 0 {
+					t.Fatalf("AssignedPageTotal = %d, %v, want 0 and ErrUnexpectedStructure", total, err)
+				}
+			}
+		})
+	}
+}
+
 func TestParseAssignedTasksLegacy(t *testing.T) {
 	body := readAssignedFixture(t, "assigned_tasks_legacy.html")
 	got, err := ParseAssignedTasks(body, assignedTasksPageURL)

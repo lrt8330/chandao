@@ -11,13 +11,17 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
 const legacyLoginRedirect = "<html><meta charset='utf-8'/><style>body{background:white}</style><script>self.location='/biz/user-login.html';</script>     </html>"
+
+const enterpriseHomepageShell = `<html><head><title>禅道</title></head><body><h1>我的工作台</h1><nav>任务 Bug 需求</nav></body></html>`
 
 func TestNewValidatesConfiguration(t *testing.T) {
 	tests := []struct {
@@ -60,6 +64,201 @@ func TestNewValidatesConfiguration(t *testing.T) {
 	}
 	if client.RequestTimeout != defaultRequestTimeout {
 		t.Errorf("RequestTimeout = %v, want %v", client.RequestTimeout, defaultRequestTimeout)
+	}
+	if client.Edition != EditionAuto {
+		t.Errorf("Edition = %q, want %q", client.Edition, EditionAuto)
+	}
+}
+
+func TestAssignedPagePathsByEdition(t *testing.T) {
+	client, err := New("http://example.com/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, objectType := range []string{"task", "bug", "story"} {
+		for _, tt := range []struct {
+			edition string
+			want    string
+		}{
+			{edition: EditionAuto, want: "index.php?m=my&f=" + objectType + "&browseType=assignedTo&param=0&orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
+			{edition: EditionStandard, want: "index.php?m=my&f=" + objectType + "&browseType=assignedTo&param=0&orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
+			{edition: EditionEnterprise, want: "my-" + objectType + "-type=assignedTo.html?orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
+		} {
+			t.Run(objectType+"/"+tt.edition, func(t *testing.T) {
+				client.Edition = tt.edition
+				if got := client.assignedPagePathOrdered(objectType, "lastEditedDate_desc", 3, 25); got != tt.want {
+					t.Fatalf("ordered path = %q, want %q", got, tt.want)
+				}
+				wantDefaultOrder := strings.Replace(tt.want, "lastEditedDate_desc", "id_desc", 1)
+				if got := client.assignedPagePath(objectType, 3, 25); got != wantDefaultOrder {
+					t.Fatalf("default path = %q, want %q", got, wantDefaultOrder)
+				}
+			})
+		}
+	}
+}
+
+func TestFetchAssignedPagesUseEnterpriseRoutes(t *testing.T) {
+	tests := []struct {
+		name     string
+		fetch    func(context.Context, *Client) ([]byte, error)
+		wantPath string
+	}{
+		{name: "tasks", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedTasks(ctx) }, wantPath: "/biz/my-task-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
+		{name: "bugs", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedBugs(ctx) }, wantPath: "/biz/my-bug-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
+		{name: "stories", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedStories(ctx) }, wantPath: "/biz/my-story-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
+		{name: "ordered page", fetch: func(ctx context.Context, c *Client) ([]byte, error) {
+			return c.FetchAssignedPage(ctx, "task", 2, 20, "openedDate_desc")
+		}, wantPath: "/biz/my-task-type=assignedTo.html?orderBy=openedDate_desc&recTotal=0&recPerPage=20&pageID=2"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.Method != http.MethodGet || r.URL.RequestURI() != tt.wantPath {
+					t.Errorf("request = %s %s, want GET %s", r.Method, r.URL.RequestURI(), tt.wantPath)
+				}
+				fmt.Fprint(w, "enterprise page")
+			}))
+			defer server.Close()
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Edition = EditionEnterprise
+			body, err := tt.fetch(context.Background(), client)
+			if err != nil || string(body) != "enterprise page" || requests.Load() != 1 {
+				t.Fatalf("fetch = %q, %v, requests = %d", body, err, requests.Load())
+			}
+		})
+	}
+}
+
+func TestDetectEdition(t *testing.T) {
+	emptyTasks := readAssignedFixture(t, "assigned_tasks_empty_enterprise.html")
+	loginPage := readAssignedFixture(t, "login.html")
+	enterprisePath := "/biz/my-task-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"
+	standardPath := "/biz/index.php?m=my&f=task&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"
+	tests := []struct {
+		name             string
+		enterpriseBody   string
+		standardBody     string
+		enterpriseStatus int
+		standardStatus   int
+		wantEdition      string
+		wantRequests     []string
+		wantErr          error
+	}{
+		{name: "enterprise empty task page", enterpriseBody: string(emptyTasks), wantEdition: EditionEnterprise, wantRequests: []string{enterprisePath}},
+		{name: "standard fallback", enterpriseBody: enterpriseHomepageShell, standardBody: `<table id="tasktable"><tbody></tbody></table>`, wantEdition: EditionStandard, wantRequests: []string{enterprisePath, standardPath}},
+		{name: "homepage shell is not a task page", enterpriseBody: enterpriseHomepageShell, standardBody: enterpriseHomepageShell, wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "login pages are rejected", enterpriseBody: string(loginPage), standardBody: string(loginPage), wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "malformed pages are rejected", enterpriseBody: `<div zui-create-dtable="not json"></div>`, standardBody: `<html>sensitive-response-marker</html>`, wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "HTTP failures are rejected", enterpriseStatus: http.StatusInternalServerError, standardStatus: http.StatusNotFound, wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var requests []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests = append(requests, r.URL.RequestURI())
+				mu.Unlock()
+				switch r.URL.RequestURI() {
+				case enterprisePath:
+					if tt.enterpriseStatus != 0 {
+						w.WriteHeader(tt.enterpriseStatus)
+					}
+					fmt.Fprint(w, tt.enterpriseBody)
+				case standardPath:
+					if tt.standardStatus != 0 {
+						w.WriteHeader(tt.standardStatus)
+					}
+					fmt.Fprint(w, tt.standardBody)
+				default:
+					t.Errorf("unexpected request: %s", r.URL.RequestURI())
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = client.DetectEdition(context.Background())
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("DetectEdition error = %v, want %v", err, tt.wantErr)
+			}
+			wantEdition := tt.wantEdition
+			if tt.wantErr != nil {
+				wantEdition = EditionAuto
+			}
+			if client.Edition != wantEdition {
+				t.Errorf("Edition = %q, want %q", client.Edition, wantEdition)
+			}
+			mu.Lock()
+			gotRequests := append([]string(nil), requests...)
+			mu.Unlock()
+			if !reflect.DeepEqual(gotRequests, tt.wantRequests) {
+				t.Errorf("requests = %v, want %v", gotRequests, tt.wantRequests)
+			}
+			if tt.wantErr != nil {
+				assertErrorOmits(t, err, "test-password", server.URL, "sensitive-response-marker")
+			}
+		})
+	}
+}
+
+func TestDetectEditionSkipsManualAndRejectsInvalidEdition(t *testing.T) {
+	for _, edition := range []string{EditionStandard, EditionEnterprise, "invalid-edition"} {
+		t.Run(edition, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				http.Error(w, "unexpected request", http.StatusInternalServerError)
+			}))
+			defer server.Close()
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Edition = edition
+			err = client.DetectEdition(context.Background())
+			if edition == "invalid-edition" {
+				if !errors.Is(err, ErrInvalidEdition) {
+					t.Fatalf("error = %v, want ErrInvalidEdition", err)
+				}
+			} else if err != nil {
+				t.Fatalf("DetectEdition: %v", err)
+			}
+			if requests.Load() != 0 || client.Edition != edition {
+				t.Fatalf("requests = %d, edition = %q", requests.Load(), client.Edition)
+			}
+		})
+	}
+}
+
+func TestClientRejectsInvalidEditionBeforeRequests(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = "invalid-edition"
+	if err := client.Login(context.Background()); !errors.Is(err, ErrInvalidEdition) {
+		t.Errorf("Login error = %v, want ErrInvalidEdition", err)
+	}
+	if _, err := client.FetchAssignedTasks(context.Background()); !errors.Is(err, ErrInvalidEdition) {
+		t.Errorf("FetchAssignedTasks error = %v, want ErrInvalidEdition", err)
+	}
+	if requests.Load() != 0 {
+		t.Errorf("requests = %d, want 0", requests.Load())
 	}
 }
 

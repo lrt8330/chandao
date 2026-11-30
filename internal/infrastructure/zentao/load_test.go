@@ -188,6 +188,8 @@ func TestThousandAssignedItemsConcurrentRefresh(t *testing.T) {
 		case isLoginRequest(r):
 			loginCalls.Add(1)
 			fmt.Fprint(w, `{"result":"success","locate":"/biz/index.php?m=my&f=index"}`)
+		case isEnterpriseAssignedRequest(r, "task"):
+			fmt.Fprint(w, enterpriseHomepageShell)
 		case r.URL.Path == "/biz/index.php" && query.Get("m") == "my" && query.Get("f") == "task":
 			pageFetches.Add(1)
 			ordered := append([]loadTestItem(nil), tasks...)

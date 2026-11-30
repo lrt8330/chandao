@@ -115,6 +115,9 @@ func AssignedPageTotal(body []byte) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%w: parse HTML: %w", ErrUnexpectedStructure, err)
 	}
+	if hasAssignedEmptyState(doc, "") {
+		return 0, nil
+	}
 	metadata, err := readPaginationMetadata(doc)
 	if err != nil {
 		return 0, fmt.Errorf("%w: pagination metadata: %v", ErrUnexpectedStructure, err)
@@ -276,6 +279,9 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 	if err != nil {
 		return nil, fmt.Errorf("%w: parse HTML: %v", ErrUnexpectedStructure, err)
 	}
+	if hasAssignedEmptyState(doc, spec.objectType) {
+		return make([]domain.Item, 0), nil
+	}
 	pagination, err := readPaginationMetadata(doc)
 	if err != nil {
 		return nil, fmt.Errorf("%w: pagination metadata: %v", ErrUnexpectedStructure, err)
@@ -366,6 +372,38 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 		}
 	}
 	return items, nil
+}
+
+func hasAssignedEmptyState(doc *html.Node, objectType string) bool {
+	found := false
+	walkElements(doc, func(node *html.Node) {
+		if found || !hasClass(node, "table-empty-tip") {
+			return
+		}
+		text := normalizedText(node)
+		if !strings.Contains(text, "暂时没有") && !strings.Contains(text, "暂无") {
+			return
+		}
+		if objectType == "" {
+			found = emptyStateMatchesType(text, "task") || emptyStateMatchesType(text, "bug") || emptyStateMatchesType(text, "story")
+			return
+		}
+		found = emptyStateMatchesType(text, objectType)
+	})
+	return found
+}
+
+func emptyStateMatchesType(text, objectType string) bool {
+	switch objectType {
+	case "task":
+		return strings.Contains(text, "任务")
+	case "bug":
+		return strings.Contains(strings.ToLower(text), "bug") || strings.Contains(text, "缺陷")
+	case "story":
+		return strings.Contains(text, "需求")
+	default:
+		return false
+	}
 }
 
 func findDtableConfig(doc *html.Node) (string, bool) {

@@ -18,6 +18,9 @@ import (
 )
 
 const (
+	EditionAuto            = "auto"
+	EditionStandard        = "standard"
+	EditionEnterprise      = "enterprise"
 	defaultReferer         = "/biz/"
 	DefaultMaxResponseSize = 8 << 20
 	defaultRecPerPage      = 100
@@ -25,14 +28,16 @@ const (
 )
 
 var (
-	ErrLoginFailed           = errors.New("zentao login failed")
-	ErrInvalidLoginResponse  = errors.New("invalid zentao login response")
-	ErrSessionExpired        = errors.New("zentao session expired or login page returned")
-	ErrInvalidLoginChallenge = errors.New("invalid zentao login challenge")
-	ErrResponseTooLarge      = errors.New("zentao response exceeds size limit")
-	ErrInvalidBaseURL        = errors.New("invalid zentao base URL")
-	ErrMissingCredentials    = errors.New("zentao account and password are required")
-	ErrInvalidPagination     = errors.New("zentao pageID and recPerPage must be positive")
+	ErrLoginFailed            = errors.New("zentao login failed")
+	ErrInvalidLoginResponse   = errors.New("invalid zentao login response")
+	ErrSessionExpired         = errors.New("zentao session expired or login page returned")
+	ErrInvalidLoginChallenge  = errors.New("invalid zentao login challenge")
+	ErrResponseTooLarge       = errors.New("zentao response exceeds size limit")
+	ErrInvalidBaseURL         = errors.New("invalid zentao base URL")
+	ErrMissingCredentials     = errors.New("zentao account and password are required")
+	ErrInvalidPagination      = errors.New("zentao pageID and recPerPage must be positive")
+	ErrInvalidEdition         = errors.New("invalid zentao edition")
+	ErrEditionDetectionFailed = errors.New("zentao edition detection failed")
 
 	loginPathPattern = regexp.MustCompile(`(?i)user-login(?:-[a-z0-9+/]+={0,2})?\.html`)
 )
@@ -46,6 +51,7 @@ type Client struct {
 	Jar              http.CookieJar
 	MaxResponseBytes int64
 	RequestTimeout   time.Duration
+	Edition          string
 }
 
 // New creates a Zentao client with an isolated cookie jar.
@@ -71,6 +77,7 @@ func New(baseURL, account, password string) (*Client, error) {
 		Jar:              jar,
 		MaxResponseBytes: DefaultMaxResponseSize,
 		RequestTimeout:   defaultRequestTimeout,
+		Edition:          EditionAuto,
 	}, nil
 }
 
@@ -78,6 +85,9 @@ func New(baseURL, account, password string) (*Client, error) {
 // versions return JSON from user-login.html; older versions require the legacy
 // AJAX endpoint, which is tried only when the primary response is not JSON.
 func (c *Client) Login(ctx context.Context) error {
+	if err := validateEdition(c.Edition); err != nil {
+		return err
+	}
 	challenge, err := c.randomChallenge(ctx)
 	if err != nil {
 		return err
@@ -112,6 +122,51 @@ func (c *Client) Login(ctx context.Context) error {
 	// The session cookie is already persisted. Zentao's locate target is only a
 	// browser navigation hint, so no additional request is needed here.
 	return nil
+}
+
+// DetectEdition identifies the assigned-task protocol. Enterprise is probed
+// first because its legacy my-task route can return a homepage shell. A valid
+// first page may still require pagination; that does not make the route invalid.
+func (c *Client) DetectEdition(ctx context.Context) error {
+	if err := validateEdition(c.Edition); err != nil {
+		return err
+	}
+	if c.Edition != EditionAuto {
+		return nil
+	}
+	for _, candidate := range []struct {
+		edition string
+		path    string
+	}{
+		{edition: EditionEnterprise, path: c.assignedPagePathForEdition(EditionEnterprise, "task", "id_desc", 1, defaultRecPerPage)},
+		{edition: EditionStandard, path: c.assignedPagePathForEdition(EditionStandard, "task", "id_desc", 1, defaultRecPerPage)},
+	} {
+		body, err := c.request(ctx, http.MethodGet, candidate.path, nil, "")
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			continue
+		}
+		if isLoginPage(body) {
+			continue
+		}
+		_, err = ParseAssignedTasks(body, c.BaseURL+candidate.path)
+		if err == nil || errors.Is(err, ErrPaginationRequired) {
+			c.Edition = candidate.edition
+			return nil
+		}
+	}
+	return ErrEditionDetectionFailed
+}
+
+func validateEdition(edition string) error {
+	switch edition {
+	case EditionAuto, EditionStandard, EditionEnterprise:
+		return nil
+	default:
+		return ErrInvalidEdition
+	}
 }
 
 type loginResponse struct {
@@ -195,7 +250,7 @@ func (c *Client) FetchAssignedTasksPage(ctx context.Context, pageID, recPerPage 
 	if pageID <= 0 || recPerPage <= 0 {
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, assignedPagePath("task", pageID, recPerPage))
+	return c.fetchAssignedPage(ctx, c.assignedPagePath("task", pageID, recPerPage))
 }
 
 // FetchAssignedBugs returns the raw first page of the current user's assigned bugs.
@@ -208,7 +263,7 @@ func (c *Client) FetchAssignedBugsPage(ctx context.Context, pageID, recPerPage i
 	if pageID <= 0 || recPerPage <= 0 {
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, assignedPagePath("bug", pageID, recPerPage))
+	return c.fetchAssignedPage(ctx, c.assignedPagePath("bug", pageID, recPerPage))
 }
 
 // FetchAssignedStories returns the raw first page of the current user's assigned stories.
@@ -221,7 +276,7 @@ func (c *Client) FetchAssignedStoriesPage(ctx context.Context, pageID, recPerPag
 	if pageID <= 0 || recPerPage <= 0 {
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, assignedPagePath("story", pageID, recPerPage))
+	return c.fetchAssignedPage(ctx, c.assignedPagePath("story", pageID, recPerPage))
 }
 
 // FetchAssignedPage 返回一页按指定排序的当前用户指派事项原始数据。
@@ -241,18 +296,28 @@ func (c *Client) FetchAssignedPage(ctx context.Context, objectType string, pageI
 	default:
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, assignedPagePathOrdered(objectType, orderBy, pageID, recPerPage))
+	return c.fetchAssignedPage(ctx, c.assignedPagePathOrdered(objectType, orderBy, pageID, recPerPage))
 }
 
-func assignedPagePathOrdered(objectType, orderBy string, pageID, recPerPage int) string {
+func (c *Client) assignedPagePathOrdered(objectType, orderBy string, pageID, recPerPage int) string {
+	return c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)
+}
+
+func (c *Client) assignedPagePath(objectType string, pageID, recPerPage int) string {
+	return c.assignedPagePathOrdered(objectType, "id_desc", pageID, recPerPage)
+}
+
+func (c *Client) assignedPagePathForEdition(edition, objectType, orderBy string, pageID, recPerPage int) string {
+	if edition == EditionEnterprise {
+		return fmt.Sprintf("my-%s-type=assignedTo.html?orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)
+	}
 	return fmt.Sprintf("index.php?m=my&f=%s&browseType=assignedTo&param=0&orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)
 }
 
-func assignedPagePath(objectType string, pageID, recPerPage int) string {
-	return fmt.Sprintf("index.php?m=my&f=%s&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=%d&pageID=%d", objectType, recPerPage, pageID)
-}
-
 func (c *Client) fetchAssignedPage(ctx context.Context, path string) ([]byte, error) {
+	if err := validateEdition(c.Edition); err != nil {
+		return nil, err
+	}
 	body, err := c.request(ctx, http.MethodGet, path, nil, "")
 	if err != nil {
 		return nil, fmt.Errorf("fetch zentao assigned page: %w", err)

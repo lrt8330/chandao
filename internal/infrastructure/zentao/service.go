@@ -64,9 +64,12 @@ func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 	return nil
 }
 
-// Login delegates session establishment to the HTTP client.
+// Login establishes the web session and detects its edition before API probing.
 func (s *Service) Login(ctx context.Context) error {
-	return s.client.Login(ctx)
+	if err := s.client.Login(ctx); err != nil {
+		return err
+	}
+	return s.client.DetectEdition(ctx)
 }
 
 func (s *Service) fetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int, orderBy string) ([]domain.Item, int, error) {
@@ -74,7 +77,7 @@ func (s *Service) fetchAssignedPage(ctx context.Context, kind domain.ItemType, p
 	if err != nil {
 		return nil, 0, fmt.Errorf("fetch assigned %s page %d: %w", kind, page, serviceError(err))
 	}
-	pageURL := s.client.BaseURL + assignedPagePathOrdered(string(kind), orderBy, page, pageSize)
+	pageURL := s.client.BaseURL + s.client.assignedPagePathOrdered(string(kind), orderBy, page, pageSize)
 	items, err := parseUpdatedPage(body, pageURL, string(kind))
 	if err != nil && !errors.Is(err, ErrPaginationRequired) {
 		return nil, 0, fmt.Errorf("parse assigned %s page %d: %w", kind, page, serviceError(err))
@@ -126,7 +129,7 @@ func (s *Service) fetchPagesSince(ctx context.Context, objectType string, since 
 		if err != nil {
 			return nil, fmt.Errorf("fetch updated %s page %d: %w", objectType, pageID, serviceError(err))
 		}
-		pageURL := s.client.BaseURL + assignedPagePathOrdered(objectType, "lastEditedDate_desc", pageID, serviceRecPerPage)
+		pageURL := s.client.BaseURL + s.client.assignedPagePathOrdered(objectType, "lastEditedDate_desc", pageID, serviceRecPerPage)
 		items, err := parseUpdatedPage(body, pageURL, objectType)
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
 			return nil, fmt.Errorf("parse updated %s page %d: %w", objectType, pageID, serviceError(err))
@@ -250,7 +253,7 @@ func (s *Service) fetchPages(
 		if err != nil {
 			return nil, fmt.Errorf("fetch assigned %s page %d: %w", objectType, pageID, serviceError(err))
 		}
-		pageURL := s.client.BaseURL + assignedPagePath(objectType, pageID, serviceRecPerPage)
+		pageURL := s.client.BaseURL + s.client.assignedPagePath(objectType, pageID, serviceRecPerPage)
 		items, err := parse(body, pageURL)
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
 			return nil, fmt.Errorf("parse assigned %s page %d: %w", objectType, pageID, serviceError(err))

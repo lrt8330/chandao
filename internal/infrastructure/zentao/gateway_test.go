@@ -181,6 +181,10 @@ func (f *fakeZentao) taskJSON() string {
 func (f *fakeZentao) serveWeb(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	t.Helper()
 	kind := r.URL.Query().Get("f")
+	if isEnterpriseAssignedRequest(r, "task") {
+		fmt.Fprint(w, enterpriseHomepageShell)
+		return
+	}
 	if r.URL.Query().Get("m") == "my" {
 		fmt.Fprint(w, serviceAssignedPage(kind, 1, serviceTestItem{"9", "网页任务", "wait"}))
 		return

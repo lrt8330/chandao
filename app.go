@@ -73,6 +73,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnFocusAgentRunItem: func(itemKey string) { selectedKey.Set(itemKey) },
 				OnExportItem:        runtime.exportItem,
 				OnLoadItemDetail:    runtime.loadItemDetail,
+				OnLoadImage:         runtime.loadImage,
 			}
 			var view core.Node
 			viewCx.Untrack(func() {

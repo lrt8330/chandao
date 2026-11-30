@@ -87,7 +87,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		ctx:         ctx,
 		cancel:      cancel,
 	}
-	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.openURL)
+	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
 	return r
 }
 
@@ -257,6 +257,38 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 				return
 			}
 			done(detail, "")
+		})
+	}()
+}
+
+func (r *workbenchRuntime) loadImage(rawURL string, done func([]byte, string)) {
+	if done == nil {
+		return
+	}
+	session := r.viewSession.Get()
+	if session == nil {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		r.opMu.Lock()
+		if r.viewSession.Get() != session {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		data, err := session.gateway.DownloadAttachment(ctx, rawURL, 8<<20)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if r.viewSession.Get() != session {
+				return
+			}
+			if err != nil {
+				done(nil, userMessage(err))
+				return
+			}
+			done(data, "")
 		})
 	}()
 }

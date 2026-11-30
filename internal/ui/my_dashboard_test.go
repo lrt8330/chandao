@@ -6,6 +6,7 @@ import (
 	"chandao/zentaotray/internal/domain"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
@@ -26,7 +27,7 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 		done(domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}, "")
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadPage, loadDetail, nil)
+		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadPage, loadDetail, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 
 	app.Find("id:my-dashboard-window")
@@ -52,19 +53,30 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 func TestMyDashboardDetailDialogShowsZentaoContent(t *testing.T) {
 	item := domain.Item{ID: "2", Type: domain.ItemStory, Title: "示例需求", Project: "示例项目", Status: "active"}
 	var open *core.Signal[bool]
+	var exported, dispatched int
+	exportItem := func(domain.Item, func(domain.ItemDetail, string)) { exported++ }
+	dispatch := func(domain.Item, func(string)) { dispatched++ }
+	loadImage := func(string, func([]byte, string)) {}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		open = core.NewSignal(cx, false)
 		return myDashboardDetailDialog(cx,
 			func() domain.Item { return item }, open,
 			func() domain.ItemDetail {
-				return domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}
+				return domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目", Images: []string{"http://zentao.example/biz/file-read-1.png"}}
 			},
-			func() bool { return false }, func() string { return "" }, nil)
+			func() bool { return false }, func() string { return "" }, exportItem, dispatch, nil, ui.NewToaster(cx), loadImage)
 	}, workbenchTestOptions()...)
 	app.Post(func() { open.Set(true) })
 	app.Settle()
 	app.Find("id:my-item-detail")
 	app.Find("text:浏览器同款详细描述")
 	app.Find("text:所属产品 示例项目")
+	app.Find("id:detail-image-0")
+	app.Find("text:http://zentao.example/biz/file-read-1.png")
+	app.Press("id:my-item-export")
+	app.Press("id:my-item-dispatch")
+	if exported != 1 || dispatched != 1 {
+		t.Fatalf("export/dispatch calls = %d/%d, want 1/1", exported, dispatched)
+	}
 	app.Press("id:close-my-item-detail")
 }

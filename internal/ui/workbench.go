@@ -311,7 +311,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 				Children: []core.Node{
 					list,
-					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail),
+					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage),
 				},
 			}
 		}
@@ -322,7 +322,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 				core.Show{
 					When: func() bool { return selectedItem().ID != "" },
 					Then: func(cx *core.Scope) core.Node {
-						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail)
+						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage)
 					},
 				},
 			},

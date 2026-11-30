@@ -90,6 +90,8 @@ type WorkbenchProps struct {
 	OnExportItem    func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadItemDetail loads the full Zentao detail body for an item panel.
 	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
+	// OnLoadImage downloads a session-protected Zentao image for display.
+	OnLoadImage func(url string, done func(data []byte, errorMessage string))
 	// OnDispatchAgent 把事项交给桌面智能体处理；done 收到给用户看的说明。
 	OnDispatchAgent func(item domain.Item, done func(message string))
 	// OnAgentSettings 保存「交给桌面智能体」的配置。

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"strings"
 
 	"chandao/zentaotray/internal/domain"
@@ -17,7 +18,7 @@ func singleViewLink(raw string) string {
 	return raw + "#_single"
 }
 
-func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string))) core.Node {
+func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string))) core.Node {
 	colors := ui.ColorsOf(cx)
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
 	return core.View{
@@ -38,7 +39,7 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 			ui.ScrollView{
 				Style:        ui.FillRest,
 				ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4}},
-				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item), zentaoDetailSections(cx, detail, loading, errMessage)},
+				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item), zentaoDetailSections(cx, detail, loading, errMessage, loadImage)},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
 			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
@@ -46,7 +47,7 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 	}
 }
 
-func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string))) core.Node {
+func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string))) core.Node {
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
 	return ui.Dialog{
 		TestID: "item-detail",
@@ -61,7 +62,7 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 		Children: []core.Node{
 			detailIdentity(cx, item), detailTitle(item), itemDetailBody(cx, item),
 			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
-				zentaoDetailSections(cx, detail, loading, errMessage),
+				zentaoDetailSections(cx, detail, loading, errMessage, loadImage),
 			}},
 		},
 		Footer: []core.Node{
@@ -156,7 +157,7 @@ func detailField(cx *core.Scope, label string, value func() string, testID strin
 	}}
 }
 
-func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string) core.Node {
+func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, loadImage func(string, func([]byte, string))) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{TestID: "item-detail-content", Style: core.Style{Gap: 10}, Children: []core.Node{
 		core.Show{When: loading, Then: func(*core.Scope) core.Node {
@@ -172,6 +173,17 @@ func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loadi
 					TestID: "detail-main", Style: core.Style{FontSize: 13, LineHeight: 20}, StyleFunc: ui.Colored(colors.Text)},
 			}}
 		}},
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			images := detail().Images
+			if len(images) == 0 {
+				return core.View{}
+			}
+			children := []core.Node{core.Text{Content: "图片", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)}}
+			for index, url := range images {
+				children = append(children, detailImage(cx, index, url, loadImage))
+			}
+			return core.View{Style: core.Style{Gap: 8}, Children: children}
+		}),
 		core.Show{When: func() bool { return detail().Side != "" }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Gap: 6, Padding: core.All(10)}, StyleFunc: func() core.Style {
 				return core.Style{Background: colors.Inset(), CornerRadius: 8}
@@ -181,6 +193,43 @@ func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loadi
 					TestID: "detail-side", Style: core.Style{FontSize: 12, LineHeight: 18}, StyleFunc: ui.Colored(colors.Text)},
 			}}
 		}},
+	}}
+}
+
+func detailImage(cx *core.Scope, index int, url string, loadImage func(string, func([]byte, string))) core.Node {
+	colors := ui.ColorsOf(cx)
+	source := core.NewSignal(cx, &core.ImageSource{})
+	loading := core.NewSignal(cx, true)
+	errMessage := core.NewSignal(cx, "")
+	if loadImage != nil {
+		loadImage(url, func(data []byte, message string) {
+			loading.Set(false)
+			if message != "" {
+				errMessage.Set(message)
+				return
+			}
+			source.Set(&core.ImageSource{Data: data})
+		})
+	} else {
+		loading.Set(false)
+		errMessage.Set("当前版本暂不支持图片加载。")
+	}
+	return core.View{TestID: fmt.Sprintf("detail-image-%d", index), Style: core.Style{Gap: 4}, Children: []core.Node{
+		core.Dynamic(func(*core.Scope) core.Node {
+			if loading.Get() {
+				return core.Text{Content: "图片加载中…", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
+			}
+			if errMessage.Get() != "" {
+				return core.Text{Content: "图片加载失败：" + errMessage.Get(), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Danger)}
+			}
+			img := source.Get()
+			if img == nil || len(img.Data) == 0 {
+				return core.View{}
+			}
+			return core.Image{Source: *img, ResizeMode: core.Contain, Label: "详情图片",
+				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240), CornerRadius: 8, Background: colors.Inset()}}
+		}),
+		core.Text{Content: url, Selectable: core.SelectableOn, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 	}}
 }
 

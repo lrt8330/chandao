@@ -24,11 +24,14 @@ type MyDashboardWindow struct {
 	loadSummary func(done func(domain.MyDashboard, string))
 	loadPage    func(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string))
 	loadDetail  func(domain.Item, func(domain.ItemDetail, string))
+	loadImage   func(string, func([]byte, string))
+	exportItem  func(domain.Item, func(domain.ItemDetail, string))
+	dispatch    func(domain.Item, func(string))
 	openURL     func(string)
 }
 
-func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), openURL func(string)) *MyDashboardWindow {
-	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadPage: loadPage, loadDetail: loadDetail, openURL: openURL}
+func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) *MyDashboardWindow {
+	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadPage: loadPage, loadDetail: loadDetail, loadImage: loadImage, exportItem: exportItem, dispatch: dispatch, openURL: openURL}
 }
 
 func (w *MyDashboardWindow) Close() {
@@ -53,7 +56,7 @@ func (w *MyDashboardWindow) Open() {
 	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
 		Key: "my-dashboard", Title: "我的 · 禅道助手", Width: myDashboardWidth, Height: myDashboardHeight,
 	}, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.loadDetail, w.openURL)
+		return myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.loadDetail, w.loadImage, w.exportItem, w.dispatch, w.openURL)
 	})
 }
 
@@ -66,9 +69,10 @@ const (
 	myTabProjects myDashboardTab = "projects"
 )
 
-func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), openURL func(string)) core.Node {
+func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
 	cx.SetTheme(workbenchTheme())
 	colors := ui.ColorsOf(cx)
+	toaster := ui.NewToaster(cx)
 	dashboard := core.NewSignal(cx, &domain.MyDashboard{})
 	summaryLoading := core.NewSignal(cx, true)
 	summaryError := core.NewSignal(cx, "")
@@ -189,12 +193,13 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 					detailOpen.Set(true)
 				})
 			}),
-			myDashboardDetailDialog(cx, selectedView, detailOpen, detailData, detailLoading, detailError, openURL),
+			myDashboardDetailDialog(cx, selectedView, detailOpen, detailData, detailLoading, detailError, exportItem, dispatch, openURL, toaster, loadImage),
+			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "my-dashboard-toasts", CloseLabel: "关闭提示"},
 		},
 	}
 }
 
-func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core.Signal[bool], detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, openURL func(string)) core.Node {
+func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core.Signal[bool], detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string), toaster *ui.Toaster, loadImage func(string, func([]byte, string))) core.Node {
 	close := func() { open.Set(false) }
 	return ui.Dialog{
 		TestID: "my-item-detail", Title: "事项详情",
@@ -210,10 +215,32 @@ func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core
 			detailTitle(item),
 			itemDetailBody(cx, item),
 			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
-				zentaoDetailSections(cx, detail, loading, errorMessage),
+				zentaoDetailSections(cx, detail, loading, errorMessage, loadImage),
 			}},
 		},
 		Footer: []core.Node{
+			ui.Button{Text: "导出", TestID: "my-item-export", Variant: ui.ButtonOutline, Disabled: func() bool { return exportItem == nil }, OnPress: func() {
+				if exportItem != nil {
+					exportItem(item(), func(domain.ItemDetail, string) {
+						showFeedback(toaster, ui.ToastSuccess, "导出已打开", "可复制完整详情内容")
+					})
+				}
+			}},
+			ui.Button{Text: "复制链接", TestID: "my-item-copy", Variant: ui.ButtonGhost, Disabled: func() bool { return item().URL == "" }, OnPress: func() {
+				cx.SetClipboard(singleViewLink(item().URL))
+				showFeedback(toaster, ui.ToastSuccess, "复制成功", "事项链接已复制到剪贴板")
+			}},
+			ui.Button{Text: "交给桌面智能体", TestID: "my-item-dispatch", Variant: ui.ButtonOutline, Disabled: func() bool { return dispatch == nil }, OnPress: func() {
+				if dispatch != nil {
+					dispatch(item(), func(message string) {
+						if message == "" {
+							showFeedback(toaster, ui.ToastSuccess, "已交给桌面智能体", "任务已注入客户端窗口")
+						} else {
+							showFeedback(toaster, ui.ToastInfo, "桌面智能体", message)
+						}
+					})
+				}
+			}},
 			ui.Button{Text: "关闭", TestID: "close-my-item-detail", Variant: ui.ButtonOutline, OnPress: close},
 			ui.Button{Text: "在禅道打开", TestID: "open-my-item-zentao", Variant: ui.ButtonOutline, OnPress: func() {
 				if openURL != nil && item().URL != "" {

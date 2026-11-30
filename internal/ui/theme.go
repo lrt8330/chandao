@@ -2,7 +2,9 @@ package ui
 
 import (
 	"chandao/zentaotray/internal/domain"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	nsgoui "github.com/nsgo-dev/nsgo/ui"
 )
 
 // 云白钴蓝主题，对齐 imgSaas /tv 现行 cloud-cobalt 皮肤的颜色角色：
@@ -57,6 +59,15 @@ func workbenchTheme() *core.Theme {
 	applyWorkbenchPalette(&theme.Light)
 	applyWorkbenchPalette(&theme.Dark)
 	return theme
+}
+
+// useWorkbenchTheme 应用调色板，并把滚动条设为常显：详情等长内容即使没有
+// 滚动动作也能看到竖向滚动条，避免误以为内容到此为止。
+func useWorkbenchTheme(cx *core.Scope) {
+	cx.SetTheme(workbenchTheme())
+	bars := nsgoui.ScrollbarTheme(cx)
+	bars.Mode = base.ScrollbarAlways
+	base.SetScrollbarTheme(cx, bars)
 }
 
 func applyWorkbenchPalette(palette *core.Palette) {

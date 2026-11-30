@@ -298,7 +298,7 @@ func summaryNotification(changes []domain.Change) notificationContent {
 }
 
 func notificationCard(cx *core.Scope, content notificationContent, open, close func(), hover func(bool)) core.Node {
-	cx.SetTheme(workbenchTheme())
+	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	cardID := "message-popup-" + content.id
 	if content.id == "summary" {

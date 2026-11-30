@@ -96,7 +96,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 	})
 
 	window = desktop.OpenWindow(cx, desktop.WindowOptions{
-		Key: mainWindowKey, Title: trayTooltip, Width: 1200, Height: 800,
+		Key: mainWindowKey, Title: trayTooltip, Width: 1200, Height: 900,
 	}, workbench)
 	if window == nil {
 		// Platforms without independent windows use their one main surface.

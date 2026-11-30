@@ -29,13 +29,13 @@ func TestAppStartsAndShowsLoginPanel(t *testing.T) {
 		appScope = cx
 		App(cx)
 	},
-		nsgotest.Size(1200, 800),
+		nsgotest.Size(1200, 900),
 		nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "zh-CN"}),
 	)
 	window := app.Surface("title:禅道助手")
 	config := window.Config()
-	if config.Width != 1200 || config.Height != 800 {
-		t.Fatalf("window size = %vx%v, want 1200x800", config.Width, config.Height)
+	if config.Width != 1200 || config.Height != 900 {
+		t.Fatalf("window size = %vx%v, want 1200x900", config.Width, config.Height)
 	}
 	app.Post(func() {
 		if !appScope.MainWindow().Visible() {

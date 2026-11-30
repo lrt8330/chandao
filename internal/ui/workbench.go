@@ -15,7 +15,7 @@ import (
 
 // Workbench renders the Zentao dashboard and owns its local filters and dialogs.
 func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
-	cx.SetTheme(workbenchTheme())
+	useWorkbenchTheme(cx)
 	filter := core.NewSignal(cx, itemFilterAll)
 	changesOnly := core.NewSignal(cx, false)
 	settingsOpen := core.NewSignal(cx, false)

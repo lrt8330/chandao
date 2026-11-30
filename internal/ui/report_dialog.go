@@ -107,7 +107,7 @@ func (r reportRange) label() string {
 // reportWindowBody 是报表窗体的全部内容：标题行、工具行、趋势卡、变化
 // 统计卡与事件明细卡。加载在组件构建与范围/类型/关键字变化时执行。
 func reportWindowBody(cx *core.Scope, store *notifyhistory.Store, onClose func()) core.Node {
-	cx.SetTheme(workbenchTheme())
+	useWorkbenchTheme(cx)
 	rangeSignal := core.NewSignal(cx, reportRange7)
 	// 比较内容而非只比条数：不同筛选可能返回同样多的行，只比长度会把
 	// 上一组结果显示在新筛选标签下。

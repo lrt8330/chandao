@@ -14,7 +14,7 @@ import (
 
 const (
 	myDashboardWidth  = 1200
-	myDashboardHeight = 800
+	myDashboardHeight = 900
 )
 
 // MyDashboardWindow hosts the native /my overview in its own desktop window.
@@ -70,7 +70,7 @@ const (
 )
 
 func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
-	cx.SetTheme(workbenchTheme())
+	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	toaster := ui.NewToaster(cx)
 	dashboard := core.NewSignal(cx, &domain.MyDashboard{})

@@ -1,12 +1,21 @@
 package ui
 
 import (
+	"strings"
+
 	"chandao/zentaotray/internal/domain"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
+
+func singleViewLink(raw string) string {
+	if strings.Contains(raw, "#") || !strings.Contains(raw, "/biz/") {
+		return raw
+	}
+	return raw + "#_single"
+}
 
 func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster) core.Node {
 	colors := ui.ColorsOf(cx)
@@ -111,7 +120,7 @@ func detailLinks(cx *core.Scope, item func() domain.Item, onOpenURL func(string)
 		ui.Button{Text: "复制链接", TestID: "copy-item-link", Variant: ui.ButtonGhost, Icon: lucide.Copy,
 			Disabled: func() bool { return item().URL == "" }, OnPress: func() {
 				if link := item().URL; link != "" {
-					cx.SetClipboard(link)
+					cx.SetClipboard(singleViewLink(link))
 					showFeedback(toaster, ui.ToastSuccess, "复制成功", "事项链接已复制到剪贴板")
 				}
 			},

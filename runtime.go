@@ -985,6 +985,7 @@ func (r *workbenchRuntime) notifyAgentFinished(item domain.Item, status, message
 }
 
 func (r *workbenchRuntime) openURL(rawURL string) {
+	rawURL = singleViewURL(rawURL)
 	openError := "无法打开禅道页面，请检查链接或默认浏览器设置。"
 	if core.CheckURL(rawURL) != nil {
 		r.postError(openError, false)
@@ -995,6 +996,14 @@ func (r *workbenchRuntime) openURL(rawURL string) {
 			r.postError(openError, false)
 		}
 	})
+}
+
+// singleViewURL keeps cached pre-fix links from landing in the blank SPA shell.
+func singleViewURL(raw string) string {
+	if strings.Contains(raw, "#") || !strings.Contains(raw, "/biz/") {
+		return raw
+	}
+	return raw + "#_single"
 }
 
 func (r *workbenchRuntime) setLoading(loading bool) {

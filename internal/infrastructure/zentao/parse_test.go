@@ -174,7 +174,7 @@ func TestParseAssignedTasksDtable(t *testing.T) {
 	want := []domain.Item{{
 		ID: "2", Type: domain.ItemTask, Title: "进行中的任务", Project: "另一个项目",
 		Status: "doing", UpdatedAt: "2026-11-27 11:00:00",
-		URL: "https://zentao.example.invalid/biz/index.php?f=view&m=task&taskID=2",
+		URL: "https://zentao.example.invalid/biz/task-view-2.html",
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("items = %#v, want %#v", got, want)
@@ -193,7 +193,7 @@ func TestParseAssignedBugsDtableFallsBackToOpenedDate(t *testing.T) {
 	want := []domain.Item{{
 		ID: "3", Type: domain.ItemBug, Title: "活动缺陷", Project: "示例产品",
 		Status: "active", UpdatedAt: "2026-11-26 09:00:00",
-		URL: "https://zentao.example.invalid/biz/index.php?bugID=3&f=view&m=bug",
+		URL: "https://zentao.example.invalid/biz/bug-view-3.html",
 	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("items = %#v, want %#v", got, want)

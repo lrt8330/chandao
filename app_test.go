@@ -672,3 +672,15 @@ func startBaseURLRuntime(t *testing.T, initial ui.WorkbenchData, dataDir string)
 func testRuntimeItems() []domain.Item {
 	return []domain.Item{{ID: "1", Type: domain.ItemTask, Title: "旧服务器任务", Status: "doing"}}
 }
+
+func TestSingleViewURLAddsClassicDetailHash(t *testing.T) {
+	if got := singleViewURL("http://zentao/biz/story-view-1.html"); got != "http://zentao/biz/story-view-1.html#_single" {
+		t.Fatalf("singleViewURL = %q", got)
+	}
+	if got := singleViewURL("http://zentao/biz/story-view-1.html#_single"); got != "http://zentao/biz/story-view-1.html#_single" {
+		t.Fatalf("existing hash changed to %q", got)
+	}
+	if got := singleViewURL("https://example.com/item"); got != "https://example.com/item" {
+		t.Fatalf("external URL changed to %q", got)
+	}
+}

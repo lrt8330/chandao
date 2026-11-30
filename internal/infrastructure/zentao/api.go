@@ -700,9 +700,8 @@ func convertAPIItems(items []apiItem, kind domain.ItemType, baseURL string) ([]d
 }
 
 func apiItemURL(baseURL string, kind domain.ItemType, id string) string {
-	// Browser-facing links must use the direct view page. The index.php router
-	// redirects to the SPA shell (index-index.html#app=...), which renders blank
-	// for direct detail navigation.
+	// Browser links append #_single at the open/copy boundary so the classic
+	// detail page renders instead of the blank SPA shell.
 	return strings.TrimRight(baseURL, "/") + "/" + string(kind) + "-view-" + url.PathEscape(id) + ".html"
 }
 

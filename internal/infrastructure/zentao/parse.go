@@ -568,13 +568,8 @@ func (r dtableRecord) updatedAt() string {
 }
 
 func dtableDetailURL(base *url.URL, objectType, id string) string {
-	query := url.Values{}
-	query.Set("m", objectType)
-	query.Set("f", "view")
-	query.Set(objectType+"ID", id)
-	resolved := base.ResolveReference(&url.URL{Path: "index.php", RawQuery: query.Encode()})
+	resolved := base.ResolveReference(&url.URL{Path: objectType + "-view-" + id + ".html"})
 	resolved.Fragment = ""
-	resolved.RawFragment = ""
 	return resolved.String()
 }
 

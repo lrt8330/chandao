@@ -264,6 +264,30 @@ func startMountedWorkbench(t *testing.T) (*nsgotest.App, *core.Scope, *workbench
 	return app, appScope, runtime
 }
 
+func TestNewWorkbenchRuntimeInitializesResolvedBaseURL(t *testing.T) {
+	const resolvedBaseURL = "https://zentao.example/root/"
+	t.Setenv("ZENTAO_BASE_URL", "  "+resolvedBaseURL+"  ")
+	initial := ui.WorkbenchData{
+		Account: "existing-account", NeedsLogin: true, Loading: true, Connected: true,
+		PollSeconds: 90, PopupSeconds: 12, NotificationsEnabled: false, StartupLaunch: true,
+	}
+	var runtime *workbenchRuntime
+	var data *core.Signal[ui.WorkbenchData]
+	nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, initial, nil)
+		runtime = newWorkbenchRuntime(cx, data, core.NewSignal(cx, ""), func() {})
+		if got := data.Get().BaseURL; got != runtime.baseURL {
+			t.Errorf("initial WorkbenchData.BaseURL = %q, want resolved runtime base URL %q", got, runtime.baseURL)
+		}
+		want := initial
+		want.BaseURL = runtime.baseURL
+		if got := data.Get(); !reflect.DeepEqual(got, want) {
+			t.Errorf("initial WorkbenchData = %+v, want %+v", got, want)
+		}
+		return core.View{}
+	})
+}
+
 func TestConfiguredZentaoBaseURL(t *testing.T) {
 	t.Setenv("ZENTAO_BASE_URL", "  http://127.0.0.1:8080/biz/  ")
 	if got := configuredZentaoBaseURL(); got != "http://127.0.0.1:8080/biz/" {
@@ -352,6 +376,7 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "state save", err: errors.New("save snapshot: private filesystem detail"), want: stateSaveMessage},
 		{name: "settings save", err: errors.New("save settings: private filesystem detail"), want: stateSaveMessage},
 		{name: "invalid settings", err: fmt.Errorf("update: %w", application.ErrInvalidSettings), want: settingsMessage},
+		{name: "invalid base URL", err: fmt.Errorf("update: %w", zentao.ErrInvalidBaseURL), want: "请输入有效的禅道服务地址。"},
 		{name: "parse", err: fmt.Errorf("page 1: %w", zentao.ErrUnexpectedStructure), want: parseMessage},
 		{name: "login response parse", err: errors.New("invalid zentao login response"), want: parseMessage},
 		{name: "response size", err: fmt.Errorf("fetch: %w", zentao.ErrResponseTooLarge), want: responseSizeMessage},
@@ -501,6 +526,7 @@ func TestSetBaseURLErrorsPreserveCurrentSession(t *testing.T) {
 
 func startBaseURLRuntime(t *testing.T, initial ui.WorkbenchData, dataDir string) (*nsgotest.App, *workbenchRuntime, *core.Signal[ui.WorkbenchData], *core.Signal[string]) {
 	t.Helper()
+	t.Setenv("ZENTAO_BASE_URL", initial.BaseURL)
 	var (
 		app      *nsgotest.App
 		runtime  *workbenchRuntime
@@ -512,7 +538,6 @@ func startBaseURLRuntime(t *testing.T, initial ui.WorkbenchData, dataDir string)
 		selected = core.NewSignal(cx, "task:1")
 		runtime = newWorkbenchRuntime(cx, data, selected, func() {})
 		runtime.dataDir = dataDir
-		runtime.baseURL = initial.BaseURL
 		runtime.generation = 3
 		runtime.session = &accountSession{account: initial.Account, controller: &application.Controller{}}
 		return core.View{}

@@ -17,7 +17,7 @@ const (
 	maxPopupSeconds      = 60
 	pollErrorText        = "轮询间隔必须是 30 到 300 之间的整数"
 	popupErrorText       = "消息弹窗保留时间必须是 0 到 60 之间的整数"
-	baseURLErrorText     = "请输入禅道服务地址。"
+	baseURLErrorText     = "请输入有效的禅道服务地址。"
 	baseURLSaveErrorText = "禅道服务地址保存失败，请稍后重试。"
 	agentErrorText       = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
 )

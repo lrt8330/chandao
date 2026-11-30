@@ -763,7 +763,7 @@ func TestWorkbenchSettingsSavesBaseURLAsynchronously(t *testing.T) {
 		t.Fatal("empty base URL did not keep the dialog open with an invalid input")
 	}
 	app.Find("id:base-url-error")
-	app.Find("text:" + baseURLErrorText)
+	app.Find("text:请输入有效的禅道服务地址。")
 
 	const newBaseURL = "https://new-zentao.example/biz/"
 	app.Type("id:zentao-base-url", newBaseURL)

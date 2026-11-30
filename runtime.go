@@ -61,6 +61,10 @@ type workbenchRuntime struct {
 
 func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], selectedKey *core.Signal[string], showWindow func()) *workbenchRuntime {
 	ctx, cancel := context.WithCancel(cx.Context())
+	baseURL := resolveZentaoBaseURL(cx.DataDir())
+	initial := data.Get()
+	initial.BaseURL = baseURL
+	data.Set(initial)
 	return &workbenchRuntime{
 		cx:          cx,
 		data:        data,
@@ -69,7 +73,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		viewSession: core.NewSignal[*accountSession](cx, nil),
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
 		dataDir:     cx.DataDir(),
-		baseURL:     resolveZentaoBaseURL(cx.DataDir()),
+		baseURL:     baseURL,
 		log:         applog.Open(cx.DataDir(), 0),
 		lockRelease: func() {},
 		ctx:         ctx,
@@ -1041,7 +1045,7 @@ const (
 	networkMessage          = "网络连接异常或禅道暂时不可用，请稍后重试。"
 	settingsMessage         = "设置无效，轮询间隔必须为 30 到 300 秒。"
 	cancelledMessage        = "操作已取消，请重试。"
-	baseURLMessage          = "禅道服务地址配置无效，请联系管理员。"
+	baseURLMessage          = "请输入有效的禅道服务地址。"
 	responseSizeMessage     = "禅道返回的数据过大，请稍后重试。"
 	snapshotTooLargeMessage = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
 	actionUnknownMessage    = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"

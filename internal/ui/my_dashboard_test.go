@@ -80,6 +80,9 @@ func TestMyDashboardDetailDialogShowsZentaoContent(t *testing.T) {
 	app.Post(func() { open.Set(true) })
 	app.Settle()
 	app.Find("id:my-item-detail")
+	if got := app.Find("id:my-item-detail").Frame.Size.Width; got != 760 {
+		t.Fatalf("my detail dialog width = %v, want 760", got)
+	}
 	app.Find("text:浏览器同款详细描述")
 	app.Find("text:所属产品 示例项目")
 	app.Find("id:detail-image-0")

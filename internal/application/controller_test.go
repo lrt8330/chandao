@@ -396,6 +396,46 @@ func TestRefreshNotificationCanUpdateSettings(t *testing.T) {
 	}
 }
 
+func TestControllerPersistsPendingNotificationsUntilAcknowledged(t *testing.T) {
+	oldTask := testItem("1", domain.ItemTask, "doing")
+	updatedTask := oldTask
+	updatedTask.Status = "done"
+	newBug := testItem("2", domain.ItemBug, "active")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(oldTask)
+	store := &fakeStore{snapshot: snapshot}
+	controller := newTestController(t, &fakeGateway{items: []domain.Item{updatedTask, newBug}}, store, &fakeNotifier{})
+
+	if _, err := controller.Refresh(context.Background()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	saved, _ := store.state()
+	if len(saved.PendingNotifications) != 2 {
+		t.Fatalf("pending notifications after refresh = %d, want 2", len(saved.PendingNotifications))
+	}
+	restored := controller.PendingNotifications(application.PendingNotificationMaxAge)
+	if len(restored) != 2 {
+		t.Fatalf("PendingNotifications() = %d, want 2", len(restored))
+	}
+
+	if err := controller.AcknowledgeNotifications(context.Background(), []string{newBug.Key()}); err != nil {
+		t.Fatalf("AcknowledgeNotifications() error = %v", err)
+	}
+	saved, _ = store.state()
+	if len(saved.PendingNotifications) != 1 || saved.PendingNotifications[0].Change.Item.Key() != updatedTask.Key() {
+		t.Fatalf("pending after acknowledge = %#v, want only %s", saved.PendingNotifications, updatedTask.Key())
+	}
+
+	if err := controller.UpdateSettings(context.Background(), 60, false, 8); err != nil {
+		t.Fatalf("UpdateSettings() error = %v", err)
+	}
+	saved, _ = store.state()
+	if len(saved.PendingNotifications) != 0 {
+		t.Fatalf("pending after disabling notifications = %#v, want none", saved.PendingNotifications)
+	}
+}
+
 func TestStopCancelsInFlightRefreshAndWaitsForErrorCallback(t *testing.T) {
 	fetchStarted := make(chan struct{}, 1)
 	continueFetch := make(chan struct{})

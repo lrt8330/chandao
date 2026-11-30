@@ -344,13 +344,29 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					}),
 					settingsGroup(cx, []core.Node{
 						core.Text{Content: "桌面智能体（ZCode / Qoder）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-						core.Text{Content: "项目根路径 / 客户端 / exe / 窗口标题 / 超时分钟，按顺序填写", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-						ui.Input{TestID: "agent-projects-dir", Placeholder: "如 D:/aiTools/chandao/projects", Value: agentProjectsDir.Get, OnChange: agentProjectsDir.Set},
+						core.Text{Content: "项目根路径下按禅道项目建子目录，每个目录需含 项目说明.md 与 Agent指引.md", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{Content: `名称不一致时在根目录建 项目对照表.json，例如 {"智慧停车云平台": "zhtc"}`, Selectable: core.SelectableOn,
+							Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{Content: "exe 可留空：客户端已启动时按窗口标题接管；未启动时填写安装路径", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						ui.Input{TestID: "agent-projects-dir", Placeholder: "如 E:/1.1YPT/1Project", Value: agentProjectsDir.Get, OnChange: agentProjectsDir.Set},
 						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
 							ui.Input{TestID: "agent-client", Placeholder: "zcode / qoder", Value: agentClient.Get, OnChange: agentClient.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
 							ui.Input{TestID: "agent-window-title", Placeholder: "默认 ZCode / Qoder", Value: agentWindowTitle.Get, OnChange: agentWindowTitle.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
 						}},
-						ui.Input{TestID: "agent-exe-path", Placeholder: "安装位置的可执行文件", Value: agentExePath.Get, OnChange: agentExePath.Set},
+						ui.Input{TestID: "agent-exe-path", Placeholder: "如 D:/Qoder CN/Qoder CN.exe（可留空）", Value: agentExePath.Get, OnChange: agentExePath.Set},
+						core.Text{TestID: "agent-config-status", ContentFunc: func() string {
+							var missing []string
+							if strings.TrimSpace(agentProjectsDir.Get()) == "" {
+								missing = append(missing, "项目根路径")
+							}
+							if strings.TrimSpace(agentClient.Get()) == "" {
+								missing = append(missing, "客户端")
+							}
+							if len(missing) > 0 {
+								return "待补全：" + strings.Join(missing, "、")
+							}
+							return "基本配置已就绪：先启动客户端，再点击「交给桌面智能体」"
+						}, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)},
 						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 							core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
 								ui.Input{TestID: "agent-timeout", Placeholder: "30", Value: agentTimeout.Get, OnChange: agentTimeout.Set},

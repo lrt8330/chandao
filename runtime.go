@@ -660,6 +660,18 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 				r.selectedKey.Set(key)
 				r.showWindow()
 			}, r.showWindow)
+			r.popups.SetOnAcknowledge(func(keys []string) {
+				if r.viewSession.Get() != s {
+					return
+				}
+				go func() {
+					ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+					defer cancel()
+					if err := s.controller.AcknowledgeNotifications(ctx, keys); err != nil {
+						r.log.Errorf("确认通知失败 数量=%d: %v", len(keys), err)
+					}
+				}()
+			})
 			if s.history != nil {
 				r.report = ui.NewReportWindow(r.cx, s.history)
 			}
@@ -676,6 +688,10 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 			}
 			r.data.Set(next)
 			r.viewSession.Set(s)
+			// 上次退出时尚未确认的提醒在这里补弹，点击或关闭后才从快照清除。
+			if changes := s.controller.PendingNotifications(application.PendingNotificationMaxAge); len(changes) > 0 && next.NotificationsEnabled {
+				r.popups.Show(changes, next.PopupSeconds)
+			}
 		})
 		// Ask only after an explicit, successful login. A denial is
 		// asynchronous and does not affect the established session.
@@ -972,7 +988,7 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 	}
 	agentSettings := r.data.Get().Agent
 	if !agentSettings.Configured() {
-		done("请先在设置里配置桌面智能体：客户端、项目目录根路径与 exe 路径。")
+		done("请先在设置里配置桌面智能体：客户端与项目目录根路径。")
 		return
 	}
 	controller, generation, _, ok := r.currentController()
@@ -1181,6 +1197,11 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 			if len(changes) == 0 || !r.data.Get().NotificationsEnabled {
 				continue
 			}
+			queueCtx, cancelQueue := context.WithTimeout(ctx, 5*time.Second)
+			if err := session.controller.QueueNotifications(queueCtx, changes); err != nil {
+				r.log.Errorf("记录待确认通知失败 数量=%d: %v", len(changes), err)
+			}
+			cancelQueue()
 			r.cx.Post(func() {
 				if r.viewSession.Get() != session || r.popups == nil || r.data.Get().NeedsLogin {
 					return

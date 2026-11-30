@@ -26,6 +26,7 @@ const (
 
 type messagePopup struct {
 	id        string
+	keys      []string
 	window    *desktop.Window
 	timer     *time.Timer
 	remaining time.Duration
@@ -38,12 +39,22 @@ type MessagePopupManager struct {
 	cx              *core.Scope
 	onPress         func(string)
 	onOpenWorkbench func()
+	onAcknowledge   func([]string)
 	active          []*messagePopup
 	disposed        atomic.Bool
 }
 
 func NewMessagePopupManager(cx *core.Scope, onPress func(string), onOpenWorkbench func()) *MessagePopupManager {
 	return &MessagePopupManager{cx: cx, onPress: onPress, onOpenWorkbench: onOpenWorkbench}
+}
+
+// SetOnAcknowledge registers what hears the item keys of a popup the user has
+// seen: clicked, closed, or timed out. Dispose does not acknowledge.
+func (m *MessagePopupManager) SetOnAcknowledge(fn func([]string)) {
+	if m == nil {
+		return
+	}
+	m.onAcknowledge = fn
 }
 
 func (m *MessagePopupManager) Show(changes []domain.Change, seconds int) {
@@ -109,7 +120,7 @@ func (m *MessagePopupManager) showSummary(changes []domain.Change, seconds int) 
 		m.close(m.active[0])
 	}
 	duration := time.Duration(seconds) * time.Second
-	panel := &messagePopup{id: "summary", remaining: duration}
+	panel := &messagePopup{id: "summary", keys: changeKeys(changes), remaining: duration}
 	panel.window = m.openPanel(panel, summaryNotification(changes), func() {
 		m.close(panel)
 		if m.onOpenWorkbench != nil {
@@ -137,7 +148,7 @@ func (m *MessagePopupManager) show(change domain.Change, duration time.Duration)
 		m.close(m.active[0])
 	}
 
-	popup := &messagePopup{id: change.Item.Key(), remaining: duration}
+	popup := &messagePopup{id: change.Item.Key(), keys: []string{change.Item.Key()}, remaining: duration}
 	popup.window = m.openPanel(popup, itemNotification(change), func() { m.press(popup, change.Item.Key()) })
 	if popup.window == nil {
 		return
@@ -178,6 +189,19 @@ func (m *MessagePopupManager) close(popup *messagePopup) {
 	}
 	popup.window.Close()
 	m.layout()
+	if len(popup.keys) > 0 && m.onAcknowledge != nil {
+		m.onAcknowledge(append([]string(nil), popup.keys...))
+	}
+}
+
+func changeKeys(changes []domain.Change) []string {
+	keys := make([]string, 0, len(changes))
+	for _, change := range changes {
+		if key := change.Item.Key(); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
 }
 
 func (m *MessagePopupManager) press(popup *messagePopup, key string) {

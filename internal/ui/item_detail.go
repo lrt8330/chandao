@@ -18,37 +18,6 @@ func singleViewLink(raw string) string {
 	return raw + "#_single"
 }
 
-func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string))) core.Node {
-	colors := ui.ColorsOf(cx)
-	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
-	return core.View{
-		TestID: "item-detail",
-		Style: core.Style{
-			Width: core.Pt(380), FlexShrink: 0, MinHeight: core.Pt(0),
-			Padding: core.All(20), Gap: 16,
-		},
-		StyleFunc: func() core.Style {
-			style := paperSurface(cx)
-			style.Color = colors.Text()
-			return style
-		},
-		Children: []core.Node{
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
-				detailIdentity(cx, item), ui.Button{Text: "收起详情", TestID: "collapse-detail", Variant: ui.ButtonGhost, OnPress: close},
-			}},
-			ui.ScrollView{
-				Style:        ui.FillRest,
-				ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4}},
-				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item), zentaoDetailSections(cx, detail, loading, errMessage, loadImage)},
-			},
-			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: []core.Node{
-				core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
-				detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
-			}},
-		},
-	}
-}
-
 func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string))) core.Node {
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
 	return ui.Dialog{
@@ -60,7 +29,8 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 			}
 		},
 		Label: "事项详情",
-		Style: dialogChrome(cx),
+		// 独立弹窗：宽度按正文阅读需要放大，并随窗口收窄；固定高度让长文在弹窗内滚动。
+		StyleFunc: func() core.Style { return detailDialogChrome(cx) },
 		Children: []core.Node{
 			detailIdentity(cx, item), detailTitle(item), itemDetailBody(cx, item),
 			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
@@ -175,7 +145,7 @@ func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loadi
 			if len(images) == 0 {
 				return core.View{}
 			}
-			children := []core.Node{core.Text{Content: "图片", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)}}
+			children := []core.Node{core.Text{Content: "图片 · 点击查看大图", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)}}
 			for index, url := range images {
 				children = append(children, detailImage(cx, index, url, loadImage))
 			}
@@ -218,6 +188,11 @@ func detailImage(cx *core.Scope, index int, url string, loadImage func(string, f
 		loading.Set(false)
 		errMessage.Set("当前版本暂不支持图片加载。")
 	}
+	openPreview := func() {
+		if current := source.Get(); current != nil && len(current.Data) > 0 {
+			openImagePreview(cx, *current, url)
+		}
+	}
 	return core.View{TestID: fmt.Sprintf("detail-image-%d", index), Style: core.Style{Gap: 4}, Children: []core.Node{
 		core.Dynamic(func(*core.Scope) core.Node {
 			if loading.Get() {
@@ -231,9 +206,21 @@ func detailImage(cx *core.Scope, index int, url string, loadImage func(string, f
 				return core.View{}
 			}
 			return core.Image{Source: *img, ResizeMode: core.Contain, Label: "详情图片",
-				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240), CornerRadius: 8, Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}}
+				OnPress: func(core.PressEvent) { openPreview() },
+				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240), CornerRadius: 8, Background: colors.Inset(),
+					BorderWidth: 1, BorderColor: colors.Border(), Cursor: core.CursorPointer}}
 		}),
-		core.Text{Content: url, Selectable: core.SelectableOn, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
+			core.Text{Content: url, Selectable: core.SelectableOn,
+				Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Muted)},
+			ui.Button{Text: "查看大图", TestID: fmt.Sprintf("detail-image-open-%d", index), Variant: ui.ButtonGhost, Icon: lucide.ZoomIn,
+				Disabled: func() bool {
+					img := source.Get()
+					return img == nil || len(img.Data) == 0
+				},
+				OnPress: openPreview,
+			},
+		}},
 	}}
 }
 

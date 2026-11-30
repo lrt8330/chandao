@@ -60,3 +60,10 @@ func TestSnapshotValidatePollSeconds(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentConfiguredWithoutExePath(t *testing.T) {
+	settings := application.AgentSettings{Client: "qoder", ProjectsDir: "E:/1.1YPT/1Project", TimeoutMinutes: 30}
+	if !settings.Configured() {
+		t.Fatal("Configured() = false without exe path; a running client should be enough")
+	}
+}

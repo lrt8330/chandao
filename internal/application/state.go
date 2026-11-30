@@ -11,7 +11,19 @@ const (
 	minPollSeconds  = 30
 	maxPollSeconds  = 300
 	maxPopupSeconds = 60
+
+	// PendingNotificationMaxAge 限制重启后恢复的未确认提醒范围，避免旧
+	// 通知在很久以后再次弹出。
+	PendingNotificationMaxAge = 24 * time.Hour
+	maxPendingNotifications   = 100
 )
+
+// PendingNotification 是一条已弹出但未被用户确认的变化提醒；随快照持久
+// 化，重启后可以恢复，确认（点击或关闭弹窗）后移除。
+type PendingNotification struct {
+	Change domain.Change `json:"change"`
+	At     time.Time     `json:"at"`
+}
 
 // AgentSettings 是「交给桌面智能体」的配置；随快照一起持久化。
 type AgentSettings struct {
@@ -62,9 +74,10 @@ func (a AgentSettings) Validate() error {
 	return nil
 }
 
-// Configured 表示是否已具备发起调度所需的全部字段。
+// Configured 表示是否已具备发起调度所需的全部字段。exe 只在客户端未启动
+// 时用于启动，因此不强制填写。
 func (a AgentSettings) Configured() bool {
-	return a.Client != "" && a.ProjectsDir != "" && a.ExePath != ""
+	return a.Client != "" && a.ProjectsDir != ""
 }
 
 // Snapshot is the local baseline and polling configuration. Credentials and
@@ -79,6 +92,7 @@ type Snapshot struct {
 	Initialized          bool                    `json:"initialized"`
 	LastReconcile        time.Time               `json:"lastReconcile"`
 	Agent                AgentSettings           `json:"agent"`
+	PendingNotifications []PendingNotification   `json:"pendingNotifications,omitempty"`
 }
 
 // Validate rejects settings that cannot be used safely.
@@ -88,6 +102,11 @@ func (s Snapshot) Validate() error {
 	}
 	if s.PopupSeconds < 0 || s.PopupSeconds > maxPopupSeconds {
 		return fmt.Errorf("popup seconds must be between 0 and %d, got %d", maxPopupSeconds, s.PopupSeconds)
+	}
+	for _, pending := range s.PendingNotifications {
+		if pending.Change.Item.Key() == "" || pending.At.IsZero() {
+			return fmt.Errorf("pending notification needs an item key and timestamp")
+		}
 	}
 	if err := s.Agent.Validate(); err != nil {
 		return err

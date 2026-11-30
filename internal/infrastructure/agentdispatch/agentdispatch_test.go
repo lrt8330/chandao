@@ -56,7 +56,7 @@ func TestResolveProjectDirSanitizesInvalidChars(t *testing.T) {
 
 func TestResolveProjectDirRejectsMissingOrEmptyContext(t *testing.T) {
 	root := t.TempDir()
-	if _, _, _, err := ResolveProjectDir(root, "不存在"); err == nil || !strings.Contains(err.Error(), "_template") {
+	if _, _, _, err := ResolveProjectDir(root, "不存在"); err == nil || !strings.Contains(err.Error(), MappingFile) {
 		t.Fatalf("missing dir error = %v", err)
 	}
 	writeProject(t, root, "空项目")

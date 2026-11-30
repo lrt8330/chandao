@@ -93,6 +93,9 @@ func (c *Controller) UpdateSettings(ctx context.Context, pollSeconds int, notifi
 	snapshot.PollSeconds = pollSeconds
 	snapshot.NotificationsEnabled = notificationsEnabled
 	snapshot.PopupSeconds = popupSeconds
+	if !notificationsEnabled {
+		snapshot.PendingNotifications = nil
+	}
 	if err := snapshot.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
@@ -291,6 +294,113 @@ func (c *Controller) SetOnChanges(fn func(context.Context, []domain.Change)) {
 	c.onChanges = fn
 }
 
+// PendingNotifications returns not-yet-acknowledged changes no older than
+// maxAge, oldest first, so a relaunched window can restore their popups.
+func (c *Controller) PendingNotifications(maxAge time.Duration) []domain.Change {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	cutoff := time.Now().Add(-maxAge)
+	changes := make([]domain.Change, 0, len(c.snapshot.PendingNotifications))
+	for _, pending := range c.snapshot.PendingNotifications {
+		if pending.At.After(cutoff) {
+			changes = append(changes, pending.Change)
+		}
+	}
+	return changes
+}
+
+// AcknowledgeNotifications removes the given item keys from the pending list
+// and persists the result; a failed save keeps them for the next launch.
+func (c *Controller) AcknowledgeNotifications(ctx context.Context, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	acknowledged := make(map[string]struct{}, len(keys))
+	for _, key := range keys {
+		acknowledged[key] = struct{}{}
+	}
+	remaining := make([]PendingNotification, 0, len(c.snapshot.PendingNotifications))
+	for _, pending := range c.snapshot.PendingNotifications {
+		if _, done := acknowledged[pending.Change.Item.Key()]; !done {
+			remaining = append(remaining, pending)
+		}
+	}
+	if len(remaining) == len(c.snapshot.PendingNotifications) {
+		return nil
+	}
+	next := c.snapshot
+	next.PendingNotifications = remaining
+	if err := next.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidSettings, err)
+	}
+	if err := c.store.Save(ctx, next); err != nil {
+		return fmt.Errorf("save acknowledged notifications: %w", err)
+	}
+	c.snapshot = next
+	return nil
+}
+
+// QueueNotifications records changes outside the refresh loop (the /my-work
+// watcher) so their popups can be restored after a restart.
+func (c *Controller) QueueNotifications(ctx context.Context, changes []domain.Change) error {
+	if len(changes) == 0 {
+		return nil
+	}
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if !c.snapshot.NotificationsEnabled {
+		return nil
+	}
+	next := c.snapshot
+	next.PendingNotifications = queuePendingNotifications(next.PendingNotifications, changes, time.Now())
+	if err := next.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidSettings, err)
+	}
+	if err := c.store.Save(ctx, next); err != nil {
+		return fmt.Errorf("save pending notifications: %w", err)
+	}
+	c.snapshot = next
+	return nil
+}
+
+// queuePendingNotifications dedupes by item key, refreshes repeated keys with
+// the newest change, drops entries older than PendingNotificationMaxAge, and
+// keeps only the newest maxPendingNotifications.
+func queuePendingNotifications(existing []PendingNotification, changes []domain.Change, now time.Time) []PendingNotification {
+	cutoff := now.Add(-PendingNotificationMaxAge)
+	positions := make(map[string]int, len(existing))
+	queued := make([]PendingNotification, 0, len(existing)+len(changes))
+	for _, pending := range existing {
+		if pending.At.Before(cutoff) {
+			continue
+		}
+		key := pending.Change.Item.Key()
+		if _, duplicate := positions[key]; duplicate {
+			continue
+		}
+		positions[key] = len(queued)
+		queued = append(queued, pending)
+	}
+	for _, change := range changes {
+		key := change.Item.Key()
+		if key == "" {
+			continue
+		}
+		if index, exists := positions[key]; exists {
+			queued[index] = PendingNotification{Change: change, At: now}
+			continue
+		}
+		positions[key] = len(queued)
+		queued = append(queued, PendingNotification{Change: change, At: now})
+	}
+	if len(queued) > maxPendingNotifications {
+		queued = queued[len(queued)-maxPendingNotifications:]
+	}
+	return queued
+}
+
 // CurrentSnapshot returns a copy of the current snapshot so the interface
 // can render persisted items before the first refresh completes.
 func (c *Controller) CurrentSnapshot() Snapshot {
@@ -425,6 +535,9 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 	}
 	snapshot.LastSuccess = time.Now()
 	snapshot.Initialized = true
+	if len(changes) > 0 && snapshot.NotificationsEnabled {
+		snapshot.PendingNotifications = queuePendingNotifications(snapshot.PendingNotifications, changes, time.Now())
+	}
 	if err := snapshot.Validate(); err != nil {
 		c.refreshMu.Unlock()
 		return RefreshResult{}, err
@@ -510,6 +623,9 @@ func (c *Controller) refreshRecentLocked(ctx context.Context, gateway RecentGate
 	snapshot.Totals = totals
 	snapshot.LastSuccess = time.Now()
 	snapshot.Initialized = true
+	if len(changes) > 0 && snapshot.NotificationsEnabled {
+		snapshot.PendingNotifications = queuePendingNotifications(snapshot.PendingNotifications, changes, time.Now())
+	}
 	c.reconciles++
 	if err := snapshot.Validate(); err != nil {
 		c.refreshMu.Unlock()

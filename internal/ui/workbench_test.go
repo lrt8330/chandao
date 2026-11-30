@@ -230,12 +230,15 @@ func TestWorkbenchSelectsRowAndOpensZentao(t *testing.T) {
 	})
 
 	if app.Exists("id:item-detail") {
-		t.Fatal("detail pane is visible before a row is selected")
+		t.Fatal("detail dialog is visible before a row is selected")
 	}
 	app.Press("label:修复登录页")
 	detail := app.Find("id:item-detail")
-	if got := detail.Frame.Size.Width; got != 380 {
-		t.Fatalf("detail width = %v, want 380", got)
+	if got := detail.Frame.Size.Width; got != 760 {
+		t.Fatalf("detail dialog width = %v, want 760", got)
+	}
+	if detail.Props.Role != core.RoleDialog {
+		t.Fatalf("detail role = %v, want dialog", detail.Props.Role)
 	}
 	for id, want := range map[string]string{
 		"detail-id":      "#1",
@@ -254,11 +257,13 @@ func TestWorkbenchSelectsRowAndOpensZentao(t *testing.T) {
 		t.Fatalf("opened URL = %q, want %q", opened, items[0].URL)
 	}
 
+	app.Press("id:close-item-detail")
+	app.WaitForGone("id:item-detail", time.Second)
 	app.Press("label:登录后白屏")
 	if got := app.Find("id:detail-title").Text; got != items[1].Title {
 		t.Fatalf("detail title after selecting another row = %q, want %q", got, items[1].Title)
 	}
-	app.Press("id:collapse-detail")
+	app.Press("id:close-item-detail")
 	app.WaitForGone("id:item-detail", time.Second)
 }
 
@@ -554,25 +559,29 @@ func TestWorkbenchRendersItemRows(t *testing.T) {
 	app.Find("label:登录后白屏")
 }
 
-func TestWorkbenchRespondsToWindowResize(t *testing.T) {
+func TestWorkbenchAlwaysUsesWideDetailDialog(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}})
 	app.Press("label:修复登录页")
-	if got := app.Find("id:item-detail").Frame.Size.Width; got != 380 {
-		t.Fatalf("wide detail width = %v, want 380", got)
+	if got := app.Find("id:item-detail").Frame.Size.Width; got != 760 {
+		t.Fatalf("wide detail width = %v, want 760", got)
+	}
+	if got := app.Find("id:item-detail").Props.Role; got != core.RoleDialog {
+		t.Fatalf("wide detail role = %v, want dialog", got)
 	}
 
 	app.Resize(390, 844)
-	if got := app.Find("id:item-detail").Props.Role; got != core.RoleDialog {
-		t.Fatalf("resized detail role = %v, want dialog", got)
+	if got := app.Find("id:item-detail").Frame.Size.Width; got > 390 {
+		t.Fatalf("narrow detail width = %v, exceeds the window", got)
 	}
 	app.Find("id:detail-title")
+	app.Find("id:close-item-detail")
 
 	app.Resize(1200, 900)
-	if got := app.Find("id:item-detail").Frame.Size.Width; got != 380 {
-		t.Fatalf("detail width after resizing wide = %v, want 380", got)
+	if got := app.Find("id:item-detail").Frame.Size.Width; got != 760 {
+		t.Fatalf("detail width after resizing wide = %v, want 760", got)
 	}
-	if app.Exists("id:close-item-detail") {
-		t.Fatal("dialog close action remains in the wide layout")
+	if !app.Exists("id:close-item-detail") {
+		t.Fatal("detail dialog has no close action")
 	}
 }
 
@@ -591,6 +600,8 @@ func TestWorkbenchVirtualizesLongLists(t *testing.T) {
 		t.Fatal("last or next-page row was built before it was visible")
 	}
 	app.Press("label:记录 0")
+	app.Press("id:close-item-detail")
+	app.WaitForGone("id:item-detail", time.Second)
 	app.Key("end")
 	app.Find("label:记录 99")
 	if app.Exists("label:记录 100") {
@@ -1270,6 +1281,18 @@ func TestSettingsShowAgentGroup(t *testing.T) {
 	app.Settle()
 	app.Find("id:agent-client")
 	app.Find("id:agent-projects-dir")
+	app.Find("text:待补全：项目根路径、客户端")
+	app.Press("id:cancel-settings")
+	app.Settle()
+}
+
+// 客户端与项目根路径齐备即可调度；exe 只在需要拉起客户端时才必填。
+func TestSettingsAgentConfigStatus(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, PollSeconds: 60,
+		Agent: application.AgentSettings{Client: "qoder", ProjectsDir: "E:/1.1YPT/1Project", TimeoutMinutes: 30}}})
+	app.Press("id:open-settings")
+	app.Settle()
+	app.Find("text:基本配置已就绪：先启动客户端，再点击「交给桌面智能体」")
 	app.Press("id:cancel-settings")
 	app.Settle()
 }

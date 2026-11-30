@@ -100,7 +100,7 @@ func validProjectDir(root, project string) (string, error) {
 			return entry.Name(), nil
 		}
 	}
-	return "", fmt.Errorf("没有定位到项目 %q 的目录：请在 %s 里指定路径，或复制 _template 创建同名目录", project, MappingFile)
+	return "", fmt.Errorf("没有定位到项目 %q 的目录：请在 %s 的 %s 里配置映射，或创建同名目录并放入 %s 与 %s", project, root, MappingFile, ProjectBriefFile, AgentGuideFile)
 }
 
 // sanitizeDirName 把禅道项目名转成文件系统安全的目录名。

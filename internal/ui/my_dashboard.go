@@ -211,7 +211,7 @@ func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core
 				close()
 			}
 		},
-		Style: dialogChrome(cx),
+		StyleFunc: func() core.Style { return detailDialogChrome(cx) },
 		Children: []core.Node{
 			detailIdentity(cx, item),
 			detailTitle(item),

@@ -302,7 +302,6 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 			closeDetail()
 		}
 	})
-	wide := core.NewMemo(cx, func() bool { return cx.Env().Window().Width >= 900 })
 	emptyMessage := func() string {
 		if loadPage == nil && len(props.data().Items) == 0 || loadPage != nil && totalItems() == 0 {
 			return "暂无指派给我的记录"
@@ -314,26 +313,12 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		return len(entries()) == 0 && (data.PageLoading || data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0)
 	}
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		list := workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef)
-		if !wide.Get() {
-			return core.View{
-				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
-				Children: []core.Node{
-					list,
-					itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage),
-				},
-			}
-		}
+		// 详情统一放在独立弹窗里，列表保持整宽，窄窗口也不挤压内容。
 		return core.View{
-			Style: core.Style{Direction: core.Row, Gap: 16, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
+			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 			Children: []core.Node{
-				list,
-				core.Show{
-					When: func() bool { return selectedItem().ID != "" },
-					Then: func(cx *core.Scope) core.Node {
-						return itemDetailPane(cx, selectedItem, props.OnOpenURL, actions, closeDetail, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage)
-					},
-				},
+				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef),
+				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage),
 			},
 		}
 	})
@@ -886,6 +871,15 @@ func dialogChrome(cx *core.Scope) core.Style {
 			ui.Shadow(0, 28, 72, -12, core.RGBA(cloudInk, 0.22)),
 		},
 	}
+}
+
+// detailDialogChrome 是事项详情弹窗的尺寸与外壳：宽度按正文阅读放大到 760，
+// 长内容在固定高度内滚动，窄窗口自动让位给弹窗边距。
+func detailDialogChrome(cx *core.Scope) core.Style {
+	window := cx.Env().Window()
+	width := min(core.Points(760), max(core.Points(320), window.Width-80))
+	height := min(core.Points(760), max(core.Points(480), window.Height-80))
+	return dialogChrome(cx).Merge(core.Style{Width: core.Pt(width), Height: core.Pt(height)})
 }
 
 func formatUpdatedAt(value string) string {

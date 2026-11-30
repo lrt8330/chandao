@@ -1,15 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
   <defs>
-    <linearGradient id="zen" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#5B7FE0"/>
-      <stop offset="0.55" stop-color="#3558B2"/>
-      <stop offset="1" stop-color="#27407F"/>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6C97FF"/>
+      <stop offset="0.52" stop-color="#3A63DC"/>
+      <stop offset="1" stop-color="#1D347E"/>
     </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <clipPath id="tileClip">
+      <rect x="0.5" y="0.5" width="23" height="23" rx="6.3"/>
+    </clipPath>
   </defs>
-  <rect width="24" height="24" rx="6.5" fill="url(#zen)"/>
-  <rect x="0.55" y="0.55" width="22.9" height="22.9" rx="6" fill="none" stroke="#FFFFFF" stroke-opacity="0.22"/>
-  <g transform="translate(0.45 0.55)">
-    <path d="M9.5 18.86A7.3 7.3 0 1 0 5.23 14.74" fill="none" stroke="#16224A" stroke-opacity="0.26" stroke-width="2.4" stroke-linecap="round"/>
+  <g clip-path="url(#tileClip)">
+    <rect x="0.5" y="0.5" width="23" height="23" fill="url(#tile)"/>
+    <rect x="0.5" y="0.5" width="23" height="11.6" fill="url(#gloss)"/>
   </g>
-  <path d="M9.5 18.86A7.3 7.3 0 1 0 5.23 14.74" fill="none" stroke="#FFFFFF" stroke-opacity="0.96" stroke-width="2.2" stroke-linecap="round"/>
+  <rect x="0.9" y="0.9" width="22.2" height="22.2" rx="5.9" fill="none" stroke="#FFFFFF" stroke-opacity="0.24"/>
+  <g transform="translate(5.1152 16.0275) scale(0.006844 -0.006844)">
+    <path d="M648 249H1268V501H916V425H776V1383H1076Q1004 1503 916 1619L1028 1697Q1146 1555 1214 1453L1114 1383H1458Q1554 1541 1636 1693L1772 1617Q1700 1515 1610 1383H1904V423H1764V501H1412V249H2024V115H1412V-257H1268V115H648ZM44 1141V1281H638V1135Q558 965 452 807V-259H308V617Q194 481 60 357Q34 467 12 527Q302 765 482 1141ZM916 1247V1007H1268V1247ZM1764 1247H1412V1007H1764ZM1412 637H1764V875H1412ZM916 637H1268V875H916ZM220 1629 354 1699Q428 1571 506 1425L364 1349Q286 1515 220 1629ZM462 671 566 751Q634 671 732 533L618 443Q532 577 462 671Z" fill="#FFFFFF" fill-rule="evenodd"/>
+    <circle cx="1340" cy="942" r="548" fill="#FFFFFF"/>
+    <path d="M1340 394 A548 548 0 0 1 1340 1490 A274.0 274.0 0 0 1 1340 942 A274.0 274.0 0 0 0 1340 394 Z" fill="#1D347E"/>
+    <circle cx="1340" cy="668.0" r="109.6" fill="#1D347E"/>
+    <circle cx="1340" cy="1216.0" r="109.6" fill="#FFFFFF"/>
+  </g>
 </svg>

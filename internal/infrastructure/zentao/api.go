@@ -700,7 +700,10 @@ func convertAPIItems(items []apiItem, kind domain.ItemType, baseURL string) ([]d
 }
 
 func apiItemURL(baseURL string, kind domain.ItemType, id string) string {
-	return strings.TrimRight(baseURL, "/") + "/index.php?m=" + string(kind) + "&f=view&" + string(kind) + "ID=" + url.QueryEscape(id)
+	// Browser-facing links must use the direct view page. The index.php router
+	// redirects to the SPA shell (index-index.html#app=...), which renders blank
+	// for direct detail navigation.
+	return strings.TrimRight(baseURL, "/") + "/" + string(kind) + "-view-" + url.PathEscape(id) + ".html"
 }
 
 // apiActionPath 按对象与动作拼出动作路由候选。

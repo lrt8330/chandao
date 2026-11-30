@@ -121,6 +121,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	}, slices.Equal)
 	page := core.NewSignal(cx, 1)
 	pageSize := core.NewSignal(cx, 10)
+	var listRef core.Ref
 	serverPaged := props.OnLoadPage != nil
 	loggedIn := core.NewMemoFunc(cx, func() bool { return !props.data().NeedsLogin }, func(a, b bool) bool { return a == b })
 	requestPage := func(pageNumber, size int) {
@@ -136,6 +137,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				return
 			}
 			page.Set(pageNumber)
+			listRef.ScrollToIndex(0, false)
 		})
 	}
 	totalItems := func() int {
@@ -231,7 +233,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster)
+					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef)
 				},
 			},
 			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "workbench-toasts", CloseLabel: "关闭提示"},
@@ -279,7 +281,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -303,7 +305,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		return len(entries()) == 0 && (data.PageLoading || data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0)
 	}
 	return core.Dynamic(func(cx *core.Scope) core.Node {
-		list := workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data)
+		list := workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef)
 		if !wide.Get() {
 			return core.View{
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
@@ -328,7 +330,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 	})
 }
 
-func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData) core.Node {
+func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData, listRef *core.Ref) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{
 		TestID: "list-panel",
@@ -365,7 +367,7 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 			}, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 
 			ui.List{
-				TestID: "item-list", Label: "禅道待办事项", Selection: selection, OnSelectionChange: onSelectionChange,
+				TestID: "item-list", Label: "禅道待办事项", Selection: selection, OnSelectionChange: onSelectionChange, Ref: listRef,
 				Count: func() int { return len(entries()) },
 				Key: func(i int) any {
 					if entry := entries()[i]; entry.header {

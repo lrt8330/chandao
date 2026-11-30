@@ -2,6 +2,8 @@
 package main
 
 import (
+	"os"
+
 	"chandao/zentaotray/internal/ui"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -14,6 +16,9 @@ const (
 )
 
 func main() {
+	if runWatchdogIfRequested(os.Args[1:]) {
+		return
+	}
 	if isMCPMode() {
 		runMCPMode()
 		return
@@ -23,7 +28,10 @@ func main() {
 
 // App mounts the workbench in the main desktop window. Runtime owns the
 // session and application lifecycle; this scope owns the window and UI signals.
-func App(cx *core.Scope) { mountWorkbench(cx) }
+func App(cx *core.Scope) {
+	startWatchdog(cx.DataDir())
+	mountWorkbench(cx)
+}
 
 func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
@@ -74,6 +82,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnExportItem:        runtime.exportItem,
 				OnLoadItemDetail:    runtime.loadItemDetail,
 				OnLoadImage:         runtime.loadImage,
+				OnLoadLogs:          runtime.loadLogs,
 			}
 			var view core.Node
 			viewCx.Untrack(func() {

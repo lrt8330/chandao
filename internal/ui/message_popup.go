@@ -161,6 +161,8 @@ func (m *MessagePopupManager) openPanel(popup *messagePopup, content notificatio
 	return desktop.OpenPanel(m.cx, desktop.PanelOptions{
 		Width: messagePopupWidth, Height: messagePopupHeight, Transparent: true, NoActivate: true,
 	}, func(cx *core.Scope) core.Node {
+		// 消息弹窗固定置顶，避免被前台应用或主窗体盖住。
+		desktop.SetWindowLevel(cx, desktop.WindowLevelFloating)
 		if popup.remaining > 0 {
 			popup.started = time.Now()
 			popup.timer = time.AfterFunc(popup.remaining, func() { m.cx.Post(func() { m.close(popup) }) })

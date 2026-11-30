@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -91,6 +92,17 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 	}
 	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
 	return r
+}
+
+func (r *workbenchRuntime) guardPanic(scope string) {
+	value := recover()
+	if value == nil {
+		return
+	}
+	r.log.Errorf("%s 未捕获异常: %v\n%s", scope, value, debug.Stack())
+	r.cx.Post(func() {
+		r.postError("后台任务异常，已记录日志。", false)
+	})
 }
 
 // openMyDashboard shows the independent /my overview window.
@@ -710,6 +722,7 @@ func (r *workbenchRuntime) refresh() {
 	}
 	r.setLoading(true)
 	go func() {
+		defer r.guardPanic("刷新")
 		r.opMu.Lock()
 		defer r.opMu.Unlock()
 
@@ -998,6 +1011,7 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 		return
 	}
 	go func() {
+		defer r.guardPanic("智能体调度")
 		r.opMu.Lock()
 		if !r.isCurrent(generation) {
 			r.opMu.Unlock()
@@ -1160,6 +1174,7 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 	r.controllerMu.Unlock()
 
 	go func() {
+		defer r.guardPanic("我的工作轮询")
 		var previous map[string]domain.Item
 		first := true
 		for {

@@ -69,6 +69,14 @@ type AgentRunEventView struct {
 	Message string
 }
 
+// LogEntryView 是一条可展示的日志：应用/看护日志行或崩溃报告。
+type LogEntryView struct {
+	Time    string
+	Level   string
+	Source  string
+	Message string
+}
+
 // WorkbenchProps connects the workbench to application and platform actions.
 type WorkbenchProps struct {
 	Data         WorkbenchData
@@ -92,6 +100,8 @@ type WorkbenchProps struct {
 	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadImage downloads a session-protected Zentao image for display.
 	OnLoadImage func(url string, done func(data []byte, errorMessage string))
+	// OnLoadLogs reads recent application, watchdog and crash log entries.
+	OnLoadLogs func(done func([]LogEntryView, string))
 	// OnDispatchAgent 把事项交给桌面智能体处理；done 收到给用户看的说明。
 	OnDispatchAgent func(item domain.Item, done func(message string))
 	// OnAgentSettings 保存「交给桌面智能体」的配置。

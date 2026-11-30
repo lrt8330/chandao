@@ -21,6 +21,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	settingsOpen := core.NewSignal(cx, false)
 	notifyHistoryOpen := core.NewSignal(cx, false)
 	agentRunsOpen := core.NewSignal(cx, false)
+	logsOpen := core.NewSignal(cx, false)
 	paletteOpen := core.NewSignal(cx, false)
 	openMyDashboard := func() {
 		if props.OnOpenMyDashboard != nil {
@@ -214,11 +215,12 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		},
 		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
-			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, openMyDashboard, toaster),
+			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, logsOpen, openMyDashboard, toaster),
 			settingsDialog(cx, props, settingsOpen),
 			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
 				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),
 			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),
+			logsDialog(cx, logsOpen, props.OnLoadLogs, toaster),
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
 			actions.confirmDialog(cx),
 			browse.overview(cx, props.data),
@@ -671,7 +673,7 @@ func finishedStatus(status string) bool {
 
 // workbenchHeader 是账户型头部：kicker、账号名主标题、连接与刷新元信息，
 // 右侧保留设置和唯一主操作「立即刷新」。
-func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen *core.Signal[bool], openMyDashboard func(), toaster *ui.Toaster) core.Node {
+func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen, logsOpen *core.Signal[bool], openMyDashboard func(), toaster *ui.Toaster) core.Node {
 	colors := ui.ColorsOf(cx)
 	account := func() string {
 		value := strings.TrimSpace(props.data().Account)
@@ -729,6 +731,12 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 				Text: "通知", TestID: "open-notify-history", Variant: ui.ButtonOutline,
 				Icon: lucide.Bell, OnPress: func() { notifyHistoryOpen.Set(true) },
 			})
+	}
+	if props.OnLoadLogs != nil {
+		headerActions = append(headerActions, ui.Button{
+			Text: "日志", TestID: "open-logs", Variant: ui.ButtonOutline,
+			Icon: lucide.ScrollText, OnPress: func() { logsOpen.Set(true) },
+		})
 	}
 	headerActions = append(headerActions, ui.Button{
 		Text: "智能体", TestID: "open-agent-runs", Variant: ui.ButtonOutline,

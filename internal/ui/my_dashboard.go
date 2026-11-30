@@ -5,104 +5,321 @@ import (
 
 	"chandao/zentaotray/internal/domain"
 
-	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/datatable"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-func myDashboardDialog(cx *core.Scope, open *core.Signal[bool], data func() domain.MyDashboard, loading func() bool, errorMessage func() string) core.Node {
+const (
+	myDashboardWidth  = 1200
+	myDashboardHeight = 800
+)
+
+// MyDashboardWindow hosts the native /my overview in its own desktop window.
+type MyDashboardWindow struct {
+	cx          *core.Scope
+	window      *desktop.Window
+	loadSummary func(done func(domain.MyDashboard, string))
+	loadPage    func(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string))
+	openURL     func(string)
+}
+
+func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), openURL func(string)) *MyDashboardWindow {
+	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadPage: loadPage, openURL: openURL}
+}
+
+func (w *MyDashboardWindow) Close() {
+	if w == nil {
+		return
+	}
+	if w.window != nil && !w.window.Closed() {
+		w.window.Close()
+	}
+	w.window = nil
+}
+
+func (w *MyDashboardWindow) Open() {
+	if w == nil {
+		return
+	}
+	if w.window != nil && !w.window.Closed() {
+		w.window.Show()
+		w.window.Focus()
+		return
+	}
+	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
+		Key: "my-dashboard", Title: "我的 · 禅道助手", Width: myDashboardWidth, Height: myDashboardHeight,
+	}, func(cx *core.Scope) core.Node {
+		return myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.openURL)
+	})
+}
+
+type myDashboardTab string
+
+const (
+	myTabTask     myDashboardTab = "task"
+	myTabStory    myDashboardTab = "story"
+	myTabBug      myDashboardTab = "bug"
+	myTabProjects myDashboardTab = "projects"
+)
+
+func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), openURL func(string)) core.Node {
 	colors := ui.ColorsOf(cx)
-	close := func() { open.Set(false) }
-	return ui.Dialog{
-		TestID: "my-dashboard", Title: "我的概览", Description: "来自禅道 /my 的今日剩余工作与项目列表。",
-		Open: open.Get,
-		OnOpenChange: func(shown bool, _ base.Reason) {
-			if !shown {
-				close()
+	dashboard := core.NewSignal(cx, &domain.MyDashboard{})
+	summaryLoading := core.NewSignal(cx, true)
+	summaryError := core.NewSignal(cx, "")
+	active := core.NewSignal(cx, myTabStory)
+	rows := core.NewSignal(cx, &[]domain.Item{})
+	tableLoading := core.NewSignal(cx, false)
+	tableError := core.NewSignal(cx, "")
+	total := core.NewSignal(cx, 0)
+	rowsView := func() []domain.Item {
+		value := rows.Get()
+		if value == nil {
+			return nil
+		}
+		return *value
+	}
+
+	data := func() domain.MyDashboard {
+		value := dashboard.Get()
+		if value == nil {
+			return domain.MyDashboard{}
+		}
+		return *value
+	}
+	loadKind := func(kind myDashboardTab) {
+		active.Set(kind)
+		tableError.Set("")
+		if kind == myTabProjects {
+			return
+		}
+		tableLoading.Set(true)
+		loadPage(domain.ItemType(kind), 1, 100, func(items []domain.Item, count int, errMessage string) {
+			tableLoading.Set(false)
+			if errMessage != "" {
+				tableError.Set(errMessage)
+				return
 			}
+			rows.Set(&items)
+			total.Set(count)
+		})
+	}
+	loadSummary(func(value domain.MyDashboard, errMessage string) {
+		summaryLoading.Set(false)
+		if errMessage != "" {
+			summaryError.Set(errMessage)
+			return
+		}
+		dashboard.Set(&value)
+		switch {
+		case value.TaskCount > 0:
+			loadKind(myTabTask)
+		case value.StoryCount > 0:
+			loadKind(myTabStory)
+		case value.BugCount > 0:
+			loadKind(myTabBug)
+		default:
+			loadKind(myTabStory)
+		}
+	})
+	return core.View{
+		TestID: "my-dashboard-window",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(24), Gap: 16},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: colors.Background()}
 		},
-		Style: dialogChrome(cx),
 		Children: []core.Node{
-			ui.ScrollView{
-				Style:        ui.FillRest,
-				ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}},
-				Children: []core.Node{
-					core.Show{When: loading, Then: func(*core.Scope) core.Node {
-						return core.Text{Content: "正在读取我的概览…", TestID: "my-dashboard-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
-					}},
-					core.Show{When: func() bool { return errorMessage() != "" }, Then: func(cx *core.Scope) core.Node {
-						return settingsError(cx, errorMessage, "my-dashboard-error")
-					}},
-					myDashboardSummary(cx, data),
-					core.Dynamic(func(cx *core.Scope) core.Node {
-						return myDashboardProjects(cx, data().Projects)
-					}),
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
+				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
+					core.Text{Content: "我的概览", Role: core.RoleHeader, Style: ui.TypeHeading},
+					core.Text{Content: "来自禅道 /my 的今日剩余工作与项目统计", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+				}},
+				core.Text{ContentFunc: func() string {
+					if active.Get() == myTabProjects {
+						return fmt.Sprintf("%d 个项目", len(data().Projects))
+					}
+					return fmt.Sprintf("%d 条记录", total.Get())
+				}, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			}},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				return myDashboardWindowSummary(cx, data, summaryLoading.Get(), summaryError.Get(), loadKind)
+			}),
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
+				ui.Tabs[myDashboardTab]{
+					Label: "我的分类", Value: active.Get, OnChange: loadKind,
+					Options: []ui.Option[myDashboardTab]{
+						{Value: myTabTask, Label: "我的任务", TestID: "my-tab-task"},
+						{Value: myTabStory, Label: "我的研发需求", TestID: "my-tab-story"},
+						{Value: myTabBug, Label: "我的 Bug", TestID: "my-tab-bug"},
+						{Value: myTabProjects, Label: "项目", TestID: "my-tab-projects"},
+					},
 				},
-			},
-		},
-		Footer: []core.Node{
-			ui.Button{Text: "关闭", TestID: "close-my-dashboard", Variant: ui.ButtonOutline, OnPress: close},
+				core.Text{ContentFunc: func() string {
+					if active.Get() == myTabProjects {
+						return fmt.Sprintf("%d 个项目", len(data().Projects))
+					}
+					return fmt.Sprintf("%d 条记录", total.Get())
+				}, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			}},
+			core.Show{When: tableLoading.Get, Then: func(*core.Scope) core.Node {
+				return core.Text{Content: "正在读取列表…", TestID: "my-table-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
+			}},
+			core.Show{When: func() bool { return tableError.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+				return settingsError(cx, tableError.Get, "my-table-error")
+			}},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				return myDashboardTable(cx, active.Get(), data, rowsView(), openURL)
+			}),
 		},
 	}
 }
 
-func myDashboardSummary(cx *core.Scope, data func() domain.MyDashboard) core.Node {
+func myDashboardWindowSummary(cx *core.Scope, data func() domain.MyDashboard, loading bool, errorMessage string, selectTab func(myDashboardTab)) core.Node {
 	colors := ui.ColorsOf(cx)
 	return settingsGroup(cx, []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 			core.Text{ContentFunc: func() string { return data().Greeting }, Role: core.RoleHeader, Style: ui.TypeHeading},
 			core.Text{ContentFunc: func() string { return data().Date }, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 		}},
-		core.Text{Content: "今天剩余工作总计", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)},
+		core.Show{When: func() bool { return loading }, Then: func(*core.Scope) core.Node {
+			return core.Text{Content: "正在读取我的概览…", TestID: "my-summary-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
+		}},
+		core.Show{When: func() bool { return errorMessage != "" }, Then: func(cx *core.Scope) core.Node {
+			return settingsError(cx, func() string { return errorMessage }, "my-summary-error")
+		}},
 		core.View{Style: core.Style{Display: core.DisplayGrid, Gap: 8}, StyleFunc: func() core.Style {
-			return core.Style{GridTemplateColumns: core.GridTracks("repeat(2, minmax(0, 1fr))")}
+			return core.Style{GridTemplateColumns: core.GridTracks("repeat(4, minmax(0, 1fr))")}
 		}, Children: []core.Node{
-			dashboardTile(cx, "我的任务", func() string { return fmt.Sprint(data().TaskCount) }, "my-task-count"),
-			dashboardTile(cx, "我的 Bug", func() string { return fmt.Sprint(data().BugCount) }, "my-bug-count"),
-			dashboardTile(cx, "我的研发需求", func() string { return fmt.Sprint(data().StoryCount) }, "my-story-count"),
-			dashboardTile(cx, "已延期", func() string {
+			myDashboardTile(cx, "我的任务", func() string { return fmt.Sprint(data().TaskCount) }, "my-task-count", func() { selectTab(myTabTask) }),
+			myDashboardTile(cx, "我的研发需求", func() string { return fmt.Sprint(data().StoryCount) }, "my-story-count", func() { selectTab(myTabStory) }),
+			myDashboardTile(cx, "我的 Bug", func() string { return fmt.Sprint(data().BugCount) }, "my-bug-count", func() { selectTab(myTabBug) }),
+			myDashboardTile(cx, "已延期", func() string {
 				if data().Overdue == "" {
 					return "0"
 				}
 				return data().Overdue
-			}, "my-overdue"),
+			}, "my-overdue", func() { selectTab(myTabTask) }),
 		}},
 	})
 }
 
-func dashboardTile(cx *core.Scope, label string, value func() string, testID string) core.Node {
+func myDashboardTile(cx *core.Scope, label string, value func() string, testID string, onPress func()) core.Node {
 	colors := ui.ColorsOf(cx)
-	return core.View{Style: core.Style{Padding: core.All(12), Gap: 4}, StyleFunc: func() core.Style {
-		return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10}
-	}, Children: []core.Node{
-		core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-		core.Text{ContentFunc: value, TestID: testID, Style: ui.TypeHeading.Merge(core.Style{FontSize: 26, LineHeight: 30}), StyleFunc: ui.Colored(colors.Text)},
-	}}
+	return core.View{
+		TestID: testID, OnPress: func(core.PressEvent) { onPress() },
+		Style: core.Style{Padding: core.All(12), Gap: 4},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10}
+		},
+		Children: []core.Node{
+			core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			core.Text{ContentFunc: value, TestID: testID + "-value", Style: ui.TypeHeading.Merge(core.Style{FontSize: 26, LineHeight: 30}), StyleFunc: ui.Colored(colors.Text)},
+		},
+	}
 }
 
-func myDashboardProjects(cx *core.Scope, projects []domain.DashboardProject) core.Node {
+func myDashboardTable(cx *core.Scope, tab myDashboardTab, data func() domain.MyDashboard, items []domain.Item, openURL func(string)) core.Node {
 	colors := ui.ColorsOf(cx)
-	rows := []core.Node{core.Text{Content: "项目列表", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)}}
-	if len(projects) == 0 {
-		rows = append(rows, core.Text{Content: "暂无项目统计", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)})
+	projects := tab == myTabProjects
+	columns := func() []datatable.Column {
+		if projects {
+			return []datatable.Column{
+				{Key: "name", Title: "项目", Width: 260, Fixed: true},
+				{Key: "owner", Title: "负责人", Width: 120},
+				{Key: "status", Title: "状态", Width: 100},
+				{Key: "people", Title: "人数", Width: 80, Align: datatable.AlignEndColumn},
+				{Key: "consumed", Title: "消耗", Width: 100, Align: datatable.AlignEndColumn},
+				{Key: "story", Title: "剩余需求", Width: 100, Align: datatable.AlignEndColumn},
+				{Key: "task", Title: "剩余任务", Width: 100, Align: datatable.AlignEndColumn},
+				{Key: "bug", Title: "剩余 Bug", Width: 100, Align: datatable.AlignEndColumn},
+			}
+		}
+		return []datatable.Column{
+			{Key: "id", Title: "编号", Width: 90, Fixed: true},
+			{Key: "title", Title: "标题", Width: 520, MinWidth: 240},
+			{Key: "project", Title: "项目", Width: 220},
+			{Key: "status", Title: "状态", Width: 110},
+			{Key: "updated", Title: "更新时间", Width: 140},
+		}
 	}
-	for _, project := range projects {
-		project := project
-		rows = append(rows, core.View{
-			TestID: "my-project-" + project.Name,
-			Style:  core.Style{Padding: core.All(10), Gap: 6},
-			StyleFunc: func() core.Style {
-				return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10}
-			},
-			Children: []core.Node{
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8}, Children: []core.Node{
-					core.Text{Content: project.Name, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), MaxLines: 1},
-					core.Text{Content: project.Status, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)},
-				}},
-				core.Text{Content: fmt.Sprintf("负责人 %s · %s人 · 消耗 %s", project.Owner, project.People, project.Consumed), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-				core.Text{Content: fmt.Sprintf("剩余需求 %d · 剩余任务 %d · 剩余 Bug %d", project.RemainingStory, project.RemainingTask, project.RemainingBug), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			},
-		})
+	rowCount := func() int {
+		if projects {
+			return len(data().Projects)
+		}
+		return len(items)
 	}
-	return settingsGroup(cx, rows)
+	return datatable.DataTable{
+		TestID: "my-dashboard-table", Label: "我的事项表格",
+		Columns: columns, RowCount: rowCount, RowHeight: 34, FontSize: 13, NoRowHeader: true,
+		Text: func(row, column int) string {
+			if projects {
+				if row < 0 || row >= len(data().Projects) {
+					return ""
+				}
+				project := data().Projects[row]
+				switch column {
+				case 0:
+					return project.Name
+				case 1:
+					return project.Owner
+				case 2:
+					return project.Status
+				case 3:
+					return project.People
+				case 4:
+					return project.Consumed
+				case 5:
+					return fmt.Sprint(project.RemainingStory)
+				case 6:
+					return fmt.Sprint(project.RemainingTask)
+				case 7:
+					return fmt.Sprint(project.RemainingBug)
+				}
+				return ""
+			}
+			if row < 0 || row >= len(items) {
+				return ""
+			}
+			item := items[row]
+			switch column {
+			case 0:
+				return "#" + item.ID
+			case 1:
+				return item.Title
+			case 2:
+				return item.Project
+			case 3:
+				return item.Status
+			case 4:
+				return item.UpdatedAt
+			}
+			return ""
+		},
+		Styles: myDashboardTableStyles(colors),
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10},
+		Empty:  core.Text{Content: "暂无记录", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+		OnDoublePress: func(row, column int) {
+			if projects || openURL == nil || row < 0 || row >= len(items) {
+				return
+			}
+			openURL(items[row].URL)
+		},
+	}
+}
+
+func myDashboardTableStyles(colors ui.Colors) datatable.Styles {
+	p := colors.Now()
+	cell := core.Style{Padding: core.Symmetric(7, 10), FontSize: 13}
+	return datatable.Styles{
+		Header:     core.Style{Background: p.Inset, BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},
+		HeaderCell: cell.Merge(core.Style{FontWeight: ui.Medium}), HeaderContent: cell,
+		Row:         core.Style{BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},
+		RowOdd:      core.Style{Background: p.Inset},
+		RowHover:    core.Style{Background: p.Hover},
+		RowSelected: core.Style{Background: p.Selection},
+		Cell:        cell, CellSelected: core.Style{Background: p.Selection},
+		Empty: core.Style{Padding: core.All(24)},
+	}
 }

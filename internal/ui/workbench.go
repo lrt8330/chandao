@@ -22,34 +22,10 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	notifyHistoryOpen := core.NewSignal(cx, false)
 	agentRunsOpen := core.NewSignal(cx, false)
 	paletteOpen := core.NewSignal(cx, false)
-	myDashboardOpen := core.NewSignal(cx, false)
-	myDashboardData := core.NewSignal(cx, &domain.MyDashboard{})
-	myDashboardLoading := core.NewSignal(cx, false)
-	myDashboardError := core.NewSignal(cx, "")
-	myDashboardView := func() domain.MyDashboard {
-		data := myDashboardData.Get()
-		if data == nil {
-			return domain.MyDashboard{}
-		}
-		return *data
-	}
 	openMyDashboard := func() {
-		myDashboardOpen.Set(true)
-		myDashboardLoading.Set(true)
-		myDashboardError.Set("")
-		if props.OnLoadDashboard == nil {
-			myDashboardLoading.Set(false)
-			myDashboardError.Set("当前版本暂不支持我的概览。")
-			return
+		if props.OnOpenMyDashboard != nil {
+			props.OnOpenMyDashboard()
 		}
-		props.OnLoadDashboard(func(dashboard domain.MyDashboard, errorMessage string) {
-			myDashboardLoading.Set(false)
-			if errorMessage != "" {
-				myDashboardError.Set(errorMessage)
-				return
-			}
-			myDashboardData.Set(&dashboard)
-		})
 	}
 	// Ctrl+K 打开命令面板，Ctrl+R 立即刷新；绑定随工作台存活。
 	cx.OnKey("mod+k", func() { paletteOpen.Set(!paletteOpen.Get()) })
@@ -237,7 +213,6 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
 			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, openMyDashboard, toaster),
-			myDashboardDialog(cx, myDashboardOpen, myDashboardView, myDashboardLoading.Get, myDashboardError.Get),
 			settingsDialog(cx, props, settingsOpen),
 			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
 				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),

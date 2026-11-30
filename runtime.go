@@ -48,6 +48,7 @@ type workbenchRuntime struct {
 	runsMu      sync.Mutex
 	log         *applog.Logger
 	lockRelease func()
+	myWindow    *ui.MyDashboardWindow
 
 	localAPI *localapi.Server
 
@@ -71,7 +72,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 	initial.BaseURL = baseURL
 	initial.Edition = edition
 	data.Set(initial)
-	return &workbenchRuntime{
+	r := &workbenchRuntime{
 		cx:          cx,
 		data:        data,
 		selectedKey: selectedKey,
@@ -86,6 +87,53 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		ctx:         ctx,
 		cancel:      cancel,
 	}
+	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.openURL)
+	return r
+}
+
+// openMyDashboard shows the independent /my overview window.
+func (r *workbenchRuntime) openMyDashboard() {
+	if r.myWindow != nil {
+		r.myWindow.Open()
+	}
+}
+
+// loadDashboardPage pages one item type for the my-dashboard window without
+// touching the main workbench's page state or request generation.
+func (r *workbenchRuntime) loadDashboardPage(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(nil, 0, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(nil, 0, "请先登录禅道账号。")
+		return
+	}
+	session := r.viewSession.Get()
+	go func() {
+		r.opMu.Lock()
+		defer r.opMu.Unlock()
+		if !r.isCurrent(generation) || r.viewSession.Get() != session {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		result, err := controller.FetchAssignedPage(ctx, kind, page, pageSize)
+		cancel()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) || r.viewSession.Get() != session {
+				return
+			}
+			if err != nil {
+				done(nil, 0, userMessage(err))
+				return
+			}
+			done(result.Items, result.Total, "")
+		})
+	}()
 }
 
 // openReport 打开独立报表窗体；重复打开时只显示并聚焦已有窗体。
@@ -310,6 +358,9 @@ func (r *workbenchRuntime) stop() {
 // clearSessionView drops windows, timers, and the selected row that belonged
 // to the previous account. Call on the UI goroutine only.
 func (r *workbenchRuntime) clearSessionView() {
+	if r.myWindow != nil {
+		r.myWindow.Close()
+	}
 	if r.report != nil {
 		r.report.Close()
 		r.report = nil

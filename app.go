@@ -62,7 +62,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnSettings:          runtime.updateSettings,
 				OnOpenURL:           runtime.openURL,
 				OnOpenReport:        runtime.openReport,
-				OnLoadDashboard:     runtime.loadDashboard,
+				OnOpenMyDashboard:   runtime.openMyDashboard,
 				OnRunItemAction:     runtime.runItemAction,
 				OnDispatchAgent:     runtime.dispatchAgent,
 				OnAgentSettings:     runtime.updateAgentSettings,

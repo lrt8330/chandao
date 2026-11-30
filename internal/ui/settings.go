@@ -20,6 +20,14 @@ const (
 	agentErrorText  = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
 )
 
+// sendKeyText 空发送键按 enter 展示。
+func sendKeyText(key string) string {
+	if strings.ToLower(strings.TrimSpace(key)) == "ctrl+enter" {
+		return "ctrl+enter"
+	}
+	return "enter"
+}
+
 // modeText 空模式按 manual 展示。
 func modeText(mode string) string {
 	if strings.ToLower(strings.TrimSpace(mode)) == "auto" {
@@ -41,6 +49,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	agentWindowTitle := core.NewSignal(cx, props.data().Agent.WindowTitle)
 	autoStart := core.NewSignal(cx, props.data().StartupLaunch)
 	agentMode := core.NewSignal(cx, modeText(props.data().Agent.Mode))
+	agentSendKey := core.NewSignal(cx, sendKeyText(props.data().Agent.SendKey))
 	// 未设置过超时（0）按默认 30 分钟展示与保存。
 	timeoutText := func(minutes int) string {
 		if minutes <= 0 {
@@ -78,6 +87,10 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		if mode != "manual" && mode != "auto" {
 			mode = "manual"
 		}
+		sendKey := strings.ToLower(strings.TrimSpace(agentSendKey.Get()))
+		if sendKey != "ctrl+enter" {
+			sendKey = "enter"
+		}
 		if props.OnAgentSettings != nil {
 			props.OnAgentSettings(application.AgentSettings{
 				ProjectsDir:    strings.TrimSpace(agentProjectsDir.Get()),
@@ -85,6 +98,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 				ExePath:        strings.TrimSpace(agentExePath.Get()),
 				WindowTitle:    strings.TrimSpace(agentWindowTitle.Get()),
 				Mode:           mode,
+				SendKey:        sendKey,
 				SendEnter:      mode == "auto",
 				TimeoutMinutes: timeoutMinutes,
 			})
@@ -113,6 +127,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		agentWindowTitle.Set(data.Agent.WindowTitle)
 		autoStart.Set(data.StartupLaunch)
 		agentMode.Set(modeText(data.Agent.Mode))
+		agentSendKey.Set(sendKeyText(data.Agent.SendKey))
 		agentTimeout.Set(timeoutText(data.Agent.TimeoutMinutes))
 		validationError.Set("")
 		popupError.Set("")
@@ -226,6 +241,15 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 								Options: []ui.Option[string]{
 									{Value: "manual", Label: "手动（不发送）", TestID: "agent-mode-manual"},
 									{Value: "auto", Label: "自动（发送）", TestID: "agent-mode-auto"},
+								},
+							},
+						}},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
+							ui.Tabs[string]{
+								Label: "发送键", Value: agentSendKey.Get, OnChange: agentSendKey.Set,
+								Options: []ui.Option[string]{
+									{Value: "enter", Label: "Enter", TestID: "agent-sendkey-enter"},
+									{Value: "ctrl+enter", Label: "Ctrl+Enter", TestID: "agent-sendkey-ctrl"},
 								},
 							},
 						}},

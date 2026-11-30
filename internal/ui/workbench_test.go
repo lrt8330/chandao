@@ -1219,3 +1219,52 @@ func TestAgentRunsDialogEmptyState(t *testing.T) {
 	app.Press("id:close-agent-runs")
 	app.WaitForGone("id:agent-runs", time.Second)
 }
+
+// 终态事项：可从「本轮变化」定位详情；「仅看变化」可见；动作栏隐藏。
+func TestTerminalChangeLocatableFromChanges(t *testing.T) {
+	finished := domain.Item{ID: "500", Type: domain.ItemTask, Title: "已完成的收尾任务", Project: "Web 平台", Status: "done", URL: "https://zentao.example.invalid/biz/task-view-500.html"}
+	changed := []domain.Change{{Kind: domain.ChangeStatus, Item: finished, Old: "doing", New: "done"}}
+	var key *core.Signal[string]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		key = core.NewSignal(cx, "")
+		return Workbench(cx, WorkbenchProps{
+			DataFunc: func() WorkbenchData {
+				return WorkbenchData{Connected: true, Items: nil, Changes: changed, LastSuccess: time.Now()}
+			},
+			SelectedKey: key,
+		})
+	}, workbenchTestOptions()...)
+
+	// 「仅看本轮变化」列出终态事项。
+	app.Press("id:changes-only")
+	app.Settle()
+	app.Find("id:item-list >> text:已完成的收尾任务")
+
+	// 通知点击 → 选中键 → 详情可见（不因离开待办而被清空）。
+	app.Post(func() { key.Set("task:500") })
+	app.Settle()
+	app.Find("id:item-detail")
+	app.Find("id:detail-title")
+	// 终态且已离开基线：不给应用内操作按钮（控制器也会拒绝过期写入）。
+	if app.Exists("id:item-action-close") {
+		t.Fatal("terminal removed item still offers lifecycle actions")
+	}
+}
+
+// 设置里的发送键切换会随保存写回。
+func TestSettingsSendKeyOption(t *testing.T) {
+	var saved application.AgentSettings
+	app := startWorkbench(t, WorkbenchProps{
+		Data:            WorkbenchData{Connected: true, PollSeconds: 60, Agent: application.AgentSettings{Client: "qoder", Mode: "auto", SendKey: "enter", TimeoutMinutes: 30}},
+		OnAgentSettings: func(agent application.AgentSettings) { saved = agent },
+	})
+	app.Press("id:open-settings")
+	app.Settle()
+	app.Press("id:agent-sendkey-ctrl")
+	app.Settle()
+	app.Press("id:save-settings")
+	app.Settle()
+	if saved.SendKey != "ctrl+enter" {
+		t.Fatalf("saved send key = %q, want ctrl+enter", saved.SendKey)
+	}
+}

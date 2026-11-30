@@ -96,6 +96,11 @@ func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func
 
 // bar 是详情里的操作按钮行；没有可用操作（如需求）时为空视图。
 func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core.Node {
+	// 已离开待办的终态事项不做应用内操作：控制器会按基线拒绝过期写入，
+	// 这里直接不给按钮，避免误导。
+	if !c.inBaseline(item().Key()) {
+		return core.View{}
+	}
 	defs := itemActionsFor(item())
 	if len(defs) == 0 {
 		return core.View{}
@@ -190,6 +195,16 @@ func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 		},
 		Style: dialogChrome(cx),
 	}
+}
+
+// inBaseline 判断事项是否仍在当前待办基线里。
+func (c *itemActionController) inBaseline(key string) bool {
+	for _, item := range c.props.data().Items {
+		if item.Key() == key {
+			return true
+		}
+	}
+	return false
 }
 
 // staleMessage 返回阻止提交的原因；空串表示当前状态仍匹配。

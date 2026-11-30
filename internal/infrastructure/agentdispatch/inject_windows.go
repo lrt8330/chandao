@@ -23,6 +23,7 @@ func (s *Service) installPlatform() {
 	s.setClipboard = setClipboardWin
 	s.paste = pasteClipboardWin
 	s.pressEnter = pressEnterWin
+	s.pressCtrlEnter = pressCtrlEnterWin
 }
 
 func launchAppExec(exePath string) error {
@@ -356,5 +357,14 @@ func pasteClipboardWin() bool {
 func pressEnterWin() bool {
 	procKeybdEvent.Call(uintptr(vkReturn), 0, 0, 0)
 	procKeybdEvent.Call(uintptr(vkReturn), 0, uintptr(keyeventfKeyup), 0)
+	return true
+}
+
+// pressCtrlEnterWin 发送 Ctrl+Enter（部分客户端以此发送）。
+func pressCtrlEnterWin() bool {
+	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
+	procKeybdEvent.Call(uintptr(vkReturn), 0, 0, 0)
+	procKeybdEvent.Call(uintptr(vkReturn), 0, uintptr(keyeventfKeyup), 0)
+	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
 	return true
 }

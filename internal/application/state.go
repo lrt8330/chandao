@@ -21,7 +21,9 @@ type AgentSettings struct {
 	WindowTitle string `json:"windowTitle"`
 	// Mode 调度模式：manual = 注入后不发送（人工确认），auto = 注入并发送。
 	// 空串按 manual 处理；SendEnter 是旧字段，仅作兼容保留。
-	Mode           string `json:"mode"`
+	Mode string `json:"mode"`
+	// SendKey 发送键："" / "enter" 为回车，"ctrl+enter" 为 Ctrl+回车。
+	SendKey        string `json:"sendKey"`
 	SendEnter      bool   `json:"sendEnter"`
 	TimeoutMinutes int    `json:"timeoutMinutes"`
 }
@@ -45,6 +47,11 @@ func (a AgentSettings) Validate() error {
 	case "", "manual", "auto":
 	default:
 		return fmt.Errorf("agent mode must be empty, manual or auto, got %q", a.Mode)
+	}
+	switch a.SendKey {
+	case "", "enter", "ctrl+enter":
+	default:
+		return fmt.Errorf("agent send key must be empty, enter or ctrl+enter, got %q", a.SendKey)
 	}
 	if a.Client == "" {
 		return nil

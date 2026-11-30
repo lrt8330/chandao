@@ -739,6 +739,7 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 				WindowTitle:  agentSettings.WindowTitle,
 				Timeout:      timeout,
 				SendEnter:    agentSettings.ShouldSend(),
+				SendKey:      agentSettings.SendKey,
 			},
 			Ctx: r.ctx,
 			FetchAttachment: func(ctx context.Context, rawURL string) ([]byte, error) {

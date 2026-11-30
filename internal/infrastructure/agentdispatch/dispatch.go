@@ -47,6 +47,8 @@ type Settings struct {
 	WindowTitle  string
 	Timeout      time.Duration
 	SendEnter    bool
+	// SendKey 发送键："" / "enter" 回车，"ctrl+enter" Ctrl+回车。
+	SendKey string
 	// ClickX/ClickY 覆盖默认点击比例；负数禁用点击。
 	ClickX float64
 	ClickY float64
@@ -106,13 +108,14 @@ type Service struct {
 	readClipboard func() (string, bool)
 
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
-	launchApp     func(exePath string) error
-	findWindow    func(titleKeyword string, wait time.Duration) (uintptr, bool)
-	focusWindow   func(hwnd uintptr) bool
-	clickWindowAt func(hwnd uintptr, rx, ry float64) bool
-	setClipboard  func(text string) (restore func(), ok bool)
-	paste         func() bool
-	pressEnter    func() bool
+	launchApp      func(exePath string) error
+	findWindow     func(titleKeyword string, wait time.Duration) (uintptr, bool)
+	focusWindow    func(hwnd uintptr) bool
+	clickWindowAt  func(hwnd uintptr, rx, ry float64) bool
+	setClipboard   func(text string) (restore func(), ok bool)
+	paste          func() bool
+	pressEnter     func() bool
+	pressCtrlEnter func() bool
 }
 
 func NewService() *Service {
@@ -257,7 +260,11 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 	}
 	pasted := s.paste()
 	if pasted && settings.SendEnter {
-		s.pressEnter()
+		if settings.SendKey == "ctrl+enter" {
+			s.pressCtrlEnter()
+		} else {
+			s.pressEnter()
+		}
 	}
 	if pasted {
 		// webview 异步读取剪贴板：立刻恢复旧内容会抢在读取之前，导致粘贴

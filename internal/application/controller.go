@@ -638,6 +638,22 @@ func (c *Controller) FetchItemDetail(ctx context.Context, item domain.Item) (dom
 	if !ok || current.Status != item.Status {
 		return domain.ItemDetail{}, fmt.Errorf("%s: %w", item.Key(), ErrItemChanged)
 	}
+	return c.fetchItemDetailLocked(ctx, item.Type, item.ID)
+}
+
+// FetchItemDetailByID 读取任意事项的完整详情，不要求它仍在当前基线里
+// （已完成事项也要能查看；MCP 等只读调用使用）。
+func (c *Controller) FetchItemDetailByID(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return domain.ItemDetail{}, err
+	}
+	return c.fetchItemDetailLocked(ctx, itemType, id)
+}
+
+// fetchItemDetailLocked 调用方必须已持有 refreshMu。
+func (c *Controller) fetchItemDetailLocked(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
 	gateway, ok := c.gateway.(DetailGateway)
 	if !ok {
 		return domain.ItemDetail{}, ErrPageUnsupported
@@ -648,14 +664,14 @@ func (c *Controller) FetchItemDetail(ctx context.Context, item domain.Item) (dom
 		}
 		c.loggedIn = true
 	}
-	detail, err := gateway.FetchItemDetail(ctx, item.Type, item.ID)
+	detail, err := gateway.FetchItemDetail(ctx, itemType, id)
 	if errors.Is(err, ErrSessionExpired) {
 		c.loggedIn = false
 		if err := c.gateway.Login(ctx); err != nil {
 			return domain.ItemDetail{}, fmt.Errorf("re-login: %w", err)
 		}
 		c.loggedIn = true
-		detail, err = gateway.FetchItemDetail(ctx, item.Type, item.ID)
+		detail, err = gateway.FetchItemDetail(ctx, itemType, id)
 		if errors.Is(err, ErrSessionExpired) {
 			c.loggedIn = false
 		}

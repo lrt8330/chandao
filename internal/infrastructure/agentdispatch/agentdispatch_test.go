@@ -93,15 +93,16 @@ func TestExtractReport(t *testing.T) {
 }
 
 type fakePlatform struct {
-	mu         sync.Mutex
-	window     uintptr
-	launched   int
-	focused    bool
-	clipboard  string
-	pasted     bool
-	entered    int
-	blockPaste chan struct{}
-	findDelay  time.Duration
+	mu          sync.Mutex
+	window      uintptr
+	launched    int
+	focused     bool
+	clipboard   string
+	pasted      bool
+	entered     int
+	ctrlEntered int
+	blockPaste  chan struct{}
+	findDelay   time.Duration
 }
 
 func (f *fakePlatform) install(s *Service) {
@@ -145,6 +146,12 @@ func (f *fakePlatform) install(s *Service) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.entered++
+		return true
+	}
+	s.pressCtrlEnter = func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.ctrlEntered++
 		return true
 	}
 	s.readClipboard = func() (string, bool) {
@@ -487,5 +494,24 @@ func TestDispatchToleratesAttachmentFailure(t *testing.T) {
 	events, _ := os.ReadFile(filepath.Join(run.Dir(), "events.jsonl"))
 	if !strings.Contains(string(events), "attachment-error") {
 		t.Fatal("attachment failure not recorded")
+	}
+}
+
+// 发送键配置：ctrl+enter 走 Ctrl+回车，不再发普通回车。
+func TestDispatchUsesConfiguredSendKey(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	_, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "109", Type: domain.ItemTask, Project: "Web 平台", Title: "发送键", Status: "doing"},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, Timeout: 40 * time.Millisecond, SendEnter: true, SendKey: "ctrl+enter"},
+		Ctx:      context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.ctrlEntered != 1 || fake.entered != 0 {
+		t.Fatalf("enter/ctrlEnter = %d/%d, want 0/1", fake.entered, fake.ctrlEntered)
 	}
 }

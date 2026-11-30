@@ -84,8 +84,23 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		for _, change := range data.Changes {
 			changedKeys[change.Item.Key()] = struct{}{}
 		}
+		candidates := data.Items
+		if onlyChanged {
+			// 「仅看本轮变化」还要包含已离开待办的终态事项（done/resolved 等），
+			// 否则变化计数与列表对不上、通知也定位不到。
+			seen := make(map[string]struct{}, len(data.Items))
+			for _, item := range data.Items {
+				seen[item.Key()] = struct{}{}
+			}
+			for _, change := range data.Changes {
+				if _, exists := seen[change.Item.Key()]; exists {
+					continue
+				}
+				candidates = append(candidates, change.Item)
+			}
+		}
 		var visible []domain.Item
-		for _, item := range data.Items {
+		for _, item := range candidates {
 			_, changed := changedKeys[item.Key()]
 			if onlyChanged && !changed {
 				continue
@@ -173,6 +188,12 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			for _, item := range props.data().Items {
 				if item.Key() == key {
 					return item
+				}
+			}
+			// 终态事项已从待办移除，但仍在「本轮变化」里：允许按变化快照定位。
+			for _, change := range props.data().Changes {
+				if change.Item.Key() == key {
+					return change.Item
 				}
 			}
 		}

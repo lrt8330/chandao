@@ -12,15 +12,22 @@ import (
 )
 
 const (
-	minPollSeconds       = 30
-	maxPollSeconds       = 300
-	maxPopupSeconds      = 60
-	pollErrorText        = "轮询间隔必须是 30 到 300 之间的整数"
-	popupErrorText       = "消息弹窗保留时间必须是 0 到 60 之间的整数"
-	baseURLErrorText     = "请输入有效的禅道服务地址。"
-	baseURLSaveErrorText = "禅道服务地址保存失败，请稍后重试。"
-	agentErrorText       = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
+	minPollSeconds   = 30
+	maxPollSeconds   = 300
+	maxPopupSeconds  = 60
+	pollErrorText    = "轮询间隔必须是 30 到 300 之间的整数"
+	popupErrorText   = "消息弹窗保留时间必须是 0 到 60 之间的整数"
+	baseURLErrorText = "请输入有效的禅道服务地址。"
+	agentErrorText   = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
 )
+
+// sendKeyText 空发送键按 enter 展示。
+func sendKeyText(key string) string {
+	if strings.ToLower(strings.TrimSpace(key)) == "ctrl+enter" {
+		return "ctrl+enter"
+	}
+	return "enter"
+}
 
 // modeText 空模式按 manual 展示。
 func modeText(mode string) string {
@@ -45,6 +52,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	agentWindowTitle := core.NewSignal(cx, props.data().Agent.WindowTitle)
 	autoStart := core.NewSignal(cx, props.data().StartupLaunch)
 	agentMode := core.NewSignal(cx, modeText(props.data().Agent.Mode))
+	agentSendKey := core.NewSignal(cx, sendKeyText(props.data().Agent.SendKey))
 	// 未设置过超时（0）按默认 30 分钟展示与保存。
 	timeoutText := func(minutes int) string {
 		if minutes <= 0 {
@@ -75,13 +83,17 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			validationError.Set(agentErrorText)
 			return
 		}
+		mode := strings.ToLower(strings.TrimSpace(agentMode.Get()))
+		if mode != "manual" && mode != "auto" {
+			mode = "manual"
+		}
+		sendKey := strings.ToLower(strings.TrimSpace(agentSendKey.Get()))
+		if sendKey != "ctrl+enter" {
+			sendKey = "enter"
+		}
 		finish := func() {
 			if props.OnSettings != nil {
 				props.OnSettings(seconds, notifications.Get(), popupSeconds)
-			}
-			mode := strings.ToLower(strings.TrimSpace(agentMode.Get()))
-			if mode != "manual" && mode != "auto" {
-				mode = "manual"
 			}
 			if props.OnAgentSettings != nil {
 				props.OnAgentSettings(application.AgentSettings{
@@ -90,6 +102,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					ExePath:        strings.TrimSpace(agentExePath.Get()),
 					WindowTitle:    strings.TrimSpace(agentWindowTitle.Get()),
 					Mode:           mode,
+					SendKey:        sendKey,
 					SendEnter:      mode == "auto",
 					TimeoutMinutes: timeoutMinutes,
 				})
@@ -97,27 +110,25 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			close()
 		}
 
-		baseURL := strings.TrimSpace(baseURLText.Get())
-		if baseURL == "" {
-			baseURLError.Set(baseURLErrorText)
-			return
-		}
-		if baseURL != strings.TrimSpace(props.data().BaseURL) {
-			if props.OnBaseURL == nil {
-				baseURLError.Set(baseURLSaveErrorText)
+		if props.OnBaseURL != nil {
+			baseURL := strings.TrimSpace(baseURLText.Get())
+			if baseURL == "" {
+				baseURLError.Set(baseURLErrorText)
 				return
 			}
-			// Switching servers starts a fresh login and resets session-scoped
-			// settings, so a successful switch closes the dialog without applying
-			// drafts that belonged to the previous server.
-			props.OnBaseURL(baseURL, func(message string) {
-				if message != "" {
-					baseURLError.Set(message)
-					return
-				}
-				close()
-			})
-			return
+			if baseURL != strings.TrimSpace(props.data().BaseURL) {
+				// Switching servers starts a fresh login and resets session-scoped
+				// settings, so a successful switch closes the dialog without applying
+				// drafts that belonged to the previous server.
+				props.OnBaseURL(baseURL, func(message string) {
+					if message != "" {
+						baseURLError.Set(message)
+						return
+					}
+					close()
+				})
+				return
+			}
 		}
 		finish()
 	}
@@ -145,6 +156,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		agentWindowTitle.Set(data.Agent.WindowTitle)
 		autoStart.Set(data.StartupLaunch)
 		agentMode.Set(modeText(data.Agent.Mode))
+		agentSendKey.Set(sendKeyText(data.Agent.SendKey))
 		agentTimeout.Set(timeoutText(data.Agent.TimeoutMinutes))
 		validationError.Set("")
 		popupError.Set("")
@@ -280,6 +292,15 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 								Options: []ui.Option[string]{
 									{Value: "manual", Label: "手动（不发送）", TestID: "agent-mode-manual"},
 									{Value: "auto", Label: "自动（发送）", TestID: "agent-mode-auto"},
+								},
+							},
+						}},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
+							ui.Tabs[string]{
+								Label: "发送键", Value: agentSendKey.Get, OnChange: agentSendKey.Set,
+								Options: []ui.Option[string]{
+									{Value: "enter", Label: "Enter", TestID: "agent-sendkey-enter"},
+									{Value: "ctrl+enter", Label: "Ctrl+Enter", TestID: "agent-sendkey-ctrl"},
 								},
 							},
 						}},

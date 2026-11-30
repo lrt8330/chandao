@@ -18,4 +18,5 @@ func (s *Service) installPlatform() {
 	s.setClipboard = func(string) (func(), bool) { return func() {}, false }
 	s.paste = func() bool { return false }
 	s.pressEnter = func() bool { return false }
+	s.pressCtrlEnter = func() bool { return false }
 }

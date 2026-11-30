@@ -303,3 +303,21 @@ func parseSuggestAction(report string) string {
 	}
 	return ""
 }
+
+// CreateExternalRun 为「不经窗口注入」的智能体来源（如 MCP 直连）建立
+// 运行记录：写入来源事件与回报全文，直接收尾为 done。
+func CreateExternalRun(root, itemKey, source, result string) (*Run, error) {
+	now := time.Now()
+	run, err := CreateRun(root, itemKey, now)
+	if err != nil {
+		return nil, err
+	}
+	_ = run.WritePrompt("# 外部智能体来源\n\n来源：" + source + "\n事项：" + itemKey + "\n本运行由 MCP/外部通道上报，无注入提示词。\n")
+	_ = run.Event(now, source+"-start", "外部来源开始")
+	if _, ok := run.CompleteFromReport(result, source); !ok {
+		// 回报没有正式标记时也接受：原文落盘并收尾。
+		_ = run.WriteResult(result)
+		run.Finish("done", "已收到外部回报（来源："+source+"）。", parseCompletion(result), true, time.Now())
+	}
+	return run, nil
+}

@@ -14,6 +14,8 @@ import (
 
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
+const settingsTestBaseURL = "http://zentao.example/biz/"
+
 func TestWorkbenchShowsLoginPanel(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{NeedsLogin: true, Items: testItems()}})
 
@@ -521,7 +523,7 @@ func TestSettingsDialogInitializesDraftOnProgrammaticOpen(t *testing.T) {
 	var open *core.Signal[bool]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		open = core.NewSignal(cx, false)
-		data := core.NewSignalFunc(cx, WorkbenchData{PollSeconds: 75, NotificationsEnabled: true}, nil)
+		data := core.NewSignalFunc(cx, WorkbenchData{BaseURL: settingsTestBaseURL, PollSeconds: 75, NotificationsEnabled: true}, nil)
 		return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}, Children: []core.Node{
 			settingsDialog(cx, WorkbenchProps{DataFunc: data.Get}, open),
 		}}
@@ -532,6 +534,9 @@ func TestSettingsDialogInitializesDraftOnProgrammaticOpen(t *testing.T) {
 	app.Find("id:settings-dialog")
 	if got := app.Find("id:poll-seconds").Text; got != "75" {
 		t.Fatalf("poll seconds on programmatic open = %q, want 75", got)
+	}
+	if got := app.Find("id:zentao-base-url").Text; got != settingsTestBaseURL {
+		t.Fatalf("base URL on programmatic open = %q, want %q", got, settingsTestBaseURL)
 	}
 	if !app.Find("id:notifications-enabled").Props.Checked {
 		t.Fatal("notifications draft was not initialized on programmatic open")
@@ -649,7 +654,7 @@ func TestWorkbenchShowsHeaderAndKPIs(t *testing.T) {
 func TestWorkbenchSettingsOpensAndCloses(t *testing.T) {
 	var calls int
 	app := startWorkbench(t, WorkbenchProps{
-		Data:       WorkbenchData{Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
+		Data:       WorkbenchData{BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
 		OnSettings: func(int, bool, int) { calls++ },
 	})
 
@@ -667,6 +672,9 @@ func TestWorkbenchSettingsOpensAndCloses(t *testing.T) {
 	}
 	if got := app.Find("id:poll-seconds").Text; got != "60" {
 		t.Fatalf("poll seconds = %q, want 60", got)
+	}
+	if got := app.Find("id:zentao-base-url").Text; got != settingsTestBaseURL {
+		t.Fatalf("zentao base URL = %q, want %q", got, settingsTestBaseURL)
 	}
 	if got := app.Find("id:popup-seconds").Text; got != "8" {
 		t.Fatalf("popup seconds = %q, want 8", got)
@@ -706,7 +714,7 @@ func TestWorkbenchSettingsSavesValidValues(t *testing.T) {
 			var gotPopupSeconds int
 			var calls int
 			app := startWorkbench(t, WorkbenchProps{
-				Data: WorkbenchData{Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
+				Data: WorkbenchData{BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
 				OnSettings: func(pollSeconds int, notificationsEnabled bool, popupSeconds int) {
 					calls++
 					gotSeconds = pollSeconds
@@ -729,12 +737,78 @@ func TestWorkbenchSettingsSavesValidValues(t *testing.T) {
 	}
 }
 
+func TestWorkbenchSettingsSavesBaseURLAsynchronously(t *testing.T) {
+	var gotURL string
+	var callbacks []func(string)
+	var settingsCalls int
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{
+			BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60,
+			NotificationsEnabled: true, PopupSeconds: 8,
+		},
+		OnBaseURL: func(baseURL string, done func(string)) {
+			gotURL = baseURL
+			callbacks = append(callbacks, done)
+		},
+		OnSettings: func(int, bool, int) { settingsCalls++ },
+	})
+
+	app.Press("id:open-settings")
+	app.Clear("id:zentao-base-url")
+	app.Press("id:save-settings")
+	if len(callbacks) != 0 {
+		t.Fatal("empty base URL called OnBaseURL")
+	}
+	if !app.Exists("id:settings-dialog") || !app.Find("id:zentao-base-url").Props.Invalid {
+		t.Fatal("empty base URL did not keep the dialog open with an invalid input")
+	}
+	app.Find("id:base-url-error")
+	app.Find("text:" + baseURLErrorText)
+
+	const newBaseURL = "https://new-zentao.example/biz/"
+	app.Type("id:zentao-base-url", newBaseURL)
+	if app.Exists("id:base-url-error") {
+		t.Fatal("base URL error remained after editing the input")
+	}
+	app.Press("id:save-settings")
+	if len(callbacks) != 1 || gotURL != newBaseURL {
+		t.Fatalf("OnBaseURL calls/URL = %d/%q, want 1/%q", len(callbacks), gotURL, newBaseURL)
+	}
+	if !app.Exists("id:settings-dialog") {
+		t.Fatal("settings dialog closed before OnBaseURL completed")
+	}
+	if settingsCalls != 0 {
+		t.Fatal("session settings were applied before the server switch completed")
+	}
+
+	app.Post(func() { callbacks[0]("服务地址验证失败") })
+	app.Settle()
+	if !app.Exists("id:settings-dialog") {
+		t.Fatal("settings dialog closed after OnBaseURL returned an error")
+	}
+	if got := app.Find("id:base-url-error").Props.Role; got != core.RoleAlert {
+		t.Fatalf("base URL error role = %v, want alert", got)
+	}
+	app.Find("text:服务地址验证失败")
+
+	app.Press("id:save-settings")
+	if len(callbacks) != 2 {
+		t.Fatalf("OnBaseURL calls after retry = %d, want 2", len(callbacks))
+	}
+	app.Post(func() { callbacks[1]("") })
+	app.Settle()
+	app.WaitForGone("id:settings-dialog", time.Second)
+	if settingsCalls != 0 {
+		t.Fatal("server switch applied session settings from the previous server")
+	}
+}
+
 func TestWorkbenchSettingsRejectsInvalidPollValues(t *testing.T) {
 	for _, value := range []string{"29", "301", "abc", "30.5", "", "999999999999999999999999"} {
 		t.Run("poll_"+value, func(t *testing.T) {
 			var calls int
 			app := startWorkbench(t, WorkbenchProps{
-				Data:       WorkbenchData{Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
+				Data:       WorkbenchData{BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
 				OnSettings: func(int, bool, int) { calls++ },
 			})
 			app.Press("id:open-settings")
@@ -777,7 +851,7 @@ func TestWorkbenchSettingsRejectsInvalidPopupValues(t *testing.T) {
 		t.Run("popup_"+value, func(t *testing.T) {
 			var calls int
 			app := startWorkbench(t, WorkbenchProps{
-				Data:       WorkbenchData{Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
+				Data:       WorkbenchData{BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60, NotificationsEnabled: true, PopupSeconds: 8},
 				OnSettings: func(int, bool, int) { calls++ },
 			})
 			app.Press("id:open-settings")
@@ -833,7 +907,7 @@ func TestWorkbenchSettingsFitNarrowScreen(t *testing.T) {
 	if got := app.Find("id:settings-dialog").Frame.Size.Width; got > 390 {
 		t.Fatalf("narrow settings dialog width = %v, exceeds the window", got)
 	}
-	for _, id := range []string{"poll-seconds", "popup-seconds", "notifications-enabled", "cancel-settings", "save-settings"} {
+	for _, id := range []string{"zentao-base-url", "poll-seconds", "popup-seconds", "notifications-enabled", "cancel-settings", "save-settings"} {
 		control := app.Find("id:" + id)
 		bounds := control.Bounds()
 		if bounds.Origin.X+core.Points(control.Frame.Size.Width) > 390 {

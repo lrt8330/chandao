@@ -38,7 +38,7 @@ func TestClientActionFormRoundTrip(t *testing.T) {
 	var postedPath string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "refreshRandom":
+		case r.Method == http.MethodGet && r.URL.Path == "/biz/user-refreshRandom.html":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, "123456")
 		case r.Method == http.MethodPost && r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "login":

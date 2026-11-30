@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -19,11 +20,109 @@ import (
 	"chandao/zentaotray/internal/infrastructure/zentao"
 )
 
+const (
+	defaultZentaoBaseURL = "http://192.168.2.225/biz/"
+	zentaoServerFileName = "server.txt"
+)
+
+func parseZentaoBaseURL(raw string) (*url.URL, error) {
+	value := strings.TrimSpace(raw)
+	parsed, err := url.Parse(value)
+	if err != nil || !parsed.IsAbs() || parsed.Host == "" || parsed.Hostname() == "" ||
+		parsed.User != nil || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" ||
+		strings.Contains(value, "#") || (parsed.Scheme != "https" && parsed.Scheme != "http") {
+		return nil, zentao.ErrInvalidBaseURL
+	}
+	return parsed, nil
+}
+
+func normalizeZentaoBaseURL(raw string) (string, error) {
+	parsed, err := parseZentaoBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimRight(parsed.String(), "/") + "/", nil
+}
+
+func zentaoServerPath(dataDir string) string {
+	return filepath.Join(dataDir, zentaoServerFileName)
+}
+
+// loadSavedZentaoBaseURL falls back to the deployment default when the saved
+// value is missing, unreadable, or invalid.
+func loadSavedZentaoBaseURL(dataDir string) string {
+	if dataDir != "" {
+		if data, err := os.ReadFile(zentaoServerPath(dataDir)); err == nil {
+			if normalized, err := normalizeZentaoBaseURL(string(data)); err == nil {
+				return normalized
+			}
+		}
+	}
+	return defaultZentaoBaseURL
+}
+
+// resolveZentaoBaseURL applies startup precedence: environment, saved server,
+// then the deployment default. An invalid environment override fails closed to
+// the default rather than preventing the application from starting.
+func resolveZentaoBaseURL(dataDir string) string {
+	if value := strings.TrimSpace(os.Getenv("ZENTAO_BASE_URL")); value != "" {
+		if normalized, err := normalizeZentaoBaseURL(value); err == nil {
+			return normalized
+		}
+		return defaultZentaoBaseURL
+	}
+	return loadSavedZentaoBaseURL(dataDir)
+}
+
+func configuredZentaoBaseURL() string {
+	return resolveZentaoBaseURL("")
+}
+
+// saveZentaoBaseURL atomically replaces server.txt with an owner-only file.
+func saveZentaoBaseURL(dataDir, raw string) (string, error) {
+	normalized, err := normalizeZentaoBaseURL(raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return "", fmt.Errorf("zentao data directory is empty")
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return "", fmt.Errorf("create zentao data directory: %w", err)
+	}
+	path := zentaoServerPath(dataDir)
+	temp, err := os.CreateTemp(dataDir, "."+zentaoServerFileName+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary zentao server file: %w", err)
+	}
+	tempPath := temp.Name()
+	defer func() {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+	}()
+	if err := temp.Chmod(0o600); err != nil {
+		return "", fmt.Errorf("secure temporary zentao server file: %w", err)
+	}
+	if _, err := temp.WriteString(normalized); err != nil {
+		return "", fmt.Errorf("write temporary zentao server file: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		return "", fmt.Errorf("sync temporary zentao server file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return "", fmt.Errorf("close temporary zentao server file: %w", err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return "", fmt.Errorf("replace zentao server file: %w", err)
+	}
+	return normalized, nil
+}
+
 // Preserve the deployment path and account case: one host may serve several instances.
 func instanceID(raw string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", zentao.ErrInvalidBaseURL
+	u, err := parseZentaoBaseURL(raw)
+	if err != nil {
+		return "", err
 	}
 	host, port := strings.ToLower(u.Hostname()), u.Port()
 	if port == "80" && u.Scheme == "http" || port == "443" && u.Scheme == "https" {

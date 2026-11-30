@@ -183,7 +183,7 @@ func TestThousandAssignedItemsConcurrentRefresh(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		switch {
-		case query.Get("m") == "user" && query.Get("f") == "refreshRandom":
+		case r.Method == http.MethodGet && r.URL.Path == "/biz/user-refreshRandom.html":
 			fmt.Fprint(w, "424242")
 		case r.URL.Path == "/biz/index.php" && query.Get("m") == "user" && query.Get("f") == "login":
 			loginCalls.Add(1)

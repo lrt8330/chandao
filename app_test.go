@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
@@ -55,6 +57,11 @@ func TestAppStartsAndShowsLoginPanel(t *testing.T) {
 	if window.Exists("id:item-list") || window.Exists("id:filter-all") {
 		t.Fatal("workbench data controls are visible before login")
 	}
+	window.Press("id:open-settings")
+	if got := window.Find("id:zentao-base-url").Text; got == "" {
+		t.Fatal("initial Zentao base URL is empty")
+	}
+	window.Press("id:cancel-settings")
 }
 
 func TestAppUsesMainViewWithoutDesktopWindow(t *testing.T) {
@@ -306,7 +313,7 @@ func TestApplyRefreshUpdatesWorkbenchData(t *testing.T) {
 	item := domain.Item{ID: "7", Type: domain.ItemBug, Title: "登录后白屏", Status: "active"}
 	changes := []domain.Change{{Kind: domain.ChangeStatus, Item: item, Old: "new", New: "active"}}
 	current := ui.WorkbenchData{
-		NeedsLogin: true, Loading: true, Connected: false, ErrorMessage: "旧错误",
+		BaseURL: "http://zentao.example/biz/", NeedsLogin: true, Loading: true, Connected: false, ErrorMessage: "旧错误",
 		PollSeconds: 60, NotificationsEnabled: true,
 	}
 	got := applyRefresh(current, "test.account", application.RefreshResult{
@@ -319,6 +326,9 @@ func TestApplyRefreshUpdatesWorkbenchData(t *testing.T) {
 
 	if got.Account != "test.account" || got.NeedsLogin || !got.Connected || got.Loading || got.ErrorMessage != "" {
 		t.Fatalf("session state was not applied: %+v", got)
+	}
+	if got.BaseURL != current.BaseURL {
+		t.Fatalf("BaseURL after refresh = %q, want %q", got.BaseURL, current.BaseURL)
 	}
 	if !got.LastSuccess.Equal(lastSuccess) || got.PollSeconds != 90 || got.NotificationsEnabled || got.PopupSeconds != 12 {
 		t.Fatalf("refresh metadata was not applied: %+v", got)
@@ -335,6 +345,7 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		want string
 	}{
 		{name: "login", err: fmt.Errorf("login: %w", zentao.ErrLoginFailed), want: loginMessage},
+		{name: "login challenge", err: fmt.Errorf("login: %w", zentao.ErrInvalidLoginChallenge), want: loginChallengeMessage},
 		{name: "application session", err: fmt.Errorf("fetch: %w", application.ErrSessionExpired), want: sessionMessage},
 		{name: "zentao session", err: fmt.Errorf("fetch: %w", zentao.ErrSessionExpired), want: sessionMessage},
 		{name: "state load", err: fmt.Errorf("load: %w", application.ErrStateLoad), want: stateLoadMessage},
@@ -378,4 +389,139 @@ func TestRequiresRelogin(t *testing.T) {
 			t.Errorf("requiresRelogin(%v) = %v, want %v", tc.err, got, tc.want)
 		}
 	}
+}
+
+func TestSetBaseURLPersistsAndResetsSession(t *testing.T) {
+	const (
+		oldBaseURL = "http://old.example/biz/"
+		newBaseURL = "https://new.example/root/"
+	)
+	dataDir := t.TempDir()
+	credentials := &memoryCredentials{values: map[string]string{}}
+	if err := saveLogin(credentials, oldBaseURL, loginSecret{Account: "alice", Password: "old-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	app, runtime, data, selected := startBaseURLRuntime(t, ui.WorkbenchData{
+		BaseURL: oldBaseURL, Account: "alice", Connected: true, Items: testRuntimeItems(),
+		PollSeconds: 90, PopupSeconds: 12, NotificationsEnabled: false, StartupLaunch: true,
+	}, dataDir)
+	runtime.credentials = credentials
+
+	result := make(chan string, 1)
+	runtime.setBaseURL(" "+newBaseURL+" ", func(message string) { result <- message })
+	app.WaitUntil(2*time.Second, func() bool { return len(result) == 1 })
+	if message := <-result; message != "" {
+		t.Fatalf("setBaseURL error = %q, want success", message)
+	}
+	app.Settle()
+	app.Post(func() {
+		if runtime.baseURL != newBaseURL {
+			t.Errorf("runtime base URL = %q, want %q", runtime.baseURL, newBaseURL)
+		}
+		if runtime.session != nil {
+			t.Error("previous session still exists after server switch")
+		}
+		if selected.Get() != "" || runtime.viewSession.Get() != nil {
+			t.Error("previous session view was not cleared")
+		}
+		current := data.Get()
+		if current.BaseURL != newBaseURL || !current.NeedsLogin || current.Connected || current.Loading {
+			t.Errorf("login reset data = %+v", current)
+		}
+		if current.Account != "" || len(current.Items) != 0 || current.ErrorMessage != "" {
+			t.Errorf("previous session data survived reset: %+v", current)
+		}
+		if current.PollSeconds != 60 || current.PopupSeconds != 8 || !current.NotificationsEnabled || !current.StartupLaunch {
+			t.Errorf("reset defaults = %+v", current)
+		}
+	})
+	app.Settle()
+
+	saved, err := os.ReadFile(zentaoServerPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved) != newBaseURL {
+		t.Fatalf("server.txt = %q, want %q", saved, newBaseURL)
+	}
+	if secret, found, err := readLogin(credentials, oldBaseURL); err != nil || !found || secret.Password != "old-secret" {
+		t.Fatalf("old server credentials were removed: %+v, %v, %v", secret, found, err)
+	}
+}
+
+func TestSetBaseURLErrorsPreserveCurrentSession(t *testing.T) {
+	const oldBaseURL = "http://old.example/biz/"
+	tests := []struct {
+		name     string
+		raw      string
+		blockDir bool
+		want     string
+	}{
+		{name: "invalid URL", raw: "http://user:secret@example.com/biz/", want: baseURLMessage},
+		{name: "unchanged URL", raw: " " + oldBaseURL + " ", want: ""},
+		{name: "save failure", raw: "https://new.example/biz/", blockDir: true, want: serverSaveMessage},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			if tc.blockDir {
+				dataDir = filepath.Join(dataDir, "blocked")
+				if err := os.WriteFile(dataDir, []byte("not a directory"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app, runtime, data, _ := startBaseURLRuntime(t, ui.WorkbenchData{
+				BaseURL: oldBaseURL, Account: "alice", Connected: true, Items: testRuntimeItems(),
+			}, dataDir)
+			result := make(chan string, 1)
+			runtime.setBaseURL(tc.raw, func(message string) { result <- message })
+			app.WaitUntil(2*time.Second, func() bool { return len(result) == 1 })
+			if message := <-result; message != tc.want {
+				t.Fatalf("setBaseURL error = %q, want %q", message, tc.want)
+			}
+			app.Settle()
+			app.Post(func() {
+				if runtime.baseURL != oldBaseURL || runtime.session == nil {
+					t.Error("failed or unchanged server switch disturbed the current session")
+				}
+				current := data.Get()
+				if current.BaseURL != oldBaseURL || current.Account != "alice" || !current.Connected || len(current.Items) != 1 {
+					t.Errorf("current workbench data changed after error: %+v", current)
+				}
+			})
+			app.Settle()
+			if !tc.blockDir {
+				if _, err := os.Stat(zentaoServerPath(dataDir)); !os.IsNotExist(err) {
+					t.Fatalf("server.txt stat error = %v, want not exist", err)
+				}
+			}
+		})
+	}
+}
+
+func startBaseURLRuntime(t *testing.T, initial ui.WorkbenchData, dataDir string) (*nsgotest.App, *workbenchRuntime, *core.Signal[ui.WorkbenchData], *core.Signal[string]) {
+	t.Helper()
+	var (
+		app      *nsgotest.App
+		runtime  *workbenchRuntime
+		data     *core.Signal[ui.WorkbenchData]
+		selected *core.Signal[string]
+	)
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, initial, nil)
+		selected = core.NewSignal(cx, "task:1")
+		runtime = newWorkbenchRuntime(cx, data, selected, func() {})
+		runtime.dataDir = dataDir
+		runtime.baseURL = initial.BaseURL
+		runtime.generation = 3
+		runtime.session = &accountSession{account: initial.Account, controller: &application.Controller{}}
+		return core.View{}
+	}, nsgotest.Size(1200, 800), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "zh-CN",
+	}))
+	return app, runtime, data, selected
+}
+
+func testRuntimeItems() []domain.Item {
+	return []domain.Item{{ID: "1", Type: domain.ItemTask, Title: "旧服务器任务", Status: "doing"}}
 }

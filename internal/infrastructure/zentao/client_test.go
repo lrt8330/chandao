@@ -132,6 +132,48 @@ func TestLoginSubmitsVerifiedProtocol(t *testing.T) {
 	}
 }
 
+func TestLoginUsesStaticRandomChallengeEndpoint(t *testing.T) {
+	// The legacy AJAX endpoint returns this 132-byte JavaScript login redirect
+	// when the browser session is not authenticated.
+	const loginRedirect = "<html><meta charset='utf-8'/><style>body{background:white}</style><script>self.location='/biz/user-login.html';</script>     </html>"
+	if got := len(loginRedirect); got != 132 {
+		t.Fatalf("login redirect fixture length = %d, want 132", got)
+	}
+	var legacyRequests atomic.Int32
+	var challengeRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/biz/index.php" && r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "refreshRandom":
+			legacyRequests.Add(1)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, loginRedirect)
+		case isRefreshRandomRequest(r):
+			challengeRequests.Add(1)
+			fmt.Fprint(w, "123456")
+		case isLoginRequest(r):
+			writeJSON(t, w, map[string]string{"result": "success", "locate": "/biz/"})
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	if got := legacyRequests.Load(); got != 0 {
+		t.Errorf("legacy index.php challenge requests = %d, want 0", got)
+	}
+	if got := challengeRequests.Load(); got != 1 {
+		t.Errorf("user-refreshRandom.html requests = %d, want 1", got)
+	}
+}
+
 func TestFetchAssignedURLsAndCookiePersistence(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -336,9 +378,7 @@ func isLoginRequest(r *http.Request) bool {
 }
 
 func isRefreshRandomRequest(r *http.Request) bool {
-	return r.URL.Path == "/biz/index.php" &&
-		r.URL.Query().Get("m") == "user" &&
-		r.URL.Query().Get("f") == "refreshRandom"
+	return r.Method == http.MethodGet && r.URL.Path == "/biz/user-refreshRandom.html"
 }
 
 func md5Hex(value string) string {
@@ -348,15 +388,17 @@ func md5Hex(value string) string {
 
 func TestLoginRandomChallengeValidation(t *testing.T) {
 	tests := []struct {
-		name         string
-		status       int
-		body         string
-		maxResponse  int64
-		wantTooLarge bool
+		name                 string
+		status               int
+		body                 string
+		maxResponse          int64
+		wantTooLarge         bool
+		wantInvalidChallenge bool
 	}{
-		{name: "empty challenge", status: http.StatusOK, body: " \n\t "},
-		{name: "non numeric challenge", status: http.StatusOK, body: "12ab56"},
-		{name: "json is not a plain challenge", status: http.StatusOK, body: `{"verifyRand":123}`},
+		{name: "empty challenge", status: http.StatusOK, body: " \n\t ", wantInvalidChallenge: true},
+		{name: "non numeric challenge", status: http.StatusOK, body: "12ab56", wantInvalidChallenge: true},
+		{name: "json is not a plain challenge", status: http.StatusOK, body: `{"verifyRand":123}`, wantInvalidChallenge: true},
+		{name: "html login redirect", status: http.StatusOK, body: "<html><script>self.location='/biz/user-login.html';</script></html>", wantInvalidChallenge: true},
 		{name: "non 2xx challenge", status: http.StatusServiceUnavailable, body: "sensitive challenge response"},
 		{name: "oversized challenge", status: http.StatusOK, body: strings.Repeat("1", 33), maxResponse: 32, wantTooLarge: true},
 	}
@@ -388,6 +430,10 @@ func TestLoginRandomChallengeValidation(t *testing.T) {
 			if tt.wantTooLarge {
 				if !errors.Is(err, ErrResponseTooLarge) {
 					t.Fatalf("error = %v, want ErrResponseTooLarge", err)
+				}
+			} else if tt.wantInvalidChallenge {
+				if !errors.Is(err, ErrInvalidLoginChallenge) {
+					t.Fatalf("error = %v, want ErrInvalidLoginChallenge", err)
 				}
 			} else if err == nil {
 				t.Fatal("Login succeeded with an invalid challenge")

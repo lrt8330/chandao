@@ -25,17 +25,6 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-const defaultZentaoBaseURL = "http://192.168.2.225/biz/"
-
-var zentaoBaseURL = configuredZentaoBaseURL()
-
-func configuredZentaoBaseURL() string {
-	if value := strings.TrimSpace(os.Getenv("ZENTAO_BASE_URL")); value != "" {
-		return value
-	}
-	return defaultZentaoBaseURL
-}
-
 // workbenchRuntime coordinates blocking session work with the UI goroutine.
 // Controller callbacks and all signal writes are marshaled through cx.Post.
 type workbenchRuntime struct {
@@ -80,7 +69,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		viewSession: core.NewSignal[*accountSession](cx, nil),
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
 		dataDir:     cx.DataDir(),
-		baseURL:     zentaoBaseURL,
+		baseURL:     resolveZentaoBaseURL(cx.DataDir()),
 		log:         applog.Open(cx.DataDir(), 0),
 		lockRelease: func() {},
 		ctx:         ctx,
@@ -283,7 +272,7 @@ func (r *workbenchRuntime) login(account, password string) {
 	// 切换账号：旧账号的列表、历史视图和待确认操作立即失效，避免新账号
 	// 在旧数据上继续操作。
 	r.clearSessionView()
-	r.data.Set(ui.WorkbenchData{NeedsLogin: true, Loading: true, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true})
+	r.data.Set(ui.WorkbenchData{BaseURL: r.baseURL, NeedsLogin: true, Loading: true, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true})
 	go func() {
 		r.opMu.Lock()
 		defer r.opMu.Unlock()
@@ -310,6 +299,57 @@ func (r *workbenchRuntime) login(account, password string) {
 			return
 		}
 		r.activate(session, result, false)
+	}()
+}
+
+func (r *workbenchRuntime) setBaseURL(raw string, done func(errorMessage string)) {
+	if done == nil {
+		done = func(string) {}
+	}
+	go func() {
+		r.opMu.Lock()
+		normalized, err := normalizeZentaoBaseURL(raw)
+		if err != nil {
+			r.opMu.Unlock()
+			r.cx.Post(func() { done(baseURLMessage) })
+			return
+		}
+		if normalized == r.baseURL {
+			r.opMu.Unlock()
+			r.cx.Post(func() { done("") })
+			return
+		}
+
+		// Persist before disturbing the active session. A failed write leaves the
+		// current server and login state untouched.
+		if _, err := saveZentaoBaseURL(r.dataDir, normalized); err != nil {
+			r.log.Errorf("禅道服务地址保存失败 类别=%s", err)
+			r.opMu.Unlock()
+			r.cx.Post(func() { done(serverSaveMessage) })
+			return
+		}
+
+		previous := r.baseURL
+		r.stopController()
+		r.baseURL = normalized
+		r.runsMu.Lock()
+		r.latestRun = nil
+		r.runsMu.Unlock()
+		r.log.Infof("禅道服务地址已切换 old=%s new=%s", previous, normalized)
+		r.opMu.Unlock()
+
+		r.cx.Post(func() {
+			r.clearSessionView()
+			r.data.Set(ui.WorkbenchData{
+				BaseURL:              normalized,
+				NeedsLogin:           true,
+				PollSeconds:          60,
+				PopupSeconds:         8,
+				NotificationsEnabled: true,
+				StartupLaunch:        r.data.Get().StartupLaunch,
+			})
+			done("")
+		})
 	}()
 }
 
@@ -382,7 +422,7 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 			if s.history != nil {
 				r.report = ui.NewReportWindow(r.cx, s.history)
 			}
-			next := applyRefresh(ui.WorkbenchData{PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
+			next := applyRefresh(ui.WorkbenchData{BaseURL: r.baseURL, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
 			next.SyncMode = s.syncMode()
 			next.Items = nil
 			next.Page = 1
@@ -993,7 +1033,9 @@ const (
 	secureSaveMessage       = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
 	stateLoadMessage        = "本地状态文件读取失败，请检查数据目录后重试。"
 	stateSaveMessage        = "本地状态保存失败，请检查数据目录的写入权限。"
+	serverSaveMessage       = "禅道服务地址保存失败，请检查数据目录的写入权限。"
 	loginMessage            = "账号或密码不正确，请检查后重试。"
+	loginChallengeMessage   = "登录挑战获取失败，请检查禅道地址或服务状态。"
 	sessionMessage          = "禅道登录已过期，请重新登录。"
 	parseMessage            = "禅道页面数据解析失败，请稍后重试或联系管理员。"
 	networkMessage          = "网络连接异常或禅道暂时不可用，请稍后重试。"
@@ -1038,6 +1080,9 @@ func userMessage(err error) string {
 	if errors.Is(err, zentao.ErrLoginFailed) || errors.Is(err, zentao.ErrMissingCredentials) {
 		return loginMessage
 	}
+	if errors.Is(err, zentao.ErrInvalidLoginChallenge) {
+		return loginChallengeMessage
+	}
 	if errors.Is(err, application.ErrInvalidSettings) {
 		return settingsMessage
 	}
@@ -1079,6 +1124,5 @@ func isParseFailure(err error) bool {
 	message := err.Error()
 	return strings.Contains(message, "parse assigned ") ||
 		strings.Contains(message, "invalid zentao login response") ||
-		strings.Contains(message, "invalid zentao login challenge") ||
 		strings.Contains(message, "unknown raw status code")
 }

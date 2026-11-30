@@ -25,12 +25,13 @@ const (
 )
 
 var (
-	ErrLoginFailed        = errors.New("zentao login failed")
-	ErrSessionExpired     = errors.New("zentao session expired or login page returned")
-	ErrResponseTooLarge   = errors.New("zentao response exceeds size limit")
-	ErrInvalidBaseURL     = errors.New("invalid zentao base URL")
-	ErrMissingCredentials = errors.New("zentao account and password are required")
-	ErrInvalidPagination  = errors.New("zentao pageID and recPerPage must be positive")
+	ErrLoginFailed           = errors.New("zentao login failed")
+	ErrSessionExpired        = errors.New("zentao session expired or login page returned")
+	ErrInvalidLoginChallenge = errors.New("invalid zentao login challenge")
+	ErrResponseTooLarge      = errors.New("zentao response exceeds size limit")
+	ErrInvalidBaseURL        = errors.New("invalid zentao base URL")
+	ErrMissingCredentials    = errors.New("zentao account and password are required")
+	ErrInvalidPagination     = errors.New("zentao pageID and recPerPage must be positive")
 
 	loginPathPattern = regexp.MustCompile(`(?i)user-login(?:-[a-z0-9+/]+={0,2})?\.html`)
 )
@@ -280,17 +281,17 @@ func isLoginPage(body []byte) bool {
 }
 
 func (c *Client) randomChallenge(ctx context.Context) (string, error) {
-	body, err := c.request(ctx, http.MethodGet, "index.php?m=user&f=refreshRandom", nil, "")
+	body, err := c.request(ctx, http.MethodGet, "user-refreshRandom.html", nil, "")
 	if err != nil {
 		return "", fmt.Errorf("get zentao login challenge: %w", err)
 	}
 	challenge := strings.TrimSpace(string(body))
 	if challenge == "" {
-		return "", errors.New("invalid zentao login challenge")
+		return "", ErrInvalidLoginChallenge
 	}
 	for _, char := range challenge {
 		if char < '0' || char > '9' {
-			return "", errors.New("invalid zentao login challenge")
+			return "", ErrInvalidLoginChallenge
 		}
 	}
 	return challenge, nil

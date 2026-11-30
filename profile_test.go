@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -186,5 +189,139 @@ func TestAccountSessionSyncMode(t *testing.T) {
 	session.mode = func() string { return "api" }
 	if got := session.syncMode(); got != "api" {
 		t.Fatalf("mode = %q, want api", got)
+	}
+}
+
+func TestNormalizeZentaoBaseURL(t *testing.T) {
+	valid := map[string]string{
+		" http://example.com/biz ":       "http://example.com/biz/",
+		"https://example.com":            "https://example.com/",
+		"http://[::1]:8080/biz///":       "http://[::1]:8080/biz/",
+		"https://example.com/a%20b/biz/": "https://example.com/a%20b/biz/",
+	}
+	for raw, want := range valid {
+		got, err := normalizeZentaoBaseURL(raw)
+		if err != nil || got != want {
+			t.Errorf("normalizeZentaoBaseURL(%q) = %q, %v; want %q, nil", raw, got, err, want)
+		}
+	}
+
+	invalid := []string{
+		"", " ", "/biz/", "zentao.example/biz/", "ftp://example.com/biz/",
+		"http:///biz/", "http://alice:secret@example.com/biz/",
+		"http://example.com/biz/?token=secret", "http://example.com/biz/?",
+		"http://example.com/biz/#fragment", "http://example.com/biz/#",
+	}
+	for _, raw := range invalid {
+		if got, err := normalizeZentaoBaseURL(raw); !errors.Is(err, zentao.ErrInvalidBaseURL) || got != "" {
+			t.Errorf("normalizeZentaoBaseURL(%q) = %q, %v; want empty, ErrInvalidBaseURL", raw, got, err)
+		}
+	}
+}
+
+func TestResolveZentaoBaseURLStartupPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ZENTAO_BASE_URL", "")
+	if got := resolveZentaoBaseURL(dir); got != defaultZentaoBaseURL {
+		t.Fatalf("missing saved server = %q, want default %q", got, defaultZentaoBaseURL)
+	}
+	if err := os.WriteFile(zentaoServerPath(dir), []byte("not a url"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveZentaoBaseURL(dir); got != defaultZentaoBaseURL {
+		t.Fatalf("invalid saved server = %q, want default %q", got, defaultZentaoBaseURL)
+	}
+	if _, err := saveZentaoBaseURL(dir, " http://saved.example/biz "); err != nil {
+		t.Fatalf("saveZentaoBaseURL: %v", err)
+	}
+	if got := resolveZentaoBaseURL(dir); got != "http://saved.example/biz/" {
+		t.Fatalf("saved server = %q, want saved URL", got)
+	}
+
+	t.Setenv("ZENTAO_BASE_URL", " https://env.example/root/ ")
+	if got := resolveZentaoBaseURL(dir); got != "https://env.example/root/" {
+		t.Fatalf("environment override = %q, want normalized environment URL", got)
+	}
+	t.Setenv("ZENTAO_BASE_URL", "://invalid")
+	if got := resolveZentaoBaseURL(dir); got != defaultZentaoBaseURL {
+		t.Fatalf("invalid environment override = %q, want default %q", got, defaultZentaoBaseURL)
+	}
+}
+
+func TestSaveZentaoBaseURLAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	first, err := saveZentaoBaseURL(dir, "http://first.example/biz")
+	if err != nil {
+		t.Fatalf("first save: %v", err)
+	}
+	second, err := saveZentaoBaseURL(dir, " https://second.example/root/ ")
+	if err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	if first != "http://first.example/biz/" || second != "https://second.example/root/" {
+		t.Fatalf("save results = %q, %q", first, second)
+	}
+	data, err := os.ReadFile(zentaoServerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != second {
+		t.Fatalf("server.txt = %q, want %q", data, second)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "."+zentaoServerFileName+".tmp-") {
+			t.Fatalf("temporary server file was not cleaned up: %s", entry.Name())
+		}
+	}
+
+	if _, err := saveZentaoBaseURL(dir, "http://user:secret@example.com/biz/"); !errors.Is(err, zentao.ErrInvalidBaseURL) {
+		t.Fatalf("invalid save error = %v, want ErrInvalidBaseURL", err)
+	}
+	data, err = os.ReadFile(zentaoServerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != second {
+		t.Fatalf("invalid save changed server.txt to %q", data)
+	}
+}
+
+func TestSaveZentaoBaseURLCleansTempFileOnRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(zentaoServerPath(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveZentaoBaseURL(dir, "http://example.com/biz/"); err == nil {
+		t.Fatal("save succeeded when server.txt was a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "."+zentaoServerFileName+".tmp-") {
+			t.Fatalf("temporary server file remained after failed rename: %s", entry.Name())
+		}
+	}
+}
+
+func TestSaveZentaoBaseURLUsesOwnerOnlyPermissionsWhereSupported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not implement Unix file mode permissions")
+	}
+	dir := t.TempDir()
+	if _, err := saveZentaoBaseURL(dir, "http://example.com/biz/"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(zentaoServerPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("server.txt permissions = %04o, want 0600", got)
 	}
 }

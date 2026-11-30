@@ -12,12 +12,14 @@ import (
 )
 
 const (
-	minPollSeconds  = 30
-	maxPollSeconds  = 300
-	maxPopupSeconds = 60
-	pollErrorText   = "轮询间隔必须是 30 到 300 之间的整数"
-	popupErrorText  = "消息弹窗保留时间必须是 0 到 60 之间的整数"
-	agentErrorText  = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
+	minPollSeconds       = 30
+	maxPollSeconds       = 300
+	maxPopupSeconds      = 60
+	pollErrorText        = "轮询间隔必须是 30 到 300 之间的整数"
+	popupErrorText       = "消息弹窗保留时间必须是 0 到 60 之间的整数"
+	baseURLErrorText     = "请输入禅道服务地址。"
+	baseURLSaveErrorText = "禅道服务地址保存失败，请稍后重试。"
+	agentErrorText       = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
 )
 
 // modeText 空模式按 manual 展示。
@@ -30,6 +32,8 @@ func modeText(mode string) string {
 
 func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool]) core.Node {
 	colors := ui.ColorsOf(cx)
+	baseURLText := core.NewSignal(cx, props.data().BaseURL)
+	baseURLError := core.NewSignal(cx, "")
 	pollText := core.NewSignal(cx, strconv.Itoa(props.data().PollSeconds))
 	notifications := core.NewSignal(cx, props.data().NotificationsEnabled)
 	popupText := core.NewSignal(cx, strconv.Itoa(props.data().PopupSeconds))
@@ -71,25 +75,51 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			validationError.Set(agentErrorText)
 			return
 		}
-		if props.OnSettings != nil {
-			props.OnSettings(seconds, notifications.Get(), popupSeconds)
+		finish := func() {
+			if props.OnSettings != nil {
+				props.OnSettings(seconds, notifications.Get(), popupSeconds)
+			}
+			mode := strings.ToLower(strings.TrimSpace(agentMode.Get()))
+			if mode != "manual" && mode != "auto" {
+				mode = "manual"
+			}
+			if props.OnAgentSettings != nil {
+				props.OnAgentSettings(application.AgentSettings{
+					ProjectsDir:    strings.TrimSpace(agentProjectsDir.Get()),
+					Client:         client,
+					ExePath:        strings.TrimSpace(agentExePath.Get()),
+					WindowTitle:    strings.TrimSpace(agentWindowTitle.Get()),
+					Mode:           mode,
+					SendEnter:      mode == "auto",
+					TimeoutMinutes: timeoutMinutes,
+				})
+			}
+			close()
 		}
-		mode := strings.ToLower(strings.TrimSpace(agentMode.Get()))
-		if mode != "manual" && mode != "auto" {
-			mode = "manual"
+
+		baseURL := strings.TrimSpace(baseURLText.Get())
+		if baseURL == "" {
+			baseURLError.Set(baseURLErrorText)
+			return
 		}
-		if props.OnAgentSettings != nil {
-			props.OnAgentSettings(application.AgentSettings{
-				ProjectsDir:    strings.TrimSpace(agentProjectsDir.Get()),
-				Client:         client,
-				ExePath:        strings.TrimSpace(agentExePath.Get()),
-				WindowTitle:    strings.TrimSpace(agentWindowTitle.Get()),
-				Mode:           mode,
-				SendEnter:      mode == "auto",
-				TimeoutMinutes: timeoutMinutes,
+		if baseURL != strings.TrimSpace(props.data().BaseURL) {
+			if props.OnBaseURL == nil {
+				baseURLError.Set(baseURLSaveErrorText)
+				return
+			}
+			// Switching servers starts a fresh login and resets session-scoped
+			// settings, so a successful switch closes the dialog without applying
+			// drafts that belonged to the previous server.
+			props.OnBaseURL(baseURL, func(message string) {
+				if message != "" {
+					baseURLError.Set(message)
+					return
+				}
+				close()
 			})
+			return
 		}
-		close()
+		finish()
 	}
 
 	wasOpen := false
@@ -104,6 +134,8 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		}
 		wasOpen = true
 		data := props.data()
+		baseURLText.Set(data.BaseURL)
+		baseURLError.Set("")
 		pollText.Set(strconv.Itoa(data.PollSeconds))
 		notifications.Set(data.NotificationsEnabled)
 		popupText.Set(strconv.Itoa(data.PopupSeconds))
@@ -119,7 +151,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	})
 
 	return ui.Dialog{
-		TestID: "settings-dialog", Title: "设置", Description: "调整自动刷新、消息弹窗和桌面通知。",
+		TestID: "settings-dialog", Title: "设置", Description: "调整禅道服务地址、自动刷新、消息弹窗和桌面通知。",
 		Open: open.Get,
 		OnOpenChange: func(shown bool, _ base.Reason) {
 			if !shown {
@@ -132,6 +164,28 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 				Style:        ui.FillRest,
 				ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}},
 				Children: []core.Node{
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "禅道服务地址", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						ui.Input{
+							TestID: "zentao-base-url", Label: "禅道服务地址", Placeholder: "http://192.168.2.225/biz/",
+							Value: baseURLText.Get,
+							OnChange: func(text string) {
+								baseURLText.Set(text)
+								if baseURLError.Get() != "" {
+									baseURLError.Set("")
+								}
+							},
+							Invalid: func() bool { return baseURLError.Get() != "" },
+							Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
+						},
+						core.Text{Content: "切换地址后会退出当前登录，凭据按服务器分别保存", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{
+							When: func() bool { return baseURLError.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return settingsError(cx, baseURLError.Get, "base-url-error")
+							},
+						},
+					}),
 					settingsGroup(cx, []core.Node{
 						core.Text{Content: "轮询间隔（秒）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 						ui.Input{

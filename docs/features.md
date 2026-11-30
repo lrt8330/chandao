@@ -1,7 +1,7 @@
 # 禅道助手 · 功能分析
 
 > 面向后续开发的功能清单与模块地图。代码结构以此为准，改动功能前先查本文档定位入口。
-> 更新日期：2026-11-29（对应 main `f136bda`）
+> 更新日期：2026-11-30（对应 main `fc0038e`）
 
 ## 1. 应用一句话
 
@@ -12,16 +12,21 @@ AI 分析；数据通道优先 REST API，不可用时自动回退网页抓取�
 ## 2. 模块地图（依赖由外向内）
 
 ```
-app.go / runtime.go / profile.go     窗口装配、会话运行时、按实例+账号的隔离存储
-internal/ui/                          工作台、详情、导出、弹窗、历史、报表、设置、命令面板
-internal/application/                 控制器：轮询、增量/对账、操作、详情、事件回调
+app.go / runtime.go / profile.go / mcp_mode.go  窗口装配、会话运行时、账号隔离、--mcp 入口
+internal/ui/                          工作台、详情、导出、弹窗、历史、报表、设置、命令面板、智能体运行记录
+internal/application/                 控制器：轮询、增量/对账、操作、详情、评论、事件回调
 internal/domain/                      Item / ItemDetail / Change / Finished 等纯模型
-internal/infrastructure/zentao/       HTTP 客户端、网页解析、REST API 适配、通道网关
+internal/infrastructure/zentao/       HTTP 客户端、网页解析、REST API 适配、通道网关、评论与附件下载
+internal/infrastructure/agentdispatch 桌面智能体调度：项目目录、prompt、窗口注入、回传 API、runs
+internal/infrastructure/localapi/     GUI 本机 HTTP API（MCP 子进程通道）
+internal/mcpserver/                   --mcp stdio MCP 服务（三个工具）
 internal/infrastructure/notifyhistory SQLite 通知历史 + 报表快照
 internal/infrastructure/storage/      state.json 快照仓库
 internal/infrastructure/security/     凭据管理器适配
+internal/infrastructure/applock/      单实例锁
+internal/infrastructure/applog/       应用日志
 cmd/zentaoctl/                        实机校验工具（-api 只读探测 API 能力）
-projects/                             （规划中）按禅道项目名组织的智能体工作目录
+projects/                             智能体项目目录：模板、项目对照表、各项目上下文
 ```
 
 依赖规则：ui → application → domain；infrastructure 实现 application 定义的
@@ -33,19 +38,20 @@ projects/                             （规划中）按禅道项目名组织的
 
 | 项 | 说明 |
 |---|---|
-| 入口 | 登录面板（`ui/login.go`）→ `runtime.login` |
+| 入口 | 登录面板（`ui/login.go`）→ `runtime.login`；设置里可改服务地址 |
+| 服务地址 | 启动优先级 `ZENTAO_BASE_URL` → 数据目录 `server.txt` → 默认 `http://192.168.2.225/biz/`；设置改地址保存后退出当前登录（`profile.go`） |
 | 凭据 | 按「规范化实例地址哈希 + 账号哈希」存系统凭据管理器（`profile.go saveLogin/readLogin`） |
-| 隔离 | 快照与历史库按 `profiles/<实例>/<账号>/` 分目录；切换账号重建视图 |
+| 隔离 | 快照与历史库按 `profiles/<实例地址哈希>/<账号哈希>/` 分目录；切换账号重建视图 |
 | 首次 | 升级后需重新登录一次（旧凭据不迁移） |
 
 ### 3.2 数据同步（双通道）
 
 | 项 | 说明 |
 |---|---|
-| 通道选择 | 登录时只读探测 REST API（token、三类列表、动作路由），通过则本会话读写走 API，否则回退网页抓取（`zentao/gateway.go`） |
-| API 适配 | 面向禅道 22.7：任务用 search 模式，Bug/需求按产品分组查询后本地过滤指派人，cookie 与网页会话隔离（`zentao/api.go`，`97868ae`） |
+| 通道选择 | 登录时只读探测 REST API（token、三类列表、动作路由）；通过后进入混合通道：任务分页走 API，Bug/需求走网页指派页；任一项不通过整体回退网页（`zentao/gateway.go`，实际状态为 hybrid/web） |
+| API 适配 | 面向禅道 22.7：任务用 search 模式；Bug/需求 API 只能按产品查询且 `assignedTo` 不过滤，因此固定走网页指派页。API 请求使用独立 HTTP 会话，不污染网页 Cookie（`zentao/api.go`） |
 | 增量 | 按 `lastEditedDate` 倒序翻页到旧数据（−2 分钟安全余量），单类 50 页预算，超限回退全量 |
-| 全量 | 每 20 轮或超预算时对账；条目上限 2 万条（`maxSnapshotItems`，`8552428`）；大账号对账节流 1 小时 |
+| 全量 | 每 20 轮或超预算时对账；条目上限 2 万条（`maxSnapshotItems`）；大账号对账节流 1 小时 |
 | 退避 | 刷新失败按指数退避重试，避免持续打挂服务端 |
 | 落盘 | 快照无变化不写盘；基线在保存成功后才推进（copy-on-write） |
 | 探测工具 | `go run ./cmd/zentaoctl … -api`（只读） |
@@ -57,7 +63,8 @@ projects/                             （规划中）按禅道项目名组织的
   应用内生命周期按钮（控制器按基线拒绝过期写入）
 - 列表：按项目分组、类型筛选（全部/任务/需求/Bug）、仅看本轮变化、
   本地搜索（标题/项目/`#编号`/`类型:编号`）、项目概览（离线可用）
-- **分页**：列表分页加载，每页条数可调（`6bcdb60`），`OnLoadPage` 按需取数
+- **分页**：列表分页加载，默认每页 10 条，可选 20/50/100 条；`OnLoadPage`
+  只在翻页时取数，已浏览页在控制器内缓存复用
 - KPI：任务/Bug/需求计数、本轮新增与状态变化
 - 状态栏：连接状态 + 数据通道徽标（API 同步 / 网页抓取）+ 上次刷新
 - 离线快照：未连接时仍可浏览、搜索、筛选（`ui/local_browse.go`）
@@ -88,7 +95,7 @@ projects/                             （规划中）按禅道项目名组织的
   事件明细查询（范围/类型/关键字）、任务/Bug 构成
 - 数据源 = 该账号自己的 notify.db；筛选按内容比较刷新
 
-### 3.7 桌面智能体调度（`infrastructure/agentdispatch`，P0）
+### 3.7 桌面智能体调度（`infrastructure/agentdispatch`，已实现）
 
 - 入口：详情操作行「交给桌面智能体」（`ui/item_detail.go` `id:dispatch-agent`）
 - 链路：`runtime.dispatchAgent` → `FetchItemDetail` → `agentdispatch.Service.Dispatch`
@@ -105,14 +112,17 @@ projects/                             （规划中）按禅道项目名组织的
   默认）/ 自动（注入并发送，模型直接开工）；详情按钮文案随模式变化
 - 发送键：Enter / Ctrl+Enter 可配（部分客户端以 Ctrl+Enter 发送）
 - 记录：数据目录 `runs/<事项Key>/<时间戳>/`：`prompt.md`、`events.jsonl`、
-  `status.json`；`result.md` 出现正式回报（`## 问题分析` 开头）即闭环，
-  超时（默认 30 分钟）记 timeout 并发系统通知
+  `status.json`；状态依次为 launched → injected / degraded，
+  收尾为 done / timeout（`abandoned` 预留给人工放弃）；`result.md` 出现
+  正式回报（`## 问题分析` 开头）即闭环，超时（默认 30 分钟）记 timeout
+  并发系统通知
 - 回收三通道：result.md 轮询 / 回传 API（127.0.0.1 随机端口 + 单次
   token，prompt 里给 curl 示例）/ 剪贴板导入（工作台「智能体」对话框
   按钮，要求回报以「## 问题分析」开头）；任何一条完成即回调并写
   result.md，run 目录始终自洽
 - 设置：设置对话框「桌面智能体」分组（项目根路径、客户端 zcode/qoder、
-  exe 路径、窗口标题、超时、调度模式），随快照持久化
+  exe 路径、窗口标题、超时 1–240 分钟默认 30、调度模式、发送键
+  Enter/Ctrl+Enter），随快照持久化；调度模式默认手动，自动模式才发送
 - 工作台头部「智能体」对话框：最近 20 条运行（状态/完成程度/消息），
   点行查看事件时间线与回报全文；底部「写回禅道备注」（评论走网页表单，
   完结事项也可备注）与「从剪贴板导入结果」
@@ -132,13 +142,15 @@ projects/                             （规划中）按禅道项目名组织的
 ### 3.9 MCP 直连（`--mcp`）
 
 - GUI 进程启动时在 127.0.0.1 随机端口起本地 API（每次启动随机 token，
-  端点写入数据目录 `localapi.json`，退出删除）
+  端点写入数据目录 `localapi.json`，退出删除）；发现文件权限 0600
+- 本地 API 只接受 `POST` + `Authorization: Bearer <token>`：
+  `/api/items`、`/api/item`、`/api/report`；未登录时返回明确错误
 - `禅道助手.exe --mcp` 以 stdio MCP 服务运行，工具经本地 API 转给 GUI：
   - `zentao_list_assigned`：列出指派事项（可按 type/project 过滤）
   - `zentao_get_item`：读取完整详情（正文/侧栏/历史/附件清单）
   - `zentao_report_result`：把结论登记为运行记录（来源 mcp，可在应用内
-    查看与写回禅道备注）
-- 子进程不持有禅道凭据；GUI 未运行时工具返回明确错误
+    查看与写回禅道备注）；只登记记录，不直接写禅道
+- 子进程不持有禅道凭据；GUI 未运行或未登录时工具返回明确错误
 - 客户端配置示例（ZCode/Qoder 的 MCP 配置）：
 
 ```json
@@ -156,6 +168,18 @@ projects/                             （规划中）按禅道项目名组织的
 
 - 附件下载见 3.7；开机启动的平台调用统一经引擎线程（cx.Post），修复
   启动期与登录项查询的数据竞态（-race 实测）
+- 数据目录（Windows：`%APPDATA%\dev.chandao.zentaotray\`）：
+
+```
+server.txt                         当前禅道服务地址
+localapi.json                      MCP 子进程发现文件（GUI 退出删除）
+app.lock / show.signal             单实例锁与二次启动聚焦信号
+autostart.optout                   用户关闭过开机启动的标记
+logs/app.log(.1)                   应用日志（2 MiB 轮转一代）
+profiles/<实例地址哈希>/<账号哈希>/state.json     快照与设置
+profiles/<实例地址哈希>/<账号哈希>/notify.db     通知历史与报表
+runs/<事项Key>/<时间戳>/           智能体运行记录（prompt/事件/状态/结果/附件）
+```
 
 - 应用日志：`数据目录/logs/app.log`（2MB 轮转一代，互斥写入）；记录
   启动/登录/刷新/调度/写回等关键节点与错误类别
@@ -176,6 +200,7 @@ projects/                             （规划中）按禅道项目名组织的
 |---|---|
 | `Item` | 类型/ID/标题/项目/状态/更新时间/URL；`Key()` = `type:id`；`Finished()` 判定终结状态 |
 | `ItemDetail` | Main/Side 文本、History、Images、Attachments（`95804a0`） |
+| `DetailAttachment` | 附件名称/URL/大小；导出用清单，调度时可下载内容 |
 | `Snapshot` | Items 索引 + LastSuccess/LastReconcile/Initialized + 设置（轮询/通知/弹窗秒数） |
 | `Change` | Kind=new/status、Old/New 状态；成功保存后经 `SetOnChanges` 落历史 |
 
@@ -186,16 +211,22 @@ projects/                             （规划中）按禅道项目名组织的
 轮询:   Controller.run → Refresh → Gateway.FetchAssignedItems(UpdatedSince) → DetectChanges → Save → onChanges/onSnapshot
 操作:   OnRunItemAction → Controller.RunItemAction（基线校验→登录→API 路由或网页表单）→ 成功后 refresh
 详情:   OnExportItem → Controller.FetchItemDetail → Gateway.FetchItemDetail（网页详情页解析）
+调度:   OnDispatchAgent → runtime.dispatchAgent → FetchItemDetail → agentdispatch.Dispatch（项目目录→prompt→注入→runs）
+评论:   OnWriteBackComment → Controller.AddComment → Gateway.AddComment（网页评论表单）
+MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI /api/items|item|report
 ```
 
 ## 6. 测试地图
 
 | 包 | 覆盖 |
 |---|---|
-| 根包 | 窗口/托盘装配、账号隔离（`profile_test.go`）、错误文案映射 |
-| application | 基线/增量/对账/预算/退避/操作校验/事件回调 |
-| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情解析、22.7 端点 |
-| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标 |
+| 根包 | 窗口/托盘装配、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射 |
+| application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体设置校验/事件回调 |
+| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、附件下载、22.7 端点 |
+| infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键 |
+| infrastructure/localapi | Bearer 鉴权、items/detail/report、发现文件与错误 |
+| mcpserver | 三个工具的输入校验与本地 API 调用 |
+| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作 |
 
 命令：`go test ./...`；竞态逐包 `go test -race ./internal/...`；
 构建 `go tool nsgo build -target windows_x64`（安装目录与 dist 哈希须一致，
@@ -204,7 +235,14 @@ projects/                             （规划中）按禅道项目名组织的
 ## 7. 已知边界与注意点
 
 1. 需求列表列名假设未经真实环境充分验证（夹具为合成），实机失败先跑 zentaoctl。
-2. 详情抓取只走网页详情页；API 模式下详情/评论/附件上传等仍走网页路径。
-3. 评论回写、附件下载尚未实现（导出只有附件名称与 URL）。
-4. `tmp-seed/` 为本机诊断脚本（已 gitignore），不入库。
-5. 写操作语义：只有明确成功才报成功；「结果未知」提示刷新核实，绝不自动重试。
+2. 详情抓取只走网页详情页；API 模式下详情、评论、附件下载仍走网页路径
+   （评论 API 未验证）。
+3. 导出文本只含附件名称与下载 URL；附件内容仅在桌面智能体调度时下载到
+   run 目录（同源 URL、最多 10 个、单文件 ≤20 MiB，单个失败不中断）。
+4. 数据通道是混合模式：任务 API + Bug/需求网页；未实现 Bug/需求 API 指派分页。
+5. 窗口注入仅 Windows，依赖窗口标题、前台焦点与剪贴板；失败降级为
+   「已复制到剪贴板，请手动粘贴」。MCP 是不依赖窗口的替代入口。
+6. MCP 依赖 GUI 运行且已登录；`--mcp` 子进程不持有禅道凭据，
+   `zentao_report_result` 只登记运行记录，写回禅道仍需人工在应用内操作。
+7. 写操作语义：只有明确成功才报成功；「结果未知」提示刷新核实，绝不自动重试。
+8. `tmp-seed/` 为本机诊断脚本（已 gitignore），不入库。

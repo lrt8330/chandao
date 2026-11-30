@@ -16,7 +16,7 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
 - **禅道操作**：按状态提供 开始/完成/暂停/继续/取消/关闭（任务）、
   解决/激活/关闭（Bug），确认后写入禅道并自动刷新
 - **数据通道**：登录时探测 REST API；任务分页走 API，Bug/需求因禅道
-  22.7 的指派过滤限制走网页，状态栏显示「API + 网页」，失败整体回退网页
+  22.7 的指派过滤限制走网页，状态栏显示「API + 网页」，探测失败整体回退网页
 - **轻量轮询**：默认 60 秒（30~300 可调），后台只取三类最近 10 条和
   总数，不周期性全量拉取
 - **消息弹窗**：检出的变化逐条或摘要弹窗，点击定位到列表行；托盘可开关
@@ -25,19 +25,37 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   1 万条），可回查
 - **报表（独立窗体）**：指派总量演变折线、按天变化统计、事件明细查询
   （范围/类型/关键字）、任务/Bug 构成占比
-- **MCP 直连**：`禅道助手.exe --mcp` 以 stdio MCP 服务启动，桌面端智能体
-  （ZCode/Qoder 等）可直接调用工具读指派事项/详情、回报结论，无需窗口注入
 - **桌面智能体调度**：项目目录支持对照表（`projects/项目对照表.json`，
   禅道项目名 → 任意本地目录）优先、同名目录智能匹配兜底；详情页一键把「项目上下文 + 完整事项」注入
   ZCode / Qoder 客户端窗口；结果经 result.md / 回传 API / 剪贴板导入
   记录到 runs 目录（设计见 docs/plans/2026-11-29-agent-dispatch.md）
-- **命令面板**：`Ctrl+K` 搜索并执行全部动作；`Ctrl+R` 立即刷新
+- **MCP 直连**：`禅道助手.exe --mcp` 以 stdio MCP 服务启动，桌面端智能体
+  （ZCode/Qoder 等）可直接调用工具读指派事项/详情、回报结论，无需窗口注入
+- **运行基础**：托盘常驻、开机启动（默认开启）、单实例聚焦、应用日志、
+  命令面板 `Ctrl+K`、`Ctrl+R` 立即刷新
 
-## 构建与安装
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| [README.md](README.md) | 功能概览、构建运行、配置与数据目录 |
+| [docs/features.md](docs/features.md) | 面向开发的功能清单、模块地图、调用链、测试地图与已知边界 |
+| [docs/zentao-integration.md](docs/zentao-integration.md) | 禅道同步端点、写操作、评论回写、详情导出与实机校验 |
+| [docs/plans/2026-11-29-agent-dispatch.md](docs/plans/2026-11-29-agent-dispatch.md) | 桌面智能体调度：项目目录、注入、结果回收、安全边界 |
+| [projects/README.md](projects/README.md) | 智能体项目目录契约、对照表与模板 |
+| [docs/plans/2026-11-27-zentao-tray-design.md](docs/plans/2026-11-27-zentao-tray-design.md) | 第一版托盘助手设计（历史范围） |
+| [docs/plans/2026-11-27-zentao-tray.md](docs/plans/2026-11-27-zentao-tray.md) | 第一版实施计划（已完成） |
+| [docs/verification/2026-11-27-build.md](docs/verification/2026-11-27-build.md) | 2026-11-27 Windows 构建与交付校验记录 |
+
+## 构建与运行
+
+要求 Go 1.27.3+ 与 NSGo CLI：
 
 ```sh
 go test ./...                            # 回归
+go test -race ./internal/...             # 竞态检查（逐包）
 go tool nsgo build -target windows_x64   # 产出 dist\
+go tool nsgo dev                         # 开发调试（native 目标 + 热重载）
 ```
 
 日常使用的安装在 `C:\Users\Administrator\AppData\Local\Programs\禅道助手\`，
@@ -48,14 +66,98 @@ cp dist/禅道助手-0.1.0-windows_x64/禅道助手.exe \
    "C:/Users/Administrator/AppData/Local/Programs/禅道助手/禅道助手.exe"
 ```
 
-开发调试：`go tool nsgo dev`（nsgo.yaml 默认 native 目标 + 热重载）。
+## 首次使用
+
+1. 启动后填写禅道服务地址与账号密码。默认地址 `http://192.168.2.225/biz/`，
+   也可用环境变量 `ZENTAO_BASE_URL` 覆盖；设置里改地址会写入数据目录
+   `server.txt` 并退出当前登录。
+2. 登录凭据按「服务器 + 账号」隔离保存到系统凭据管理器，不落盘；快照与
+   通知历史同样按账号分目录，换账号不会看到上一账号的数据。升级后首次
+   启动需要重新登录一次。
+3. 在「设置」中调整轮询间隔（30–300 秒）、消息弹窗保留时间（0–60 秒）、
+   开机启动与桌面智能体参数。
+
+## 桌面智能体调度
+
+在「设置 → 桌面智能体」填写项目根路径、客户端（zcode / qoder）、exe 路径、
+窗口标题关键字、超时（1–240 分钟）、调度模式与发送键。详情页点「交给桌面
+智能体」后：
+
+1. 根据事项所属项目定位 `projects/<项目名>/`（或 `projects/项目对照表.json`
+   里显式映射的目录），读取 `项目说明.md` 与 `Agent指引.md`；
+2. 组装 `prompt.md`，把附件（同源、最多 10 个、单文件 ≤20 MiB）下载到
+   `runs/<事项Key>/<时间戳>/attachments/`；
+3. 启动/聚焦客户端窗口并粘贴提示词；手动模式下不发送，自动模式按设置的
+   发送键发送；
+4. 通过 result.md、回传 API 或剪贴板导入任一通道回收结论，记录到 run 目录。
+
+目录契约、对照表与提示词约定见 [projects/README.md](projects/README.md) 和
+[docs/plans/2026-11-29-agent-dispatch.md](docs/plans/2026-11-29-agent-dispatch.md)。
+
+## MCP 直连
+
+GUI 运行时会在 `127.0.0.1` 随机端口启动本机 API，并把地址与一次性 token
+写入数据目录 `localapi.json`。`--mcp` 子进程读取该文件，向智能体提供三个
+工具（不持有禅道凭据）：
+
+| 工具 | 作用 |
+|---|---|
+| `zentao_list_assigned` | 列出指派事项，可按 `type`（task/bug/story）或 `project` 过滤 |
+| `zentao_get_item` | 读取完整详情（正文、侧栏、历史、附件清单） |
+| `zentao_report_result` | 把结论登记为运行记录（来源 mcp），可在应用内查看并写回禅道备注 |
+
+客户端配置示例：
+
+```json
+{
+  "mcpServers": {
+    "zentao-assistant": {
+      "command": "C:/Users/<你>/AppData/Local/Programs/禅道助手/禅道助手.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+GUI 未运行或未登录时工具会返回明确错误；`localapi.json` 随 GUI 退出删除。
+
+## 数据目录
+
+Windows 下为 `%APPDATA%\dev.chandao.zentaotray\`（NSGo `cx.DataDir()`）：
+
+| 路径 | 内容 |
+|---|---|
+| `server.txt` | 当前禅道服务地址 |
+| `profiles/<实例地址哈希>/<账号哈希>/state.json` | 该账号的本地快照与设置 |
+| `profiles/<实例地址哈希>/<账号哈希>/notify.db` | 该账号的通知历史与报表数据 |
+| `runs/<事项Key>/<时间戳>/` | 智能体运行记录：`prompt.md`、`events.jsonl`、`status.json`、`result.md`、`attachments/` |
+| `logs/app.log`（及 `.1`） | 应用日志，2 MiB 轮转一代 |
+| `localapi.json` | MCP 子进程发现文件，GUI 退出时删除 |
+| `app.lock` / `show.signal` | 单实例锁与二次启动聚焦信号 |
+| `autostart.optout` | 用户明确关闭过开机启动的标记 |
+
+## 代码结构
+
+```
+app.go / runtime.go / profile.go / mcp_mode.go   窗口装配、会话运行时、账号隔离、--mcp 入口
+internal/domain/               事项与变化模型
+internal/application/          控制器：轮询、增量/对账、操作、详情、设置
+internal/infrastructure/zentao/          禅道客户端与解析、REST API 适配、通道网关
+internal/infrastructure/agentdispatch/   桌面智能体调度（项目目录、prompt、注入、回传、runs）
+internal/infrastructure/localapi/        GUI 本机 HTTP API（MCP 子进程通道）
+internal/mcpserver/                      --mcp stdio MCP 服务（三个工具）
+internal/infrastructure/notifyhistory/   SQLite 通知历史与报表快照
+internal/infrastructure/storage/         state.json 快照仓库
+internal/infrastructure/security/        凭据管理器适配
+internal/infrastructure/applock/         单实例锁
+internal/infrastructure/applog/          应用日志
+internal/ui/                   工作台、详情、报表窗体、弹窗、命令面板、设置
+cmd/zentaoctl/                 禅道实机校验工具
+projects/                      智能体项目目录（模板 / 对照表 / 各项目上下文）
+testdata/                      页面夹具（live/ 为实机抓取，不入库）
+```
 
 ## 禅道集成
-
-默认服务器地址 `http://192.168.2.225/biz/`，可用环境变量
-`ZENTAO_BASE_URL` 覆盖。登录凭据按「服务器 + 账号」隔离保存到系统凭据
-管理器，不落盘；快照与通知历史同样按账号分目录，换账号不会看到上一
-账号的数据。升级后首次启动需要重新登录一次。
 
 同步端点、预算、操作实现与**实机校验流程**见
 [docs/zentao-integration.md](docs/zentao-integration.md)。
@@ -66,14 +168,9 @@ cp dist/禅道助手-0.1.0-windows_x64/禅道助手.exe \
 go run ./cmd/zentaoctl -base http://192.168.2.225/biz/ -account 账号 -password 密码
 ```
 
-## 代码结构
+## 安全与隐私
 
-```
-app.go / runtime.go            窗口装配与会话运行时
-internal/domain/               事项与变化模型
-internal/application/          控制器：轮询、增量/对账、操作
-internal/infrastructure/       禅道客户端与解析、SQLite 历史、凭据
-internal/ui/                   工作台、详情、报表窗体、弹窗、命令面板
-cmd/zentaoctl/                 禅道实机校验工具
-testdata/                      页面夹具（live/ 为实机抓取，不入库）
-```
+- 密码只存系统凭据管理器，不写入源码、状态文件或日志。
+- 导出内容移除 `zentaosid` 等会话参数，不把登录会话复制给外部 AI。
+- MCP 子进程不持有禅道凭据；本机 API 只绑 `127.0.0.1`，token 每次启动随机生成。
+- 智能体的「建议操作」只是建议，写回禅道必须由用户在确认框中执行。

@@ -62,11 +62,11 @@ func (w *ReportWindow) Open() {
 		Width:  reportWindowWidth,
 		Height: reportWindowHeight,
 	}, func(windowCx *core.Scope) core.Node {
-		return reportWindowBody(windowCx, w.store, func() {
+		return WindowChrome(windowCx, "报表 · 禅道助手", reportWindowBody(windowCx, w.store, func() {
 			if w.window != nil {
 				w.window.Close()
 			}
-		})
+		}))
 	})
 }
 

@@ -22,7 +22,7 @@ func openImagePreview(cx *core.Scope, source core.ImageSource, rawURL string) {
 	desktop.OpenWindow(cx, desktop.WindowOptions{
 		Key: key, Title: "图片预览", Width: 1100, Height: 820,
 	}, func(windowCx *core.Scope) core.Node {
-		return imagePreviewWindowBody(windowCx, &source, rawURL)
+		return WindowChrome(windowCx, "图片预览", imagePreviewWindowBody(windowCx, &source, rawURL))
 	})
 }
 

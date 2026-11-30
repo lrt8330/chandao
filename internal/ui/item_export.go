@@ -51,11 +51,11 @@ func (w *ItemExportWindow) Open(item domain.Item) {
 		Width:  itemExportWindowWidth,
 		Height: itemExportWindowHeight,
 	}, func(windowCx *core.Scope) core.Node {
-		return itemExportWindowBody(windowCx, w.data, func() {
+		return WindowChrome(windowCx, "导出事项 · 禅道助手", itemExportWindowBody(windowCx, w.data, func() {
 			if w.window != nil {
 				w.window.Close()
 			}
-		})
+		}))
 	})
 }
 

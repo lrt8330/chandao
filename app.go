@@ -57,7 +57,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 	workbench := func(windowCx *core.Scope) core.Node {
 		// 账号决定历史库与报表窗体：切换账号时重建整棵工作台，旧账号的
 		// 记录、选择与待确认操作随旧作用域一起失效。
-		return core.Dynamic(func(viewCx *core.Scope) core.Node {
+		return ui.WindowChrome(windowCx, trayTooltip, core.Dynamic(func(viewCx *core.Scope) core.Node {
 			session := runtime.viewSession.Get()
 			props := ui.WorkbenchProps{
 				DataFunc:            data.Get,
@@ -92,7 +92,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				view = ui.Workbench(viewCx, props)
 			})
 			return view
-		})
+		}))
 	}
 
 	// WindowClosing has no Forced flag in NSGo v0.3.4. QuitRequest does, so

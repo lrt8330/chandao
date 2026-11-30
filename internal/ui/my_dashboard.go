@@ -56,7 +56,7 @@ func (w *MyDashboardWindow) Open() {
 	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
 		Key: "my-dashboard", Title: "我的 · 禅道助手", Width: myDashboardWidth, Height: myDashboardHeight,
 	}, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.loadDetail, w.loadImage, w.exportItem, w.dispatch, w.openURL)
+		return WindowChrome(cx, "我的 · 禅道助手", myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.loadDetail, w.loadImage, w.exportItem, w.dispatch, w.openURL))
 	})
 }
 

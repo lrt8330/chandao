@@ -242,6 +242,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 }
 
 // cloudCanvas 铺云白画布（cloud-cobalt 的扁平底色），窄窗口收一档页边距。
+// 画布顶部叠一层极淡的钴蓝雾气渐变，给白卡留出层次，不改变留白与尺寸。
 func workbenchCanvas(cx *core.Scope) func() core.Style {
 	return func() core.Style {
 		padding := core.Points(28)
@@ -249,7 +250,15 @@ func workbenchCanvas(cx *core.Scope) func() core.Style {
 			padding = 16
 		}
 		colors := ui.ColorsOf(cx)
-		return core.Style{Background: colors.Background(), Padding: core.All(padding)}
+		return core.Style{
+			Background: colors.Background(),
+			Gradients: []core.Gradient{core.LinearGradient(180,
+				core.RGBA(cobalt, 0.05),
+				core.RGBA(cloudSurface, 0),
+				core.RGBA(cloudSurface, 0),
+			)},
+			Padding: core.All(padding),
+		}
 	}
 }
 
@@ -386,10 +395,14 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					if loading() {
 						return loadingState(cx)
 					}
-					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter, CornerRadius: 8}, StyleFunc: func() core.Style {
-						return core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
+					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter, CornerRadius: 10}, StyleFunc: func() core.Style {
+						return core.Style{
+							Background: colors.Inset(),
+							Gradients:  []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.06))},
+							BorderWidth: 1, BorderColor: core.RGBA(cobaltChipLine, 0.65),
+						}
 					}, Children: []core.Node{
-						illustration("empty-list-art", inboxAtRest),
+						illustration("empty-list-art", inboxAtRest, 162, 105),
 						core.Text{ContentFunc: emptyMessage, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 					}}
 				}),
@@ -574,7 +587,7 @@ func errorBanner(cx *core.Scope, message func() string) core.Node {
 		TestID: "error-banner", Role: core.RoleAlert,
 		Style: core.Style{Padding: core.Symmetric(10, 14), Gap: 8, CornerRadius: ui.RadiusControl},
 		StyleFunc: func() core.Style {
-			return core.Style{Background: ui.Alpha(colors.Danger(), 0.08), BorderColor: ui.Alpha(colors.Danger(), 0.25)}
+			return core.Style{Background: ui.Alpha(colors.Danger(), 0.08), BorderWidth: 1, BorderColor: ui.Alpha(colors.Danger(), 0.22)}
 		},
 		Children: []core.Node{core.Text{ContentFunc: message, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Danger)}},
 	}
@@ -598,7 +611,11 @@ func loadingState(cx *core.Scope) core.Node {
 		TestID: "loading-state",
 		Style:  core.Style{Padding: core.Symmetric(10, 12), Gap: 10, CornerRadius: ui.RadiusControl},
 		StyleFunc: func() core.Style {
-			return core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
+			return core.Style{
+				Background: colors.Inset(),
+				Gradients:  []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.04))},
+				BorderWidth: 1, BorderColor: colors.Border(),
+			}
 		},
 		Children: append(rows, core.Text{Content: "正在加载禅道数据…", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Accent)}),
 	}
@@ -796,7 +813,12 @@ func workbenchSummary(cx *core.Scope, kpis func() kpiCounts) core.Node {
 	group := func(nodes ...core.Node) core.Node {
 		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap, MinWidth: core.Pt(0), FlexShrink: 1}, Children: nodes}
 	}
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Wrap: core.Wrap, Gap: 12, Padding: core.Symmetric(10, 16)}, StyleFunc: func() core.Style { return paperSurface(cx) }, Children: []core.Node{
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Wrap: core.Wrap, Gap: 12, Padding: core.Symmetric(10, 16)}, StyleFunc: func() core.Style {
+		style := paperSurface(cx)
+		// 统计条右侧铺一层淡淡的钴蓝斜光，和画布雾气同向。
+		style.Gradients = []core.Gradient{core.LinearGradient(115, core.RGBA(cobalt, 0), core.RGBA(cobalt, 0.07))}
+		return style
+	}, Children: []core.Node{
 		group(ui.Tooltip{Text: "当前指派给我的全部记录，包含已完结事项", Trigger: monoCap(cx, "指派记录", colors.Muted)},
 			core.Text{TestID: "kpi-open-value", ContentFunc: func() string { k := kpis(); return strconv.Itoa(k.total) }, Style: ui.TypeHeading, StyleFunc: ui.Colored(colors.Accent)},
 			anchorStat(cx, "指派任务", func() int { return kpis().tasks }, "kpi-tasks-value"),
@@ -830,20 +852,25 @@ func accentChip(cx *core.Scope, svg func() *core.SVG) core.Node {
 	}
 }
 
-// paperSurface 是主内容卡面：白底、细描边、12px 圆角加一层很轻的投影，
-// 对应 cloud-cobalt 的白卡材质。
+// paperSurface 是主内容卡面：白底、细描边、12px 圆角加两层很轻的投影，
+// 对应 cloud-cobalt 的白卡材质：近处一条硬边，远处一层钴调柔雾。
 func paperSurface(cx *core.Scope) core.Style {
 	colors := ui.ColorsOf(cx)
 	return core.Style{
 		Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(),
 		CornerRadius: 12, BorderCurve: core.BorderCurveContinuous,
-		Shadows: []core.BoxShadow{cardShadow()},
+		Shadows: []core.BoxShadow{cardShadow(), cardLift()},
 	}
 }
 
-// cardShadow 是白卡的柔和投影。
+// cardShadow 是白卡的贴地阴影，勾出卡片边缘。
 func cardShadow() core.BoxShadow {
-	return ui.Shadow(0, 6, 18, 0, core.RGBA(cloudInk, 0.05))
+	return ui.Shadow(0, 1, 2, 0, core.RGBA(cloudInk, 0.05))
+}
+
+// cardLift 是白卡的悬浮柔雾，用低饱和钴色代替灰黑，层次更干净。
+func cardLift() core.BoxShadow {
+	return ui.Shadow(0, 10, 28, -6, core.RGBA(cobalt, 0.10))
 }
 
 // dialogChrome 是 cloud-cobalt 的对话框壳：白底、细边、14px 圆角加一层
@@ -853,7 +880,10 @@ func dialogChrome(cx *core.Scope) core.Style {
 	return core.Style{
 		Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(),
 		CornerRadius: 14, BorderCurve: core.BorderCurveContinuous,
-		Shadows: []core.BoxShadow{ui.Shadow(0, 20, 54, 0, core.RGBA(cloudInk, 0.18))},
+		Shadows: []core.BoxShadow{
+			ui.Shadow(0, 2, 8, 0, core.RGBA(cloudInk, 0.08)),
+			ui.Shadow(0, 28, 72, -12, core.RGBA(cloudInk, 0.22)),
+		},
 	}
 }
 

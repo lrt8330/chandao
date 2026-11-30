@@ -11,26 +11,26 @@ import (
 // Light 和 Dark 外观，应用不随系统深色模式变黑。
 // 大数字与代号的字体族在此统一定义，供各视图取用。
 const (
-	cloudCanvas      = 0xF5F7FA
+	cloudCanvas      = 0xF3F6FB
 	cloudSurface     = 0xFFFFFF
-	cloudSoft        = 0xF8FAFC
-	cloudInk         = 0x263342
-	cloudMuted       = 0x657383
-	cloudDim         = 0x8A97A6
-	cloudLine        = 0xE2E7ED
-	cloudLineHard    = 0xCBD5E1
-	cobalt           = 0x4169E1
-	cobaltDark       = 0x3157C7
-	cobaltSoft       = 0xEDF1FF
-	cobaltChipLine   = 0xB8C6F8
-	cloudSuccess     = 0x2D8A63
+	cloudSoft        = 0xF7FAFE
+	cloudInk         = 0x1F2A3A
+	cloudMuted       = 0x5C6B7D
+	cloudDim         = 0x8B98A8
+	cloudLine        = 0xDCE4F0
+	cloudLineHard    = 0xC5D2E4
+	cobalt           = 0x2563EB
+	cobaltDark       = 0x1D4ED8
+	cobaltSoft       = 0xEDF2FF
+	cobaltChipLine   = 0xC0CEF9
+	cloudSuccess     = 0x2F8F66
 	cloudSuccessSoft = 0xE8F6EF
-	cloudWarning     = 0xA8662C
-	cloudDanger      = 0xBD5548
-	bugInk           = 0xA44837
+	cloudWarning     = 0xB0722F
+	cloudDanger      = 0xC0554A
+	bugInk           = 0xA2483A
 	bugSoftFill      = 0xFBECE6
 	bugSoftLine      = 0xD9AA99
-	storyInk         = 0x216B60
+	storyInk         = 0x1F6B60
 	storySoftFill    = 0xE3F4EF
 	storySoftLine    = 0x97CABE
 
@@ -74,9 +74,9 @@ func applyWorkbenchPalette(palette *core.Palette) {
 	palette.Success = core.RGB(cloudSuccess)
 	palette.Warning = core.RGB(cloudWarning)
 	palette.Danger = core.RGB(cloudDanger)
-	palette.Selection = core.RGBA(cobalt, 0.12)
-	palette.Focus = core.RGBA(cobalt, 0.45)
-	palette.Scrollbar = core.RGB(cloudMuted).Faded(0.3)
+	palette.Selection = core.RGBA(cobalt, 0.10)
+	palette.Focus = core.RGBA(cobalt, 0.35)
+	palette.Scrollbar = core.RGB(cloudMuted).Faded(0.24)
 
 	palette.SetColor("inset", core.RGB(cloudSoft))
 	palette.SetColor("raised", core.RGB(cloudSurface))

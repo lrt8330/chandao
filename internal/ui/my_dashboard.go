@@ -145,7 +145,14 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 		TestID: "my-dashboard-window",
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(24), Gap: 16},
 		StyleFunc: func() core.Style {
-			return core.Style{Background: colors.Background()}
+			return core.Style{
+				Background: colors.Background(),
+				Gradients: []core.Gradient{core.LinearGradient(180,
+					core.RGBA(cobalt, 0.05),
+					core.RGBA(cloudSurface, 0),
+					core.RGBA(cloudSurface, 0),
+				)},
+			}
 		},
 		Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
@@ -288,7 +295,10 @@ func myDashboardTile(cx *core.Scope, label string, value func() string, testID s
 		TestID: testID, OnPress: func(core.PressEvent) { onPress() },
 		Style: core.Style{Padding: core.All(12), Gap: 4},
 		StyleFunc: func() core.Style {
-			return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10}
+			style := core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10}
+			style.Gradients = []core.Gradient{core.LinearGradient(180, core.RGBA(cobalt, 0.05), core.RGBA(cloudSurface, 0))}
+			style.Shadows = []core.BoxShadow{ui.Shadow(0, 1, 2, 0, core.RGBA(cloudInk, 0.05))}
+			return style
 		},
 		Children: []core.Node{
 			core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
@@ -396,7 +406,9 @@ func myDashboardTableStyles(colors ui.Colors) datatable.Styles {
 	p := colors.Now()
 	cell := core.Style{Padding: core.Symmetric(7, 10), FontSize: 13}
 	return datatable.Styles{
-		Header:     core.Style{Background: p.Inset, BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},
+		Header: core.Style{Background: p.Inset,
+			Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(cobalt, 0.06), core.RGBA(cloudSurface, 0))},
+			BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},
 		HeaderCell: cell.Merge(core.Style{FontWeight: ui.Medium}), HeaderContent: cell,
 		Row:         core.Style{BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},
 		RowOdd:      core.Style{Background: p.Inset},

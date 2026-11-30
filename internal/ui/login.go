@@ -56,7 +56,7 @@ func loginIntro(cx *core.Scope) core.Node {
 		TestID: "login-intro",
 		Style:  core.Style{Width: core.Pt(300), Gap: 12},
 		Children: []core.Node{
-			core.Show{When: func() bool { return cx.Env().Window().Height >= 700 }, Then: func(*core.Scope) core.Node { return illustration("login-art", assignmentDesk) }},
+			core.Show{When: func() bool { return cx.Env().Window().Height >= 700 }, Then: func(*core.Scope) core.Node { return illustration("login-art", assignmentDesk, 276, 112) }},
 			monoCap(cx, "禅道助手", colors.Accent),
 			core.Text{
 				Content: "登录禅道，只看指派给你的事", Role: core.RoleHeader,

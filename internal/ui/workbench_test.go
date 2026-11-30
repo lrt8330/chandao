@@ -617,11 +617,11 @@ func TestWorkbenchShowsHeaderAndKPIs(t *testing.T) {
 		},
 	}, OnRefresh: func() { refreshed = true }})
 
-	if got := app.Find("id:workbench").Style.Background; got != core.RGB(0xF5F7FA) {
-		t.Errorf("workbench background = %x, want F5F7FA", got)
+	if got := app.Find("id:workbench").Style.Background; got != core.RGB(cloudCanvas) {
+		t.Errorf("workbench background = %x, want %x", got, cloudCanvas)
 	}
-	if got := app.Find("id:refresh").Children[0].Style.Background; got != core.RGB(0x4169E1) {
-		t.Errorf("refresh background = %x, want 4169E1", got)
+	if got := app.Find("id:refresh").Children[0].Style.Background; got != core.RGB(cobalt) {
+		t.Errorf("refresh background = %x, want %x", got, cobalt)
 	}
 
 	app.Find("text:禅道助手")
@@ -667,8 +667,8 @@ func TestWorkbenchSettingsOpensAndCloses(t *testing.T) {
 	if dialog.Props.Role != core.RoleDialog {
 		t.Fatalf("settings role = %v, want dialog", dialog.Props.Role)
 	}
-	if dialog.Style.Background != core.RGB(0xFFFFFF) || dialog.Style.BorderColor != core.RGB(0xE2E7ED) {
-		t.Fatalf("settings background/border = %x/%x, want FFFFFF/E2E7ED", dialog.Style.Background, dialog.Style.BorderColor)
+	if dialog.Style.Background != core.RGB(cloudSurface) || dialog.Style.BorderColor != core.RGB(cloudLine) {
+		t.Fatalf("settings background/border = %x/%x, want %x/%x", dialog.Style.Background, dialog.Style.BorderColor, cloudSurface, cloudLine)
 	}
 	if got := app.Find("id:poll-seconds").Text; got != "60" {
 		t.Fatalf("poll seconds = %q, want 60", got)

@@ -231,7 +231,7 @@ func detailImage(cx *core.Scope, index int, url string, loadImage func(string, f
 				return core.View{}
 			}
 			return core.Image{Source: *img, ResizeMode: core.Contain, Label: "详情图片",
-				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240), CornerRadius: 8, Background: colors.Inset()}}
+				Style: core.Style{Width: core.Pct(100), Height: core.Pt(240), CornerRadius: 8, Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}}
 		}),
 		core.Text{Content: url, Selectable: core.SelectableOn, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 	}}

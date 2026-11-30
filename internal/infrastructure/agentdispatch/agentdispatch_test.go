@@ -540,3 +540,10 @@ func TestResolveWorkdirPrefersConfiguredCodePath(t *testing.T) {
 		t.Fatalf("missing code path error = %v", err)
 	}
 }
+
+func TestDispatchRejectsNilService(t *testing.T) {
+	var s *Service
+	if _, _, err := s.Dispatch(DispatchRequest{}); err == nil || !strings.Contains(err.Error(), "未初始化") {
+		t.Fatalf("nil service dispatch error = %v", err)
+	}
+}

@@ -130,6 +130,9 @@ func NewService() *Service {
 // 结果跟踪在后台 goroutine 继续，经 onFinish 通知。返回的 run 供界面
 // 查询状态与剪贴板导入。
 func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
+	if s == nil {
+		return nil, "", errors.New("智能体调度服务未初始化，请重启应用")
+	}
 	if err := req.Settings.validate(); err != nil {
 		return nil, "", err
 	}

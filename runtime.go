@@ -996,6 +996,10 @@ func (r *workbenchRuntime) agentRunDetail(dir string, done func(detail ui.AgentR
 
 // dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
 func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message string)) {
+	if r.agent == nil {
+		done("智能体调度服务未初始化，请重启应用后再试。")
+		return
+	}
 	if r.data.Get().NeedsLogin {
 		done("请先登录禅道账号。")
 		return

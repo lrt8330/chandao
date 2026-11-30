@@ -118,6 +118,8 @@ type Service struct {
 	paste          func() bool
 	pressEnter     func() bool
 	pressCtrlEnter func() bool
+	// prepareSession 在 Qoder 侧栏按工作目录新建会话；其他客户端为 nil。
+	prepareSession func(hwnd uintptr, workdir string) (workspace string, err error)
 }
 
 func NewService() *Service {
@@ -250,13 +252,31 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		}
 		return "无法聚焦客户端窗口，prompt 已保存在 " + run.Dir(), false
 	}
-	time.Sleep(focusSettle)
-	clickX, clickY := settings.ClickX, settings.ClickY
-	if clickX == 0 && clickY == 0 {
-		clickX, clickY = defaultClickX, defaultClickY
+	workspace := ""
+	if settings.Client == ClientQoder && strings.TrimSpace(workdir) != "" && s.prepareSession != nil {
+		name, err := s.prepareSession(hwnd, workdir)
+		if err != nil {
+			message := fmt.Sprintf("未能在 Qoder 中新建项目会话：%v。prompt 已复制到剪贴板，可手动粘贴。", err)
+			if s.copyOnly(prompt) {
+				return message, false
+			}
+			return "未能在 Qoder 中新建项目会话，prompt 已保存在 " + run.Dir(), false
+		}
+		workspace = name
+		run.Event(time.Now(), "session", "已在 Qoder 工作区 "+name+" 新建会话")
+		time.Sleep(900 * time.Millisecond)
 	}
-	if clickX >= 0 && clickY >= 0 && !s.clickWindowAt(hwnd, clickX, clickY) {
-		run.Event(time.Now(), "click-failed", "输入框点击失败，粘贴可能落空")
+	time.Sleep(focusSettle)
+	// Qoder 的新任务页会把焦点交给输入框；再点一次可能落到模型/分支
+	// 工具栏上把焦点带走，所以新建会话后直接粘贴。
+	if workspace == "" {
+		clickX, clickY := settings.ClickX, settings.ClickY
+		if clickX == 0 && clickY == 0 {
+			clickX, clickY = defaultClickX, defaultClickY
+		}
+		if clickX >= 0 && clickY >= 0 && !s.clickWindowAt(hwnd, clickX, clickY) {
+			run.Event(time.Now(), "click-failed", "输入框点击失败，粘贴可能落空")
+		}
 	}
 	restore, ok := s.setClipboard(prompt)
 	if !ok {
@@ -280,8 +300,14 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 	if !pasted {
 		return fmt.Sprintf("粘贴失败，prompt 已复制到剪贴板，请在 %s 中手动粘贴（Ctrl+V）。", title), false
 	}
+	if workspace != "" {
+		if settings.SendEnter {
+			return fmt.Sprintf("已在 Qoder 工作区 %s 中新建会话并发送（目标代码目录 %s）；result.md 出现后会通知你。", workspace, workdir), true
+		}
+		return fmt.Sprintf("已在 Qoder 工作区 %s 中新建会话并粘贴任务（目标代码目录 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", workspace, workdir), true
+	}
 	if settings.SendEnter {
-		return fmt.Sprintf("已在 %s 中发送（目标代码目录 %s）；result.md 出现后会通知你。", title, workdir), true
+		return fmt.Sprintf("已发送到 %s（目标代码目录 %s）；result.md 出现后会通知你。", title, workdir), true
 	}
 	return fmt.Sprintf("已把任务粘贴到 %s（目标代码目录 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", title, workdir), true
 }

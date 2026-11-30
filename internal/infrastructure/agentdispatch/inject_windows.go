@@ -24,6 +24,7 @@ func (s *Service) installPlatform() {
 	s.paste = pasteClipboardWin
 	s.pressEnter = pressEnterWin
 	s.pressCtrlEnter = pressCtrlEnterWin
+	s.prepareSession = prepareQoderSession
 }
 
 // launchAppExec 启动客户端；workdir 作为参数传入（多数 Electron 客户端会

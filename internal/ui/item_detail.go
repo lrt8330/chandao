@@ -166,13 +166,6 @@ func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loadi
 		core.Show{When: func() bool { return errorMessage() != "" }, Then: func(cx *core.Scope) core.Node {
 			return settingsError(cx, errorMessage, "item-detail-error")
 		}},
-		core.Show{When: func() bool { return detail().Main != "" }, Then: func(*core.Scope) core.Node {
-			return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
-				core.Text{Content: "详细描述", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)},
-				core.Text{ContentFunc: func() string { return detail().Main }, Selectable: core.SelectableOn,
-					TestID: "detail-main", Style: core.Style{FontSize: 13, LineHeight: 20}, StyleFunc: ui.Colored(colors.Text)},
-			}}
-		}},
 		core.Dynamic(func(cx *core.Scope) core.Node {
 			images := detail().Images
 			if len(images) == 0 {
@@ -184,6 +177,13 @@ func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loadi
 			}
 			return core.View{Style: core.Style{Gap: 8}, Children: children}
 		}),
+		core.Show{When: func() bool { return detail().Main != "" }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+				core.Text{Content: "详细描述", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)},
+				core.Text{ContentFunc: func() string { return detail().Main }, Selectable: core.SelectableOn,
+					TestID: "detail-main", Style: core.Style{FontSize: 13, LineHeight: 20}, StyleFunc: ui.Colored(colors.Text)},
+			}}
+		}},
 		core.Show{When: func() bool { return detail().Side != "" }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Gap: 6, Padding: core.All(10)}, StyleFunc: func() core.Style {
 				return core.Style{Background: colors.Inset(), CornerRadius: 8}

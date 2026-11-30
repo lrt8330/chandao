@@ -256,6 +256,7 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 				done(domain.ItemDetail{}, userMessage(err))
 				return
 			}
+			r.log.Infof("详情加载 事项=%s 正文=%d 图片=%d", item.Key(), len(detail.Main), len(detail.Images))
 			done(detail, "")
 		})
 	}()

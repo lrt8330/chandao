@@ -67,6 +67,11 @@ type DashboardGateway interface {
 	FetchMyDashboard(ctx context.Context) (domain.MyDashboard, error)
 }
 
+// MyWorkGateway loads one of the clickable /my-work lists.
+type MyWorkGateway interface {
+	FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([]domain.Item, error)
+}
+
 // SnapshotStore loads and saves the local application state.
 type SnapshotStore interface {
 	Load(ctx context.Context) (Snapshot, error)

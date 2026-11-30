@@ -77,10 +77,11 @@ func ParseAssignedBugsWithFinished(body []byte, pageURL string) ([]domain.Item, 
 // 需求列表没有项目列，项目名退回计划或产品名。
 func ParseAssignedStories(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
-		tableID:      "storyList",
-		objectType:   "story",
-		itemType:     domain.ItemStory,
-		titleClasses: []string{"c-title", "c-name"},
+		tableID:             "storyList",
+		objectType:          "story",
+		itemType:            domain.ItemStory,
+		titleClasses:        []string{"c-title", "c-name"},
+		allowMissingUpdated: true,
 	})
 }
 
@@ -89,20 +90,56 @@ func ParseAssignedStories(body []byte, pageURL string) ([]domain.Item, error) {
 // remove them from its local index.
 func ParseAssignedStoriesWithFinished(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
-		tableID:         "storyList",
-		objectType:      "story",
-		itemType:        domain.ItemStory,
-		titleClasses:    []string{"c-title", "c-name"},
-		includeFinished: true,
+		tableID:             "storyList",
+		objectType:          "story",
+		itemType:            domain.ItemStory,
+		titleClasses:        []string{"c-title", "c-name"},
+		includeFinished:     true,
+		allowMissingUpdated: true,
+	})
+}
+
+// ParseMyWorkTasks parses the dashboard's /my-work-task list. That table does
+// not show an updated timestamp, so the field is optional.
+func ParseMyWorkTasks(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		tableID:             "taskTable",
+		objectType:          "task",
+		itemType:            domain.ItemTask,
+		titleClasses:        []string{"c-name", "c-title"},
+		allowMissingUpdated: true,
+	})
+}
+
+// ParseMyWorkBugs parses the dashboard's /my-work-bug list.
+func ParseMyWorkBugs(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		tableID:             "bugList",
+		objectType:          "bug",
+		itemType:            domain.ItemBug,
+		titleClasses:        []string{"c-title", "c-name"},
+		allowMissingUpdated: true,
+	})
+}
+
+// ParseMyWorkStories parses the dashboard's /my-work-story list.
+func ParseMyWorkStories(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		tableID:             "storyList",
+		objectType:          "story",
+		itemType:            domain.ItemStory,
+		titleClasses:        []string{"c-title", "c-name"},
+		allowMissingUpdated: true,
 	})
 }
 
 type assignedSpec struct {
-	tableID         string
-	objectType      string
-	itemType        domain.ItemType
-	titleClasses    []string
-	includeFinished bool
+	tableID             string
+	objectType          string
+	itemType            domain.ItemType
+	titleClasses        []string
+	includeFinished     bool
+	allowMissingUpdated bool
 }
 
 // AssignedPageTotal returns the server-reported number of assigned records.
@@ -477,7 +514,7 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 			UpdatedAt: record.updatedAt(),
 			URL:       detailURL,
 		}
-		if err := validateItem(item); err != nil {
+		if err := validateItem(item, spec.allowMissingUpdated); err != nil {
 			return nil, fmt.Errorf("%s row %d: %w", spec.objectType, index+1, err)
 		}
 		if _, exists := seen[item.ID]; exists {
@@ -600,7 +637,7 @@ func parseModernItem(row *html.Node, pageURL string, spec assignedSpec) (domain.
 		UpdatedAt: normalizedCellText(row, "c-lastEditedDate"),
 		URL:       detailURL,
 	}
-	if err := validateItem(item); err != nil {
+	if err := validateItem(item, spec.allowMissingUpdated); err != nil {
 		return domain.Item{}, err
 	}
 	return item, nil
@@ -618,7 +655,7 @@ func modernProject(row *html.Node) string {
 	return normalizedCellText(row, "c-product")
 }
 
-func validateItem(item domain.Item) error {
+func validateItem(item domain.Item, allowMissingUpdated bool) error {
 	switch {
 	case item.Title == "":
 		return errors.New("title is missing")
@@ -626,7 +663,7 @@ func validateItem(item domain.Item) error {
 		return errors.New("project is missing")
 	case item.Status == "":
 		return errors.New("status is missing")
-	case item.UpdatedAt == "" && item.Type != domain.ItemStory:
+	case item.UpdatedAt == "" && !allowMissingUpdated:
 		return errors.New("updated date is missing")
 	case item.URL == "":
 		return errors.New("detail URL is missing")
@@ -835,7 +872,7 @@ func parseLegacyItem(row *html.Node, pageURL string, spec assignedSpec, columns 
 		UpdatedAt: normalizedText(cellAt(row, columns.updated)),
 		URL:       detailURL,
 	}
-	if err := validateItem(item); err != nil {
+	if err := validateItem(item, spec.allowMissingUpdated); err != nil {
 		return domain.Item{}, err
 	}
 	return item, nil

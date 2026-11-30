@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"chandao/zentaotray/internal/domain"
 )
 
 const (
@@ -188,6 +190,24 @@ func (c *Client) FetchMyDashboard(ctx context.Context) ([]byte, error) {
 	body, err := c.request(ctx, http.MethodGet, "my", nil, "")
 	if err != nil {
 		return nil, fmt.Errorf("fetch my dashboard: %w", err)
+	}
+	if isLoginPage(body) {
+		return nil, ErrSessionExpired
+	}
+	return body, nil
+}
+
+// FetchMyWorkPage returns one of the /my-work-* list pages.
+func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]byte, error) {
+	switch kind {
+	case domain.ItemTask, domain.ItemBug, domain.ItemStory:
+	default:
+		return nil, fmt.Errorf("invalid my-work item type %q", kind)
+	}
+	path := "my-work-" + string(kind) + ".html"
+	body, err := c.request(ctx, http.MethodGet, path, nil, "")
+	if err != nil {
+		return nil, fmt.Errorf("fetch my-work %s: %w", kind, err)
 	}
 	if isLoginPage(body) {
 		return nil, ErrSessionExpired

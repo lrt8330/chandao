@@ -65,6 +65,7 @@ const (
 )
 
 func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), openURL func(string)) core.Node {
+	cx.SetTheme(workbenchTheme())
 	colors := ui.ColorsOf(cx)
 	dashboard := core.NewSignal(cx, &domain.MyDashboard{})
 	summaryLoading := core.NewSignal(cx, true)

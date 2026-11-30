@@ -961,3 +961,25 @@ func readAssignedFixture(t *testing.T, name string) []byte {
 	}
 	return body
 }
+
+func TestParseMyWorkTasksWithoutUpdatedColumn(t *testing.T) {
+	const body = `<table id='taskTable' class='table'>
+<thead><tr><th class='c-id'>ID</th><th class='c-name'>任务名称</th><th class='c-project'>所属项目</th><th class='c-status'>状态</th></tr></thead>
+<tbody id='myTaskList'><tr data-id='13236' data-status='wait'>
+<td class='c-id'>13236</td>
+<td class='c-name'><a href='/biz/task-view-13236.html'>示例待处理任务</a></td>
+<td class='c-project'>示例项目</td><td class='c-project'>示例迭代</td>
+<td class='c-status'><span class='status-task status-wait'>未开始</span></td>
+</tr></tbody></table>`
+	items, err := ParseMyWorkTasks([]byte(body), "http://zentao.example/biz/my-work-task.html")
+	if err != nil {
+		t.Fatalf("ParseMyWorkTasks: %v", err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	item := items[0]
+	if item.ID != "13236" || item.Title != "示例待处理任务" || item.Project != "示例项目" || item.Status != "wait" || item.UpdatedAt != "" {
+		t.Fatalf("item = %#v", item)
+	}
+}

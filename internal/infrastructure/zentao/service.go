@@ -64,6 +64,24 @@ func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 	return nil
 }
 
+// FetchMyWorkItems loads the dashboard's clickable task/story/bug list.
+func (s *Service) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([]domain.Item, error) {
+	body, err := s.client.FetchMyWorkPage(ctx, kind)
+	if err != nil {
+		return nil, serviceError(err)
+	}
+	switch kind {
+	case domain.ItemTask:
+		return ParseMyWorkTasks(body, s.client.BaseURL+"my-work-task.html")
+	case domain.ItemBug:
+		return ParseMyWorkBugs(body, s.client.BaseURL+"my-work-bug.html")
+	case domain.ItemStory:
+		return ParseMyWorkStories(body, s.client.BaseURL+"my-work-story.html")
+	default:
+		return nil, fmt.Errorf("invalid my-work item type %q", kind)
+	}
+}
+
 // FetchMyDashboard loads the native summary blocks from /my.
 func (s *Service) FetchMyDashboard(ctx context.Context) (domain.MyDashboard, error) {
 	body, err := s.client.FetchMyDashboard(ctx)

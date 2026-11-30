@@ -239,6 +239,11 @@ func (g *Gateway) FetchMyDashboard(ctx context.Context) (domain.MyDashboard, err
 	return g.web.FetchMyDashboard(ctx)
 }
 
+// FetchMyWorkItems reads one clickable /my-work list.
+func (g *Gateway) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([]domain.Item, error) {
+	return g.web.FetchMyWorkItems(ctx, kind)
+}
+
 // FetchItemDetail always uses the authenticated web detail page.
 func (g *Gateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id string) (domain.ItemDetail, error) {
 	return g.web.FetchItemDetail(ctx, kind, id)
@@ -277,6 +282,7 @@ var (
 	_ application.PageGateway      = (*Gateway)(nil)
 	_ application.DetailGateway    = (*Gateway)(nil)
 	_ application.DashboardGateway = (*Gateway)(nil)
+	_ application.MyWorkGateway    = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

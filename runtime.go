@@ -98,8 +98,8 @@ func (r *workbenchRuntime) openMyDashboard() {
 	}
 }
 
-// loadDashboardPage pages one item type for the my-dashboard window without
-// touching the main workbench's page state or request generation.
+// loadDashboardPage loads one clickable /my-work list for the my-dashboard
+// window without touching the main workbench's page state.
 func (r *workbenchRuntime) loadDashboardPage(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string)) {
 	if done == nil {
 		return
@@ -108,30 +108,34 @@ func (r *workbenchRuntime) loadDashboardPage(kind domain.ItemType, page, pageSiz
 		done(nil, 0, "请先登录禅道账号。")
 		return
 	}
-	controller, generation, _, ok := r.currentController()
-	if !ok {
+	session := r.viewSession.Get()
+	if session == nil {
 		done(nil, 0, "请先登录禅道账号。")
 		return
 	}
-	session := r.viewSession.Get()
+	gateway, ok := session.gateway.(application.MyWorkGateway)
+	if !ok {
+		done(nil, 0, "当前禅道版本暂不支持我的列表。")
+		return
+	}
 	go func() {
 		r.opMu.Lock()
 		defer r.opMu.Unlock()
-		if !r.isCurrent(generation) || r.viewSession.Get() != session {
+		if r.viewSession.Get() != session {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		result, err := controller.FetchAssignedPage(ctx, kind, page, pageSize)
+		items, err := gateway.FetchMyWorkItems(ctx, kind)
 		cancel()
 		r.cx.Post(func() {
-			if !r.isCurrent(generation) || r.viewSession.Get() != session {
+			if r.viewSession.Get() != session {
 				return
 			}
 			if err != nil {
 				done(nil, 0, userMessage(err))
 				return
 			}
-			done(result.Items, result.Total, "")
+			done(items, len(items), "")
 		})
 	}()
 }

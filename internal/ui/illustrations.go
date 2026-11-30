@@ -36,6 +36,9 @@ var popupLensSource []byte
 //go:embed art/popup-mail.svg
 var popupMailSource []byte
 
+//go:embed art/brand-mark.svg
+var brandMarkSource []byte
+
 var (
 	popupMail      = core.MustParseSVG(popupMailSource)
 	popupChecklist = core.MustParseSVG(popupChecklistSource)
@@ -47,6 +50,7 @@ var (
 	quietMail      = core.MustParseSVG(quietMailSource)
 	agentConsole   = core.MustParseSVG(agentConsoleSource)
 	reportFolio    = core.MustParseSVG(reportFolioSource)
+	brandMark      = core.MustParseSVG(brandMarkSource)
 )
 
 // illustration 以固定尺寸嵌入矢量插画；不给尺寸时视图会随容器拉伸，放大后

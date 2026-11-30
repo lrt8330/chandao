@@ -35,12 +35,9 @@ func WindowChrome(cx *core.Scope, title string, body core.Node) core.Node {
 					return core.Style{Background: colors.Surface(), BorderColor: colors.Border(), Borders: core.Edges{Bottom: 1}}
 				},
 				Children: []core.Node{
-					core.View{PointerEvents: core.PointerEventsNone,
-						Style: core.Style{Width: core.Pt(18), Height: core.Pt(18), FlexShrink: 0,
-							AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
-						Children: []core.Node{core.Text{Content: "禅", MaxLines: 1,
-							Style: core.Style{FontSize: 17, LineHeight: 18, FontWeight: ui.Bold,
-								FontFamily: "Microsoft YaHei, SimHei, sans-serif", Color: core.RGB(cobalt)}}}},
+					// 标题栏用矢量品牌徽标（钴蓝渐变底 + 禅圆笔触），矢量随
+					// DPI 缩放，不像文字图标在小尺寸下发虚或依赖系统字体。
+					illustration("brand-mark", brandMark, 18, 18),
 					core.Text{Content: title, MaxLines: 1, PointerEvents: core.PointerEventsNone,
 						Style:     ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FontWeight: ui.Semibold, LetterSpacingEm: 0.08}),
 						StyleFunc: ui.Colored(colors.Muted)},

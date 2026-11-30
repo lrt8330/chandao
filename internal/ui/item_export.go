@@ -155,7 +155,7 @@ func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData],
 					},
 				},
 			}},
-			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "item-export-toasts", CloseLabel: "关闭提示"},
+			TopToasts(toaster, "item-export-toasts"),
 		},
 	}
 }

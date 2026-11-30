@@ -238,7 +238,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef)
 				},
 			},
-			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "workbench-toasts", CloseLabel: "关闭提示"},
+			TopToasts(toaster, "workbench-toasts"),
 		},
 	}
 }

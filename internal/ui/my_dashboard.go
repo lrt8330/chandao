@@ -196,7 +196,7 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 				})
 			}),
 			myDashboardDetailDialog(cx, selectedView, detailOpen, detailData, detailLoading, detailError, exportItem, dispatch, openURL, toaster, loadImage),
-			ui.Toasts{Toaster: toaster, Placement: ui.ToastBottom, TestID: "my-dashboard-toasts", CloseLabel: "关闭提示"},
+			TopToasts(toaster, "my-dashboard-toasts"),
 		},
 	}
 }

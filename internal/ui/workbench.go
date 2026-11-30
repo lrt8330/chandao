@@ -347,6 +347,9 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 			// 筛选和「仅看本轮变化」收进列表卡，靠近内容，参考页分区头的做法。
 			workbenchFilters(cx, filter, changesOnly),
 			browse.controls(cx),
+			core.Show{When: func() bool { return data().PageLoading }, Then: func(*core.Scope) core.Node {
+				return core.Text{Content: "正在加载分页数据…", TestID: "page-loading", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
+			}},
 			core.Text{ContentFunc: func() string {
 				scope := snapshotScope(data())
 				if project := browse.project.Get(); project != "" {

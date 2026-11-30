@@ -1,6 +1,7 @@
 package application_test
 
 import (
+	"reflect"
 	"context"
 	"errors"
 	"testing"
@@ -28,7 +29,7 @@ func TestUpdateAgentSettingsValidatesAndPersists(t *testing.T) {
 	if err := controller.UpdateAgentSettings(context.Background(), agent); err != nil {
 		t.Fatalf("UpdateAgentSettings: %v", err)
 	}
-	if got := controller.CurrentSnapshot().Agent; got != agent {
+	if got := controller.CurrentSnapshot().Agent; !reflect.DeepEqual(got, agent) {
 		t.Fatalf("snapshot agent = %+v, want %+v", got, agent)
 	}
 }

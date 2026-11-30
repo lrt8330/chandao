@@ -19,6 +19,85 @@ const (
 	MappingFile      = "项目对照表.json"
 )
 
+// ResolveWorkdir 确定调度使用的工作目录与项目上下文：
+//  1. 设置里的「禅道项目 → 代码路径」映射（绝对路径或相对项目根路径）——
+//     优先，用于在真实代码仓库里新建智能体会话；
+//  2. 项目根路径下按项目名/对照表定位的上下文目录（旧行为）。
+//
+// 映射目录里如果有 项目说明.md / Agent指引.md 就读取，没有则生成最小
+// 上下文，避免要求每个代码仓库都放这两份文件。
+func ResolveWorkdir(root, project string, paths map[string]string) (dir, brief, guide string, err error) {
+	if target, ok := lookupProjectPath(paths, project); ok {
+		if !filepath.IsAbs(target) {
+			if strings.TrimSpace(root) == "" {
+				return "", "", "", fmt.Errorf("项目 %q 的代码路径是相对路径，需要先配置项目根路径", project)
+			}
+			target = filepath.Join(root, target)
+		}
+		info, statErr := os.Stat(target)
+		if statErr != nil || !info.IsDir() {
+			return "", "", "", fmt.Errorf("项目 %q 配置的代码目录不存在：%s", project, target)
+		}
+		brief, guide, err = readProjectContextOptional(target)
+		if err != nil {
+			return "", "", "", err
+		}
+		if strings.TrimSpace(brief) == "" {
+			brief = fmt.Sprintf("禅道项目：%s\n本地代码目录：%s\n", project, target)
+		}
+		if strings.TrimSpace(guide) == "" {
+			guide = defaultAgentGuide
+		}
+		return target, brief, guide, nil
+	}
+	return ResolveProjectDir(root, project)
+}
+
+// lookupProjectPath 在「项目 → 代码路径」映射里找项目，项目名大小写不敏感，
+// 空路径视为未配置。
+func lookupProjectPath(paths map[string]string, project string) (string, bool) {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return "", false
+	}
+	if path := strings.TrimSpace(paths[project]); path != "" {
+		return path, true
+	}
+	for name, path := range paths {
+		if strings.EqualFold(strings.TrimSpace(name), project) && strings.TrimSpace(path) != "" {
+			return strings.TrimSpace(path), true
+		}
+	}
+	return "", false
+}
+
+// defaultAgentGuide 是映射到代码目录但没有 Agent指引.md 时的最小工作规范。
+const defaultAgentGuide = `1. 在本地代码目录中定位与问题相关的代码，先读后改。
+2. 修改后说明改了哪些文件、为什么改、如何验证。
+3. 不要提交代码或推送远端，除非用户另行要求。
+`
+
+// readProjectContextOptional 读取可选的上下文文件；文件不存在返回空串。
+func readProjectContextOptional(dir string) (brief, guide string, err error) {
+	read := func(name string) (string, error) {
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return "", nil
+			}
+			return "", fmt.Errorf("读取 %s 失败: %w", name, err)
+		}
+		return string(data), nil
+	}
+	if brief, err = read(ProjectBriefFile); err != nil {
+		return "", "", err
+	}
+	if guide, err = read(AgentGuideFile); err != nil {
+		return "", "", err
+	}
+	return brief, guide, nil
+}
+
 // ResolveProjectDir 定位禅道项目对应的本地目录并读取两个上下文文件。
 // 优先级：
 //  1. 对照表（root 下的 项目对照表.json，键=禅道项目名，值=本地目录，

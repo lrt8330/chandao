@@ -52,6 +52,8 @@ type Settings struct {
 	// ClickX/ClickY 覆盖默认点击比例；负数禁用点击。
 	ClickX float64
 	ClickY float64
+	// ProjectPaths 是禅道项目名 → 本地代码目录；调度时在该目录新建会话。
+	ProjectPaths map[string]string
 }
 
 func (s Settings) windowTitle() string {
@@ -108,7 +110,7 @@ type Service struct {
 	readClipboard func() (string, bool)
 
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
-	launchApp      func(exePath string) error
+	launchApp      func(exePath, workdir string) error
 	findWindow     func(titleKeyword string, wait time.Duration) (uintptr, bool)
 	focusWindow    func(hwnd uintptr) bool
 	clickWindowAt  func(hwnd uintptr, rx, ry float64) bool
@@ -144,11 +146,10 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 		s.mu.Unlock()
 	}()
 
-	dir, brief, guide, err := ResolveProjectDir(req.Settings.ProjectsRoot, req.Item.Project)
+	workdir, brief, guide, err := ResolveWorkdir(req.Settings.ProjectsRoot, req.Item.Project, req.Settings.ProjectPaths)
 	if err != nil {
 		return nil, "", err
 	}
-	_ = dir
 	now := time.Now()
 	run, err := CreateRun(req.RunsRoot, req.Item.Key(), now)
 	if err != nil {
@@ -162,7 +163,7 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 
 	// 回传服务先起（失败自动降级），提示词里带连接信息。
 	callback := startCallbackServer(run)
-	prompt := BuildPrompt(req.Item, req.Detail, brief, guide, run.ResultPath(), CallbackInfo{
+	prompt := BuildPrompt(req.Item, req.Detail, brief, guide, workdir, run.ResultPath(), CallbackInfo{
 		URL: callbackURL(callback), Token: callbackToken(callback), RunID: callbackRunID(callback),
 	}, attachmentsDirFor(attachmentsDir, savedFiles))
 	if err := run.WritePrompt(prompt); err != nil {
@@ -170,7 +171,7 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 		return nil, "", err
 	}
 
-	message, injected := s.inject(req.Settings, run, prompt)
+	message, injected := s.inject(req.Settings, run, prompt, workdir)
 	if injected {
 		run.MarkInjected(message)
 	} else {
@@ -211,7 +212,7 @@ func callbackRunID(cs *callbackServer) string {
 }
 
 // inject 启动客户端（必要时）、找窗口、聚焦并粘贴；返回给用户的说明。
-func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bool) {
+func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (string, bool) {
 	title := settings.windowTitle()
 	hwnd, found := s.findWindow(title, windowWaitQuick)
 	if !found && strings.TrimSpace(settings.ExePath) != "" {
@@ -226,11 +227,11 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 				return "客户端进程在运行但窗口未出现，prompt 已保存在 " + run.Dir(), false
 			}
 		} else {
-			if err := s.launchApp(settings.ExePath); err != nil {
+			if err := s.launchApp(settings.ExePath, workdir); err != nil {
 				message := fmt.Sprintf("启动 %s 失败，prompt 已复制到剪贴板，请手动粘贴。", title)
 				return message, false
 			}
-			run.Event(time.Now(), "launched", "已启动客户端 "+settings.ExePath)
+			run.Event(time.Now(), "launched", "已启动客户端 "+settings.ExePath+"，目标目录 "+workdir)
 			hwnd, found = s.findWindow(title, windowWaitTotal-windowWaitQuick)
 		}
 	}
@@ -277,9 +278,9 @@ func (s *Service) inject(settings Settings, run *Run, prompt string) (string, bo
 		return fmt.Sprintf("粘贴失败，prompt 已复制到剪贴板，请在 %s 中手动粘贴（Ctrl+V）。", title), false
 	}
 	if settings.SendEnter {
-		return fmt.Sprintf("已发送到 %s，智能体开始处理；result.md 出现后会通知你。", title), true
+		return fmt.Sprintf("已在 %s 中发送（目标代码目录 %s）；result.md 出现后会通知你。", title, workdir), true
 	}
-	return fmt.Sprintf("已把任务粘贴到 %s（未发送，请人工确认后再发送）；result.md 出现后会通知你。", title), true
+	return fmt.Sprintf("已把任务粘贴到 %s（目标代码目录 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", title, workdir), true
 }
 
 // ImportClipboard 从剪贴板导入回报，作为最近一次运行的结果收尾。

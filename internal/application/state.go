@@ -38,6 +38,9 @@ type AgentSettings struct {
 	SendKey        string `json:"sendKey"`
 	SendEnter      bool   `json:"sendEnter"`
 	TimeoutMinutes int    `json:"timeoutMinutes"`
+	// ProjectPaths 是「禅道项目名 → 本地代码目录」映射：调度时优先在该
+	// 目录新建智能体会话；未配置时回退到项目根路径下的同名上下文目录。
+	ProjectPaths map[string]string `json:"projectPaths,omitempty"`
 }
 
 // ShouldSend 自动模式（或旧开关打开）时注入后发送。

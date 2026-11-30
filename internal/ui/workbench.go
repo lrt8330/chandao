@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"hash/fnv"
 	"slices"
 	"strconv"
 	"strings"
@@ -377,7 +378,7 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 						return entry.name
 					}
 					return entry.item.Title
-				}, EstimatedSize: 72, Gap: 6,
+					}, EstimatedSize: 56, Gap: 6,
 				Empty: core.Dynamic(func(cx *core.Scope) core.Node {
 					if loading() {
 						return loadingState(cx)
@@ -411,15 +412,32 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 						if item.ID == "" {
 							return core.View{}
 						}
-						return core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-							core.Text{Content: item.Title, MaxLines: 2, Style: ui.TypeLabel},
-							core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-								typePill(cx, item.Type),
-								core.Text{Content: "#" + item.ID, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)},
-								statusBadge(func() string { return item.Status }),
-								core.Text{Content: formatUpdatedAt(item.UpdatedAt), MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)},
-							}},
+						allFilter := filter.Get() == itemFilterAll
+						idText := core.Text{Content: "#" + item.ID, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)}
+						// 状态为 active 是这里最常见的默认态，逐行重复没有信息量；
+						// 其它状态（doing/wait/closed…）仍保留徽标。
+						meta := make([]core.Node, 0, 2)
+						if strings.ToLower(strings.TrimSpace(item.Status)) != "active" {
+							meta = append(meta, statusBadge(func() string { return item.Status }))
+						}
+						if updated := formatUpdatedAt(item.UpdatedAt); updated != "—" {
+							meta = append(meta, core.Text{Content: updated, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)})
+						}
+						// 禅道 ID 与标题同一行（ID 在左），避免标题下面多出一行；
+						// 「全部」页保留类型标签并靠右对齐。
+						title := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 6, MinWidth: core.Pt(0)}, Children: []core.Node{
+							idText,
+							core.Text{Content: item.Title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)})},
 						}}
+						content := []core.Node{title}
+						if len(meta) > 0 {
+							content = append(content, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: meta})
+						}
+						children := []core.Node{core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: content}}
+						if allFilter {
+							children = append(children, typePill(cx, item.Type))
+						}
+						return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Cursor: core.CursorPointer}, Children: children}
 					})
 				},
 			},
@@ -533,19 +551,50 @@ func projectEntries(items []domain.Item) []listEntry {
 	return out
 }
 
-// projectGroupHeader 是项目分组头：等宽项目名 + 条数，与参考页分组标签
-// 的角色一致，不参与选中。
+// projectGroupHeader 是项目分组头：项目色条 + 项目名 + 条数，作为列表
+// 分区的视觉锚点；不参与选中。色条与行首色点同色，滚动时也能分辨项目。
 func projectGroupHeader(cx *core.Scope, entry listEntry) core.Node {
 	colors := ui.ColorsOf(cx)
+	accent := projectAccent(entry.name)
 	return core.View{
 		TestID: "project-group-" + entry.name,
-		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 8, Padding: core.Edges{Top: core.Points(4), Bottom: core.Points(2)}, MinWidth: core.Pt(0)},
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+			Padding: core.Edges{Top: core.Points(10), Bottom: core.Points(4), Left: core.Points(2)},
+			MinWidth: core.Pt(0),
+		},
+		StyleFunc: func() core.Style {
+			return core.Style{BorderColor: ui.Alpha(colors.Border(), 0.7), Borders: core.Edges{Top: 1}}
+		},
 		Children: []core.Node{
-			monoCap(cx, entry.name, colors.Muted),
-			core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 项", entry.count) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Faint)},
+			core.View{Style: core.Style{Width: core.Pt(3), Height: core.Pt(14), CornerRadius: 2, FlexShrink: 0}, StyleFunc: func() core.Style {
+				return core.Style{Background: accent}
+			}},
+			core.Text{Content: entry.name, MaxLines: 1, Style: ui.TypeLabel.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
+			core.View{Style: core.Style{Padding: core.Symmetric(1, 7), CornerRadius: 999, FlexShrink: 0}, StyleFunc: func() core.Style {
+				return core.Style{Background: ui.Alpha(accent, 0.10)}
+			}, Children: []core.Node{
+				core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 项", entry.count) }, Style: ui.TypeCaption, StyleFunc: func() core.Style {
+					return core.Style{Color: accent}
+				}},
+			}},
 		},
 	}
 }
+
+// projectAccents 是按项目名稳定取色的低饱和色板：同一项目在分组头与
+// 行内色点上始终同色，跨页也不会变。
+var projectAccents = []core.Color{
+	core.RGB(0x3558B2), core.RGB(0x2F8F83), core.RGB(0xB07A2E),
+	core.RGB(0x8C5BB5), core.RGB(0xC0576B), core.RGB(0x4F7A46),
+}
+
+func projectAccent(name string) core.Color {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
+	return projectAccents[int(h.Sum32())%len(projectAccents)]
+}
+
 
 // statusBadge 是行内状态胶囊：语义色由状态映射（进行中钴蓝、活跃 Bug
 // 红、待处理琥珀、完结绿），文本保持禅道原词。
@@ -879,6 +928,15 @@ func dialogChrome(cx *core.Scope) core.Style {
 			ui.Shadow(0, 28, 72, -12, core.RGBA(cloudInk, 0.22)),
 		},
 	}
+}
+
+// settingsDialogChrome 是设置弹窗的尺寸：字段较多（含项目代码路径映射），
+// 宽度比默认对话框更宽，长内容在固定高度内滚动。
+func settingsDialogChrome(cx *core.Scope) core.Style {
+	window := cx.Env().Window()
+	width := min(core.Points(820), max(core.Points(320), window.Width-80))
+	height := min(core.Points(760), max(core.Points(420), window.Height-80))
+	return dialogChrome(cx).Merge(core.Style{Width: core.Pt(width), Height: core.Pt(height)})
 }
 
 // detailDialogChrome 是事项详情弹窗的尺寸与外壳：宽度按正文阅读放大到 760，

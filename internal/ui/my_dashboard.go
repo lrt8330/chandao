@@ -296,6 +296,9 @@ func myDashboardTile(label string, value func() string, testID string, tone chip
 			Background: core.RGB(tone.fill), BorderWidth: 1, BorderColor: core.RGB(tone.line),
 			Gradients: []core.Gradient{core.LinearGradient(120, core.RGBA(cloudSurface, 0.7), core.RGBA(cloudSurface, 0))},
 			Shadows:   []core.BoxShadow{cardShadow()},
+			Cursor:    core.CursorPointer,
+			Hover:     &core.Style{BorderColor: core.RGB(cobalt), Shadows: []core.BoxShadow{ui.Shadow(0, 6, 18, -4, core.RGBA(cobalt, 0.28))}},
+			Pressed:   &core.Style{BorderColor: core.RGB(cobaltDark)},
 		},
 		Children: []core.Node{
 			core.Text{Content: label, Style: ui.TypeCaption.Merge(core.Style{Color: core.RGB(tone.ink)})},

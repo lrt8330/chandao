@@ -552,9 +552,12 @@ func TestWorkbenchRendersItemRows(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}})
 
 	app.Find("id:item-list")
-	for _, text := range []string{"修复登录页", "Web 平台", "doing", "2026-11-27 10:00", "登录后白屏", "移动端", "active", "2026-11-27 11:30"} {
+	for _, text := range []string{"修复登录页", "doing", "2026-11-27 10:00", "登录后白屏", "2026-11-27 11:30"} {
 		app.Find("text:" + text)
 	}
+	// 项目名同时出现在分组头和行内色点标签里，按分组头 TestID 校验。
+	app.Find("id:project-group-Web 平台")
+	app.Find("id:project-group-移动端")
 	app.Find("label:修复登录页")
 	app.Find("label:登录后白屏")
 }

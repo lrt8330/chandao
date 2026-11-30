@@ -359,6 +359,7 @@ func notificationCard(cx *core.Scope, content notificationContent, open, close f
 					Padding: core.Edges{Left: 10, Right: 12, Top: 8, Bottom: 8}, CornerRadius: 16, BorderCurve: core.BorderCurveContinuous,
 					Background: colors.Surface(), Gradients: []core.Gradient{core.LinearGradient(110, core.RGBA(content.tone.fill, 0.62), core.RGBA(cloudSurface, 0))},
 					BorderWidth: 1, BorderColor: core.RGB(content.tone.line), Shadows: []core.BoxShadow{ui.Shadow(0, 2, 4, 0, core.RGBA(cloudInk, 0.12))},
+					Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: core.RGBA(cobalt, 0.55)},
 				},
 				Children: []core.Node{
 					illustration("popup-art", content.drawing, 80, 92),

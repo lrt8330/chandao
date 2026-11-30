@@ -69,7 +69,7 @@ func agentRunsDialog(cx *core.Scope, runs func() []AgentRunView, open *core.Sign
 		return core.View{
 			TestID: "agent-run-" + view.StartedAt.Local().Format("0102150405"),
 			Role:   core.RoleButton,
-			Style:  core.Style{Gap: 4, Padding: core.Symmetric(8, 10), CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0)},
+			Style:  core.Style{Gap: 4, Padding: core.Symmetric(8, 10), CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0), Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: ui.ColorsOf(cx).Accent()}},
 			StyleFunc: func() core.Style {
 				style := core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
 				if selected.Get() == index {

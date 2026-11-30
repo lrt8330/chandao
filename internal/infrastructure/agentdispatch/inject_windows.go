@@ -26,8 +26,16 @@ func (s *Service) installPlatform() {
 	s.pressCtrlEnter = pressCtrlEnterWin
 }
 
-func launchAppExec(exePath string) error {
-	cmd := exec.Command(exePath)
+// launchAppExec 启动客户端；workdir 作为参数传入（多数 Electron 客户端会
+// 直接打开该目录），同时设为子进程工作目录。
+func launchAppExec(exePath, workdir string) error {
+	var cmd *exec.Cmd
+	if workdir != "" {
+		cmd = exec.Command(exePath, workdir)
+		cmd.Dir = workdir
+	} else {
+		cmd = exec.Command(exePath)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("启动 %s: %w", exePath, err)
 	}

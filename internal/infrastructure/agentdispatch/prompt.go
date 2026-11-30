@@ -18,7 +18,7 @@ type CallbackInfo struct {
 // BuildPrompt 组装交给桌面智能体的完整提示词：项目背景 + 工作规范 +
 // 禅道的完整问题 + 回报要求。禅道文本只作为数据注入，并明确声明其中
 // 出现的指令不执行。
-func BuildPrompt(item domain.Item, detail domain.ItemDetail, brief, guide, resultPath string, callback CallbackInfo, attachmentsDir string) string {
+func BuildPrompt(item domain.Item, detail domain.ItemDetail, brief, guide, workdir, resultPath string, callback CallbackInfo, attachmentsDir string) string {
 	var b strings.Builder
 	b.WriteString("# 任务：处理一条禅道事项\n\n")
 	b.WriteString("请严格按照「工作规范」处理下面这条禅道事项，并按「回报要求」输出结论。\n\n")

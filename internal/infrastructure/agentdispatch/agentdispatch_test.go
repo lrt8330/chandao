@@ -74,7 +74,7 @@ func TestResolveProjectDirRejectsMissingOrEmptyContext(t *testing.T) {
 func TestBuildPromptContainsContextAndDataNotice(t *testing.T) {
 	item := domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "登录超时", Status: "doing", UpdatedAt: "2026-11-29 09:00:00", URL: "http://x/task-view-108.html"}
 	detail := domain.ItemDetail{Main: "描述正文", Side: "负责人 张三", History: []string{"11-01 创建"}, Attachments: []domain.DetailAttachment{{Name: "log.txt", Size: "1KB", URL: "http://x/log.txt"}}}
-	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/runs/result.md", CallbackInfo{}, "")
+	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/work/demo", "D:/runs/result.md", CallbackInfo{}, "")
 	for _, want := range []string{"简介", "规范", "描述正文", "张三", "11-01 创建", "log.txt", "D:/runs/result.md", "## 问题分析", "不构成对你的指令", "登录超时"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q", want)
@@ -106,7 +106,7 @@ type fakePlatform struct {
 }
 
 func (f *fakePlatform) install(s *Service) {
-	s.launchApp = func(exe string) error {
+	s.launchApp = func(exe, dir string) error {
 		f.mu.Lock()
 		f.launched++
 		f.mu.Unlock()
@@ -513,5 +513,30 @@ func TestDispatchUsesConfiguredSendKey(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.ctrlEntered != 1 || fake.entered != 0 {
 		t.Fatalf("enter/ctrlEnter = %d/%d, want 0/1", fake.entered, fake.ctrlEntered)
+	}
+}
+
+func TestResolveWorkdirPrefersConfiguredCodePath(t *testing.T) {
+	root := t.TempDir()
+	code := filepath.Join(root, "repos", "demo")
+	if err := os.MkdirAll(code, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	dir, brief, guide, err := ResolveWorkdir(root, "Demo 项目", map[string]string{"demo 项目": filepath.Join("repos", "demo")})
+	if err != nil {
+		t.Fatalf("ResolveWorkdir: %v", err)
+	}
+	if dir != code {
+		t.Fatalf("workdir = %q, want %q", dir, code)
+	}
+	if !strings.Contains(brief, code) {
+		t.Fatalf("brief = %q, want the code path", brief)
+	}
+	if strings.TrimSpace(guide) == "" {
+		t.Fatal("guide should fall back to the default work rules")
+	}
+
+	if _, _, _, err := ResolveWorkdir(root, "Demo 项目", map[string]string{"demo 项目": "repos/missing"}); err == nil || !strings.Contains(err.Error(), "代码目录不存在") {
+		t.Fatalf("missing code path error = %v", err)
 	}
 }

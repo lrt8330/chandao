@@ -626,7 +626,7 @@ func validateItem(item domain.Item) error {
 		return errors.New("project is missing")
 	case item.Status == "":
 		return errors.New("status is missing")
-	case item.UpdatedAt == "":
+	case item.UpdatedAt == "" && item.Type != domain.ItemStory:
 		return errors.New("updated date is missing")
 	case item.URL == "":
 		return errors.New("detail URL is missing")
@@ -715,6 +715,8 @@ type legacyColumns struct {
 	title   int
 	status  int
 	project int
+	product int
+	plan    int
 	updated int
 }
 
@@ -735,7 +737,7 @@ func findLegacyTable(doc *html.Node) (*html.Node, legacyColumns, bool) {
 }
 
 func mapLegacyColumns(table *html.Node) (legacyColumns, bool) {
-	columns := legacyColumns{id: -1, title: -1, status: -1, project: -1, updated: -1}
+	columns := legacyColumns{id: -1, title: -1, status: -1, project: -1, product: -1, plan: -1, updated: -1}
 	headerRows := legacyHeaderRows(table)
 	for _, row := range headerRows {
 		index := 0
@@ -750,6 +752,10 @@ func mapLegacyColumns(table *html.Node) (legacyColumns, bool) {
 				columns.status = index
 			case hasClass(cell, "c-project") || strings.Contains(label, "project") || strings.Contains(label, "项目"):
 				columns.project = index
+			case hasClass(cell, "c-product") || strings.Contains(label, "product") || strings.Contains(label, "产品"):
+				columns.product = index
+			case hasClass(cell, "c-plan") || strings.Contains(label, "plan") || strings.Contains(label, "计划"):
+				columns.plan = index
 			case hasClass(cell, "c-lastEditedDate") || strings.Contains(label, "lastediteddate") || strings.Contains(label, "last edited") || strings.Contains(label, "最后编辑") || strings.Contains(label, "最后修改") || strings.Contains(label, "更新时间"):
 				columns.updated = index
 			}
@@ -813,11 +819,18 @@ func parseLegacyItem(row *html.Node, pageURL string, spec assignedSpec, columns 
 	if status == "" {
 		return domain.Item{}, errors.New("status is missing or is not a raw status code")
 	}
+	project := normalizedText(cellAt(row, columns.project))
+	if project == "" {
+		project = normalizedText(cellAt(row, columns.product))
+	}
+	if project == "" {
+		project = normalizedText(cellAt(row, columns.plan))
+	}
 	item := domain.Item{
 		ID:        id,
 		Type:      spec.itemType,
 		Title:     title,
-		Project:   normalizedText(cellAt(row, columns.project)),
+		Project:   project,
 		Status:    status,
 		UpdatedAt: normalizedText(cellAt(row, columns.updated)),
 		URL:       detailURL,
@@ -917,9 +930,15 @@ func statusValue(row, cell *html.Node) string {
 
 func statusClass(node *html.Node) string {
 	for _, class := range strings.Fields(attr(node, "class")) {
-		if strings.HasPrefix(strings.ToLower(class), "status-") && len(class) > len("status-") {
-			return class[len("status-"):]
+		lower := strings.ToLower(class)
+		if !strings.HasPrefix(lower, "status-") || len(class) <= len("status-") {
+			continue
 		}
+		value := class[len("status-"):]
+		if strings.EqualFold(value, "story") {
+			continue
+		}
+		return value
 	}
 	return ""
 }

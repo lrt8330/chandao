@@ -56,6 +56,41 @@ func TestParseAssignedStoriesModern(t *testing.T) {
 	}
 }
 
+func TestParseAssignedStoriesLegacyProductAndPlanFallback(t *testing.T) {
+	const body = `<table id='storyList' class="table has-sort-head table-fixed">
+<thead><tr>
+<th class="c-id">ID</th><th class='c-pri'>P</th><th class='c-name'>名称</th>
+<th class='c-product'>所属产品</th><th class='c-plan'>所属计划</th>
+<th class='c-status'>状态</th>
+</tr></thead><tbody>
+<tr><td class="c-id">2341</td><td class='c-pri'>2</td>
+<td class='c-name'><a href='/biz/story-view-2341.html'>示例需求一</a></td>
+<td class='c-product'>示例产品</td><td class='c-plan'> </td>
+<td class='c-status'><span class='status-story status-active'> 激活</span></td></tr>
+<tr><td class="c-id">2342</td><td class='c-pri'>1</td>
+<td class='c-name'><a href='/biz/story-view-2342.html'>示例需求二</a></td>
+<td class='c-product'> </td><td class='c-plan'>2026 年二季度</td>
+<td class='c-status'><span class='status-story status-active'> 激活</span></td></tr>
+</tbody></table>`
+
+	items, err := ParseAssignedStories([]byte(body), assignedStoriesPageURL)
+	if err != nil {
+		t.Fatalf("ParseAssignedStories: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	if items[0].Project != "示例产品" || items[0].UpdatedAt != "" {
+		t.Fatalf("product fallback = %#v, want product and empty updated time", items[0])
+	}
+	if items[1].Project != "2026 年二季度" {
+		t.Fatalf("plan fallback = %q, want plan", items[1].Project)
+	}
+	if items[0].Status != "active" || items[0].URL != "https://zentao.example.invalid/biz/story-view-2341.html" {
+		t.Fatalf("story row = %#v", items[0])
+	}
+}
+
 func TestParseAssignedTasksModern(t *testing.T) {
 	body := readAssignedFixture(t, "assigned_tasks_modern.html")
 	got, err := ParseAssignedTasks(body, assignedTasksPageURL)

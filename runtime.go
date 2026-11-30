@@ -18,6 +18,7 @@ import (
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
 	"chandao/zentaotray/internal/infrastructure/applock"
 	"chandao/zentaotray/internal/infrastructure/applog"
+	"chandao/zentaotray/internal/infrastructure/localapi"
 	"chandao/zentaotray/internal/infrastructure/security"
 	"chandao/zentaotray/internal/infrastructure/zentao"
 	"chandao/zentaotray/internal/ui"
@@ -57,6 +58,8 @@ type workbenchRuntime struct {
 	runsMu      sync.Mutex
 	log         *applog.Logger
 	lockRelease func()
+
+	localAPI *localapi.Server
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -179,6 +182,12 @@ func (r *workbenchRuntime) start() {
 	}
 	r.cx.OnQuit(func(context.Context) { r.stop() })
 	r.log.Infof("应用启动 base=%s", r.baseURL)
+	if api, err := localapi.Start(r.dataDir, r); err != nil {
+		r.log.Errorf("本机 API 启动失败 %s", err)
+	} else {
+		r.localAPI = api
+		r.log.Infof("本机 API 就绪")
+	}
 	go r.watchShowSignal()
 	go r.ensureAutoStart()
 	go r.loadSavedCredentials()
@@ -249,6 +258,9 @@ func (r *workbenchRuntime) setAutoStart(on bool, message string) {
 
 func (r *workbenchRuntime) stop() {
 	r.log.Infof("应用退出")
+	if r.localAPI != nil {
+		r.localAPI.Close()
+	}
 	r.lockRelease()
 	r.cancel()
 	r.opMu.Lock()
@@ -890,6 +902,58 @@ func (r *workbenchRuntime) applyResult(account string, result application.Refres
 		next.SyncMode = r.sessionMode()
 		return next
 	})
+}
+
+// AssignedItems 实现 localapi.Backend：从当前快照筛选指派事项。
+func (r *workbenchRuntime) AssignedItems(ctx context.Context, itemType, project string) ([]domain.Item, error) {
+	controller, _, _, ok := r.currentController()
+	if !ok {
+		return nil, errors.New("禅道助手未登录：请先在应用中登录")
+	}
+	snapshot := controller.CurrentSnapshot()
+	items := make([]domain.Item, 0, len(snapshot.Items))
+	for _, item := range snapshot.Items {
+		if itemType != "" && string(item.Type) != itemType {
+			continue
+		}
+		if project != "" && !strings.EqualFold(item.Project, project) {
+			continue
+		}
+		items = append(items, item)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].Key() < items[j].Key() })
+	return items, nil
+}
+
+// ItemDetail 实现 localapi.Backend：按 ID 读取详情（不要求在基线内）。
+func (r *workbenchRuntime) ItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
+	controller, _, _, ok := r.currentController()
+	if !ok {
+		return domain.ItemDetail{}, errors.New("禅道助手未登录：请先在应用中登录")
+	}
+	return controller.FetchItemDetailByID(ctx, itemType, id)
+}
+
+// ReportResult 实现 localapi.Backend：把外部智能体结论登记为运行记录。
+func (r *workbenchRuntime) ReportResult(ctx context.Context, itemType domain.ItemType, id, analysis, completion, result string) (string, error) {
+	key := string(itemType) + ":" + strings.TrimSpace(id)
+	if strings.TrimSpace(id) == "" {
+		return "", errors.New("事项编号不能为空")
+	}
+	text := strings.TrimSpace(result)
+	if text == "" {
+		text = "## 问题分析\n" + strings.TrimSpace(analysis)
+		if completion != "" {
+			text += "\n## 完成程度\n- " + completion
+		}
+	}
+	run, err := agentdispatch.CreateExternalRun(r.dataDir, key, "mcp", text)
+	if err != nil {
+		return "", err
+	}
+	r.log.Infof("MCP 回报已登记 事项=%s run=%s", key, run.ID())
+	r.refreshAgentRuns()
+	return run.ID(), nil
 }
 
 // currentGateway 返回当前会话的网关（附件下载用）。

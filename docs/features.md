@@ -125,7 +125,30 @@ projects/                             （规划中）按禅道项目名组织的
   Run key）；界面显示系统实际生效状态（被策略/启动应用禁用时显示关）
 - 启动时落实默认值：无 opt-out 标记 → 自动注册
 
-### 3.9 运维基础
+### 3.9 MCP 直连（`--mcp`）
+
+- GUI 进程启动时在 127.0.0.1 随机端口起本地 API（每次启动随机 token，
+  端点写入数据目录 `localapi.json`，退出删除）
+- `禅道助手.exe --mcp` 以 stdio MCP 服务运行，工具经本地 API 转给 GUI：
+  - `zentao_list_assigned`：列出指派事项（可按 type/project 过滤）
+  - `zentao_get_item`：读取完整详情（正文/侧栏/历史/附件清单）
+  - `zentao_report_result`：把结论登记为运行记录（来源 mcp，可在应用内
+    查看与写回禅道备注）
+- 子进程不持有禅道凭据；GUI 未运行时工具返回明确错误
+- 客户端配置示例（ZCode/Qoder 的 MCP 配置）：
+
+```json
+{
+  "mcpServers": {
+    "zentao-assistant": {
+      "command": "C:/Users/<你>/AppData/Local/Programs/禅道助手/禅道助手.exe",
+      "args": ["--mcp"]
+    }
+  }
+}
+```
+
+### 3.10 运维基础
 
 - 附件下载见 3.7；开机启动的平台调用统一经引擎线程（cx.Post），修复
   启动期与登录项查询的数据竞态（-race 实测）
@@ -136,7 +159,7 @@ projects/                             （规划中）按禅道项目名组织的
   二次启动只留下聚焦信号（show.signal）让已有窗口到前台，不重复打开
   （真机验证：进程数保持 1、signal 被旧实例消费删除）
 
-### 3.10 其他
+### 3.11 其他
 
 - 托盘：打开工作台、立即刷新、消息弹窗开关、退出
 - 开机启动：见 3.8

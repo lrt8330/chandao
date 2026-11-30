@@ -13,7 +13,13 @@ const (
 	trayTooltip   = "禅道助手"
 )
 
-func main() { nsgo.Run(App) }
+func main() {
+	if isMCPMode() {
+		runMCPMode()
+		return
+	}
+	nsgo.Run(App)
+}
 
 // App mounts the workbench in the main desktop window. Runtime owns the
 // session and application lifecycle; this scope owns the window and UI signals.

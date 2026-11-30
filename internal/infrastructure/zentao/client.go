@@ -183,6 +183,18 @@ func decodeLoginResponse(body []byte) (loginResponse, error) {
 	return result, nil
 }
 
+// FetchMyDashboard returns the authenticated /my dashboard page.
+func (c *Client) FetchMyDashboard(ctx context.Context) ([]byte, error) {
+	body, err := c.request(ctx, http.MethodGet, "my", nil, "")
+	if err != nil {
+		return nil, fmt.Errorf("fetch my dashboard: %w", err)
+	}
+	if isLoginPage(body) {
+		return nil, ErrSessionExpired
+	}
+	return body, nil
+}
+
 // Download 校验 rawURL 仍是当前实例同源 /biz 路径后，带会话 Cookie 下载
 // 内容（附件）。超过 maxBytes 视为过大直接报错。
 func (c *Client) Download(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {

@@ -22,6 +22,35 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	notifyHistoryOpen := core.NewSignal(cx, false)
 	agentRunsOpen := core.NewSignal(cx, false)
 	paletteOpen := core.NewSignal(cx, false)
+	myDashboardOpen := core.NewSignal(cx, false)
+	myDashboardData := core.NewSignal(cx, &domain.MyDashboard{})
+	myDashboardLoading := core.NewSignal(cx, false)
+	myDashboardError := core.NewSignal(cx, "")
+	myDashboardView := func() domain.MyDashboard {
+		data := myDashboardData.Get()
+		if data == nil {
+			return domain.MyDashboard{}
+		}
+		return *data
+	}
+	openMyDashboard := func() {
+		myDashboardOpen.Set(true)
+		myDashboardLoading.Set(true)
+		myDashboardError.Set("")
+		if props.OnLoadDashboard == nil {
+			myDashboardLoading.Set(false)
+			myDashboardError.Set("当前版本暂不支持我的概览。")
+			return
+		}
+		props.OnLoadDashboard(func(dashboard domain.MyDashboard, errorMessage string) {
+			myDashboardLoading.Set(false)
+			if errorMessage != "" {
+				myDashboardError.Set(errorMessage)
+				return
+			}
+			myDashboardData.Set(&dashboard)
+		})
+	}
 	// Ctrl+K 打开命令面板，Ctrl+R 立即刷新；绑定随工作台存活。
 	cx.OnKey("mod+k", func() { paletteOpen.Set(!paletteOpen.Get()) })
 	cx.OnKey("mod+r", func() {
@@ -207,7 +236,8 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		},
 		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
-			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, toaster),
+			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, openMyDashboard, toaster),
+			myDashboardDialog(cx, myDashboardOpen, myDashboardView, myDashboardLoading.Get, myDashboardError.Get),
 			settingsDialog(cx, props, settingsOpen),
 			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
 				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),
@@ -659,7 +689,7 @@ func finishedStatus(status string) bool {
 
 // workbenchHeader 是账户型头部：kicker、账号名主标题、连接与刷新元信息，
 // 右侧保留设置和唯一主操作「立即刷新」。
-func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen *core.Signal[bool], toaster *ui.Toaster) core.Node {
+func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen *core.Signal[bool], openMyDashboard func(), toaster *ui.Toaster) core.Node {
 	colors := ui.ColorsOf(cx)
 	account := func() string {
 		value := strings.TrimSpace(props.data().Account)
@@ -697,6 +727,12 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 	}
 
 	headerActions := []core.Node{}
+	if !props.data().NeedsLogin {
+		headerActions = append(headerActions, ui.Button{
+			Text: "我的", TestID: "open-my", Variant: ui.ButtonOutline,
+			Icon: lucide.LayoutDashboard, OnPress: openMyDashboard,
+		})
+	}
 	if props.NotifyHistory != nil {
 		headerActions = append(headerActions,
 			ui.Button{

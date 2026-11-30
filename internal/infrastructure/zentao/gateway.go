@@ -234,6 +234,11 @@ func (g *Gateway) fetchTotals(ctx context.Context) (map[domain.ItemType]int, err
 	return totals, nil
 }
 
+// FetchMyDashboard reads the authenticated /my summary on demand.
+func (g *Gateway) FetchMyDashboard(ctx context.Context) (domain.MyDashboard, error) {
+	return g.web.FetchMyDashboard(ctx)
+}
+
 // FetchItemDetail always uses the authenticated web detail page.
 func (g *Gateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id string) (domain.ItemDetail, error) {
 	return g.web.FetchItemDetail(ctx, kind, id)
@@ -267,10 +272,11 @@ func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 }
 
 var (
-	_ application.ZentaoGateway = (*Gateway)(nil)
-	_ application.RecentGateway = (*Gateway)(nil)
-	_ application.PageGateway   = (*Gateway)(nil)
-	_ application.DetailGateway = (*Gateway)(nil)
+	_ application.ZentaoGateway    = (*Gateway)(nil)
+	_ application.RecentGateway    = (*Gateway)(nil)
+	_ application.PageGateway      = (*Gateway)(nil)
+	_ application.DetailGateway    = (*Gateway)(nil)
+	_ application.DashboardGateway = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

@@ -1436,3 +1436,39 @@ func TestSettingsSendKeyOption(t *testing.T) {
 		t.Fatalf("saved send key = %q, want ctrl+enter", saved.SendKey)
 	}
 }
+
+func TestWorkbenchMyDashboardShowsSummaryAndProjects(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{Connected: true, Account: "tester", PollSeconds: 60},
+		OnLoadDashboard: func(done func(domain.MyDashboard, string)) {
+			done(domain.MyDashboard{
+				Greeting: "示例用户，中午好！", Date: "2026年11月30日",
+				TaskCount: 1, BugCount: 2, StoryCount: 3, Overdue: "已延期 1",
+				Projects: []domain.DashboardProject{{
+					Name: "示例项目", Owner: "负责人", Status: "进行中", People: "16", Consumed: "0h",
+					RemainingStory: 1, RemainingTask: 3, RemainingBug: 0,
+				}},
+			}, "")
+		},
+	})
+	app.Press("id:open-my")
+	app.Settle()
+	app.Find("id:my-dashboard")
+	app.Find("text:示例用户，中午好！")
+	app.Find("text:2026年11月30日")
+	app.Find("text:已延期 1")
+	if got := app.Find("id:my-task-count").Text; got != "1" {
+		t.Fatalf("task count = %q", got)
+	}
+	if got := app.Find("id:my-bug-count").Text; got != "2" {
+		t.Fatalf("bug count = %q", got)
+	}
+	if got := app.Find("id:my-story-count").Text; got != "3" {
+		t.Fatalf("story count = %q", got)
+	}
+	app.Find("text:示例项目")
+	app.Find("text:负责人 负责人 · 16人 · 消耗 0h")
+	app.Find("text:剩余需求 1 · 剩余任务 3 · 剩余 Bug 0")
+	app.Press("id:close-my-dashboard")
+	app.WaitForGone("id:my-dashboard", time.Second)
+}

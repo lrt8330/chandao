@@ -36,6 +36,28 @@ type ItemDetail struct {
 	Attachments []DetailAttachment
 }
 
+// MyDashboard is the native summary of the Zentao /my dashboard.
+type MyDashboard struct {
+	Greeting   string
+	Date       string
+	TaskCount  int
+	BugCount   int
+	StoryCount int
+	Overdue    string
+	Projects   []DashboardProject
+}
+
+type DashboardProject struct {
+	Name           string
+	Owner          string
+	Status         string
+	People         string
+	Consumed       string
+	RemainingStory int
+	RemainingTask  int
+	RemainingBug   int
+}
+
 // Finished 判断状态是否已终结。终结中的事项会在增量同步时从指派列表
 // 移除（与全量抓取「只保留未完成」的语义一致）。
 func Finished(status string) bool {

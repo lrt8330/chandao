@@ -64,6 +64,19 @@ func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 	return nil
 }
 
+// FetchMyDashboard loads the native summary blocks from /my.
+func (s *Service) FetchMyDashboard(ctx context.Context) (domain.MyDashboard, error) {
+	body, err := s.client.FetchMyDashboard(ctx)
+	if err != nil {
+		return domain.MyDashboard{}, serviceError(err)
+	}
+	dashboard, err := ParseMyDashboard(body)
+	if err != nil {
+		return domain.MyDashboard{}, serviceError(err)
+	}
+	return dashboard, nil
+}
+
 // Login establishes the web session and detects its edition before API probing.
 func (s *Service) Login(ctx context.Context) error {
 	if err := s.client.Login(ctx); err != nil {

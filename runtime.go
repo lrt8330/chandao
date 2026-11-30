@@ -89,6 +89,48 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 }
 
 // openReport 打开独立报表窗体；重复打开时只显示并聚焦已有窗体。
+// loadDashboard reads /my on demand for the native overview dialog.
+func (r *workbenchRuntime) loadDashboard(done func(domain.MyDashboard, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(domain.MyDashboard{}, "请先登录禅道账号。")
+		return
+	}
+	session := r.viewSession.Get()
+	if session == nil {
+		done(domain.MyDashboard{}, "请先登录禅道账号。")
+		return
+	}
+	gateway, ok := session.gateway.(application.DashboardGateway)
+	if !ok {
+		done(domain.MyDashboard{}, "当前禅道版本暂不支持我的概览。")
+		return
+	}
+	go func() {
+		r.opMu.Lock()
+		if r.viewSession.Get() != session {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		dashboard, err := gateway.FetchMyDashboard(ctx)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if r.viewSession.Get() != session {
+				return
+			}
+			if err != nil {
+				done(domain.MyDashboard{}, userMessage(err))
+				return
+			}
+			done(dashboard, "")
+		})
+	}()
+}
+
 func (r *workbenchRuntime) openReport() {
 	if r.report != nil && !r.data.Get().NeedsLogin {
 		r.report.Open()

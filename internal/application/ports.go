@@ -62,6 +62,11 @@ type Notifier interface {
 	Notify(ctx context.Context, changes []domain.Change)
 }
 
+// DashboardGateway loads the current user's /my dashboard summary.
+type DashboardGateway interface {
+	FetchMyDashboard(ctx context.Context) (domain.MyDashboard, error)
+}
+
 // SnapshotStore loads and saves the local application state.
 type SnapshotStore interface {
 	Load(ctx context.Context) (Snapshot, error)

@@ -741,6 +741,7 @@ func TestWorkbenchSettingsSavesBaseURLAsynchronously(t *testing.T) {
 	var gotURL string
 	var callbacks []func(string)
 	var settingsCalls int
+	var editionCalls int
 	app := startWorkbench(t, WorkbenchProps{
 		Data: WorkbenchData{
 			BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60,
@@ -750,6 +751,7 @@ func TestWorkbenchSettingsSavesBaseURLAsynchronously(t *testing.T) {
 			gotURL = baseURL
 			callbacks = append(callbacks, done)
 		},
+		OnEdition:  func(string, func(string)) { editionCalls++ },
 		OnSettings: func(int, bool, int) { settingsCalls++ },
 	})
 
@@ -770,9 +772,13 @@ func TestWorkbenchSettingsSavesBaseURLAsynchronously(t *testing.T) {
 	if app.Exists("id:base-url-error") {
 		t.Fatal("base URL error remained after editing the input")
 	}
+	app.Press("id:edition-enterprise")
 	app.Press("id:save-settings")
 	if len(callbacks) != 1 || gotURL != newBaseURL {
 		t.Fatalf("OnBaseURL calls/URL = %d/%q, want 1/%q", len(callbacks), gotURL, newBaseURL)
+	}
+	if editionCalls != 0 {
+		t.Fatal("OnEdition was called before the higher-priority base URL switch")
 	}
 	if !app.Exists("id:settings-dialog") {
 		t.Fatal("settings dialog closed before OnBaseURL completed")
@@ -800,6 +806,94 @@ func TestWorkbenchSettingsSavesBaseURLAsynchronously(t *testing.T) {
 	app.WaitForGone("id:settings-dialog", time.Second)
 	if settingsCalls != 0 {
 		t.Fatal("server switch applied session settings from the previous server")
+	}
+}
+
+func TestSettingsInitializesEditionAndShowsConfiguredVersion(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		edition    string
+		selectedID string
+		label      string
+	}{
+		{name: "default auto", selectedID: "edition-auto", label: "自动识别（登录时探测）"},
+		{name: "standard", edition: "standard", selectedID: "edition-standard", label: "普通版"},
+		{name: "enterprise", edition: "enterprise", selectedID: "edition-enterprise", label: "企业版"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Edition: tc.edition, PollSeconds: 60}})
+			app.Press("id:open-settings")
+			app.Settle()
+			for _, id := range []string{"edition-auto", "edition-standard", "edition-enterprise"} {
+				app.Find("id:" + id)
+			}
+			if !app.Find("id:" + tc.selectedID).Props.Selected {
+				t.Fatalf("edition tab %s is not selected", tc.selectedID)
+			}
+			if got := app.Find("id:configured-edition").Text; got != "禅道版本："+tc.label {
+				t.Fatalf("configured edition = %q, want %q", got, "禅道版本："+tc.label)
+			}
+			app.Press("id:cancel-settings")
+			app.Settle()
+		})
+	}
+}
+
+func TestWorkbenchSettingsSavesEditionAsynchronously(t *testing.T) {
+	var gotEdition string
+	var callbacks []func(string)
+	var settingsCalls int
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{
+			BaseURL: settingsTestBaseURL, Edition: "auto", Connected: true, PollSeconds: 60,
+			NotificationsEnabled: true, PopupSeconds: 8,
+		},
+		OnEdition: func(edition string, done func(string)) {
+			gotEdition = edition
+			callbacks = append(callbacks, done)
+		},
+		OnSettings: func(int, bool, int) { settingsCalls++ },
+	})
+
+	app.Press("id:open-settings")
+	app.Clear("id:poll-seconds")
+	app.Type("id:poll-seconds", "99")
+	app.Press("id:edition-enterprise")
+	app.Press("id:save-settings")
+	if len(callbacks) != 1 || gotEdition != "enterprise" {
+		t.Fatalf("OnEdition calls/edition = %d/%q, want 1/enterprise", len(callbacks), gotEdition)
+	}
+	if !app.Exists("id:settings-dialog") {
+		t.Fatal("settings dialog closed before OnEdition completed")
+	}
+	if settingsCalls != 0 {
+		t.Fatal("session settings were applied before the edition switch completed")
+	}
+
+	app.Post(func() { callbacks[0]("禅道版本保存失败") })
+	app.Settle()
+	if !app.Exists("id:settings-dialog") {
+		t.Fatal("settings dialog closed after OnEdition returned an error")
+	}
+	if got := app.Find("id:edition-error").Props.Role; got != core.RoleAlert {
+		t.Fatalf("edition error role = %v, want alert", got)
+	}
+	app.Find("text:禅道版本保存失败")
+
+	app.Press("id:edition-auto")
+	if app.Exists("id:edition-error") {
+		t.Fatal("edition error remained after changing the selection")
+	}
+	app.Press("id:edition-enterprise")
+	app.Press("id:save-settings")
+	if len(callbacks) != 2 {
+		t.Fatalf("OnEdition calls after retry = %d, want 2", len(callbacks))
+	}
+	app.Post(func() { callbacks[1]("") })
+	app.Settle()
+	app.WaitForGone("id:settings-dialog", time.Second)
+	if settingsCalls != 0 {
+		t.Fatal("edition switch applied session settings from the previous edition")
 	}
 }
 

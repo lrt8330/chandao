@@ -325,3 +325,128 @@ func TestSaveZentaoBaseURLUsesOwnerOnlyPermissionsWhereSupported(t *testing.T) {
 		t.Fatalf("server.txt permissions = %04o, want 0600", got)
 	}
 }
+
+func TestNormalizeZentaoEdition(t *testing.T) {
+	for _, edition := range []string{zentao.EditionAuto, zentao.EditionStandard, zentao.EditionEnterprise} {
+		got, err := normalizeZentaoEdition(" \t" + edition + "\n")
+		if err != nil || got != edition {
+			t.Errorf("normalizeZentaoEdition(%q) = %q, %v; want %q, nil", edition, got, err, edition)
+		}
+	}
+	for _, raw := range []string{"", " ", "community", "AUTO", "standard enterprise"} {
+		if got, err := normalizeZentaoEdition(raw); !errors.Is(err, zentao.ErrInvalidEdition) || got != "" {
+			t.Errorf("normalizeZentaoEdition(%q) = %q, %v; want empty, ErrInvalidEdition", raw, got, err)
+		}
+	}
+}
+
+func TestResolveZentaoEditionStartupPrecedence(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("ZENTAO_EDITION", "")
+	if got := resolveZentaoEdition(dir); got != zentao.EditionAuto {
+		t.Fatalf("missing saved edition = %q, want auto", got)
+	}
+	if err := os.WriteFile(zentaoEditionPath(dir), []byte("invalid"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveZentaoEdition(dir); got != zentao.EditionAuto {
+		t.Fatalf("invalid saved edition = %q, want auto", got)
+	}
+	if _, err := saveZentaoEdition(dir, zentao.EditionStandard); err != nil {
+		t.Fatalf("saveZentaoEdition: %v", err)
+	}
+	if got := resolveZentaoEdition(dir); got != zentao.EditionStandard {
+		t.Fatalf("saved edition = %q, want standard", got)
+	}
+
+	t.Setenv("ZENTAO_EDITION", " \t"+zentao.EditionEnterprise+"\n")
+	if got := resolveZentaoEdition(dir); got != zentao.EditionEnterprise {
+		t.Fatalf("environment override = %q, want enterprise", got)
+	}
+	t.Setenv("ZENTAO_EDITION", "invalid")
+	if got := resolveZentaoEdition(dir); got != zentao.EditionAuto {
+		t.Fatalf("invalid environment override = %q, want auto", got)
+	}
+	t.Setenv("ZENTAO_EDITION", " \t ")
+	if got := resolveZentaoEdition(dir); got != zentao.EditionStandard {
+		t.Fatalf("blank environment override = %q, want saved standard", got)
+	}
+}
+
+func TestSaveZentaoEditionAtomicReplacement(t *testing.T) {
+	dir := t.TempDir()
+	first, err := saveZentaoEdition(dir, " "+zentao.EditionStandard+" ")
+	if err != nil {
+		t.Fatalf("first save: %v", err)
+	}
+	second, err := saveZentaoEdition(dir, zentao.EditionEnterprise)
+	if err != nil {
+		t.Fatalf("second save: %v", err)
+	}
+	if first != zentao.EditionStandard || second != zentao.EditionEnterprise {
+		t.Fatalf("save results = %q, %q", first, second)
+	}
+	data, err := os.ReadFile(zentaoEditionPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != second {
+		t.Fatalf("edition.txt = %q, want %q", data, second)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "."+zentaoEditionFileName+".tmp-") {
+			t.Fatalf("temporary edition file was not cleaned up: %s", entry.Name())
+		}
+	}
+
+	if _, err := saveZentaoEdition(dir, "invalid"); !errors.Is(err, zentao.ErrInvalidEdition) {
+		t.Fatalf("invalid save error = %v, want ErrInvalidEdition", err)
+	}
+	data, err = os.ReadFile(zentaoEditionPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != second {
+		t.Fatalf("invalid save changed edition.txt to %q", data)
+	}
+}
+
+func TestSaveZentaoEditionCleansTempFileOnRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(zentaoEditionPath(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveZentaoEdition(dir, zentao.EditionAuto); err == nil {
+		t.Fatal("save succeeded when edition.txt was a directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "."+zentaoEditionFileName+".tmp-") {
+			t.Fatalf("temporary edition file remained after failed rename: %s", entry.Name())
+		}
+	}
+}
+
+func TestSaveZentaoEditionUsesOwnerOnlyPermissionsWhereSupported(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not implement Unix file mode permissions")
+	}
+	dir := t.TempDir()
+	if _, err := saveZentaoEdition(dir, zentao.EditionAuto); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(zentaoEditionPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("edition.txt permissions = %04o, want 0600", got)
+	}
+}

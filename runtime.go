@@ -41,6 +41,7 @@ type workbenchRuntime struct {
 	credentials application.CredentialStore
 	dataDir     string
 	baseURL     string
+	edition     string
 
 	agent       *agentdispatch.Service
 	latestRun   *agentdispatch.Run
@@ -65,8 +66,10 @@ type workbenchRuntime struct {
 func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], selectedKey *core.Signal[string], showWindow func()) *workbenchRuntime {
 	ctx, cancel := context.WithCancel(cx.Context())
 	baseURL := resolveZentaoBaseURL(cx.DataDir())
+	edition := resolveZentaoEdition(cx.DataDir())
 	initial := data.Get()
 	initial.BaseURL = baseURL
+	initial.Edition = edition
 	data.Set(initial)
 	return &workbenchRuntime{
 		cx:          cx,
@@ -77,6 +80,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
 		dataDir:     cx.DataDir(),
 		baseURL:     baseURL,
+		edition:     edition,
 		log:         applog.Open(cx.DataDir(), 0),
 		lockRelease: func() {},
 		ctx:         ctx,
@@ -288,7 +292,7 @@ func (r *workbenchRuntime) login(account, password string) {
 	// 切换账号：旧账号的列表、历史视图和待确认操作立即失效，避免新账号
 	// 在旧数据上继续操作。
 	r.clearSessionView()
-	r.data.Set(ui.WorkbenchData{BaseURL: r.baseURL, NeedsLogin: true, Loading: true, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true})
+	r.data.Set(ui.WorkbenchData{BaseURL: r.baseURL, Edition: r.edition, NeedsLogin: true, Loading: true, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true})
 	go func() {
 		r.opMu.Lock()
 		defer r.opMu.Unlock()
@@ -358,6 +362,59 @@ func (r *workbenchRuntime) setBaseURL(raw string, done func(errorMessage string)
 			r.clearSessionView()
 			r.data.Set(ui.WorkbenchData{
 				BaseURL:              normalized,
+				Edition:              r.edition,
+				NeedsLogin:           true,
+				PollSeconds:          60,
+				PopupSeconds:         8,
+				NotificationsEnabled: true,
+				StartupLaunch:        r.data.Get().StartupLaunch,
+			})
+			done("")
+		})
+	}()
+}
+
+func (r *workbenchRuntime) setEdition(raw string, done func(errorMessage string)) {
+	if done == nil {
+		done = func(string) {}
+	}
+	go func() {
+		r.opMu.Lock()
+		edition, err := normalizeZentaoEdition(raw)
+		if err != nil {
+			r.opMu.Unlock()
+			r.cx.Post(func() { done(userMessage(err)) })
+			return
+		}
+		if edition == r.edition {
+			r.opMu.Unlock()
+			r.cx.Post(func() { done("") })
+			return
+		}
+
+		// Persist before disturbing the active session. A failed write leaves the
+		// current edition, controller, and login state untouched.
+		if _, err := saveZentaoEdition(r.dataDir, edition); err != nil {
+			r.log.Errorf("禅道版本保存失败 类别=%s", err)
+			r.opMu.Unlock()
+			r.cx.Post(func() { done(editionSaveMessage) })
+			return
+		}
+
+		previous := r.edition
+		r.stopController()
+		r.edition = edition
+		r.runsMu.Lock()
+		r.latestRun = nil
+		r.runsMu.Unlock()
+		r.log.Infof("禅道版本已切换 old=%s new=%s", previous, edition)
+		r.opMu.Unlock()
+
+		r.cx.Post(func() {
+			r.clearSessionView()
+			r.data.Set(ui.WorkbenchData{
+				BaseURL:              r.baseURL,
+				Edition:              edition,
 				NeedsLogin:           true,
 				PollSeconds:          60,
 				PopupSeconds:         8,
@@ -401,6 +458,7 @@ func (r *workbenchRuntime) newSession(account, password string) (*accountSession
 	if err != nil {
 		return nil, err
 	}
+	client.Edition = r.edition
 	var session *accountSession
 	gateway := zentao.OpenGateway(client)
 	var notify messagePopupNotifier = func(changes []domain.Change) {
@@ -438,7 +496,7 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 			if s.history != nil {
 				r.report = ui.NewReportWindow(r.cx, s.history)
 			}
-			next := applyRefresh(ui.WorkbenchData{BaseURL: r.baseURL, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
+			next := applyRefresh(ui.WorkbenchData{BaseURL: r.baseURL, Edition: r.edition, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
 			next.SyncMode = s.syncMode()
 			next.Items = nil
 			next.Page = 1
@@ -1103,6 +1161,9 @@ const (
 	stateLoadMessage            = "本地状态文件读取失败，请检查数据目录后重试。"
 	stateSaveMessage            = "本地状态保存失败，请检查数据目录的写入权限。"
 	serverSaveMessage           = "禅道服务地址保存失败，请检查数据目录的写入权限。"
+	editionSaveMessage          = "禅道版本保存失败，请检查数据目录的写入权限。"
+	invalidEditionMessage       = "禅道版本配置无效，请选择自动识别、普通版或企业版。"
+	editionDetectionMessage     = "无法自动识别禅道版本，请在设置中手动选择普通版或企业版。"
 	loginMessage                = "账号或密码不正确，请检查后重试。"
 	loginChallengeMessage       = "登录挑战获取失败，请检查禅道地址或服务状态。"
 	invalidLoginResponseMessage = "禅道登录响应格式不兼容，请检查服务版本或联系管理员。"
@@ -1158,6 +1219,12 @@ func userMessage(err error) string {
 	}
 	if errors.Is(err, application.ErrInvalidSettings) {
 		return settingsMessage
+	}
+	if errors.Is(err, zentao.ErrInvalidEdition) {
+		return invalidEditionMessage
+	}
+	if errors.Is(err, zentao.ErrEditionDetectionFailed) {
+		return editionDetectionMessage
 	}
 	if errors.Is(err, zentao.ErrInvalidBaseURL) {
 		return baseURLMessage

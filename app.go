@@ -29,6 +29,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	data := core.NewSignalFunc(cx, ui.WorkbenchData{
 		BaseURL:              resolveZentaoBaseURL(cx.DataDir()),
+		Edition:              resolveZentaoEdition(cx.DataDir()),
 		NeedsLogin:           true,
 		PollSeconds:          60,
 		NotificationsEnabled: true,
@@ -55,6 +56,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				SelectedKey:         selectedKey,
 				OnLogin:             runtime.login,
 				OnBaseURL:           runtime.setBaseURL,
+				OnEdition:           runtime.setEdition,
 				OnRefresh:           runtime.refresh,
 				OnLoadPage:          runtime.loadPage,
 				OnSettings:          runtime.updateSettings,

@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	defaultZentaoBaseURL = "http://192.168.2.225/biz/"
-	zentaoServerFileName = "server.txt"
+	defaultZentaoBaseURL  = "http://192.168.2.225/biz/"
+	zentaoServerFileName  = "server.txt"
+	zentaoEditionFileName = "edition.txt"
 )
 
 func parseZentaoBaseURL(raw string) (*url.URL, error) {
@@ -76,6 +77,79 @@ func resolveZentaoBaseURL(dataDir string) string {
 
 func configuredZentaoBaseURL() string {
 	return resolveZentaoBaseURL("")
+}
+
+func normalizeZentaoEdition(raw string) (string, error) {
+	edition := strings.TrimSpace(raw)
+	switch edition {
+	case zentao.EditionAuto, zentao.EditionStandard, zentao.EditionEnterprise:
+		return edition, nil
+	default:
+		return "", zentao.ErrInvalidEdition
+	}
+}
+
+func zentaoEditionPath(dataDir string) string {
+	return filepath.Join(dataDir, zentaoEditionFileName)
+}
+
+// resolveZentaoEdition applies startup precedence: environment, saved edition,
+// then automatic detection. Invalid overrides fail closed to auto.
+func resolveZentaoEdition(dataDir string) string {
+	if value := strings.TrimSpace(os.Getenv("ZENTAO_EDITION")); value != "" {
+		if edition, err := normalizeZentaoEdition(value); err == nil {
+			return edition
+		}
+		return zentao.EditionAuto
+	}
+	if dataDir != "" {
+		if data, err := os.ReadFile(zentaoEditionPath(dataDir)); err == nil {
+			if edition, err := normalizeZentaoEdition(string(data)); err == nil {
+				return edition
+			}
+		}
+	}
+	return zentao.EditionAuto
+}
+
+// saveZentaoEdition atomically replaces edition.txt with an owner-only file.
+func saveZentaoEdition(dataDir, raw string) (string, error) {
+	edition, err := normalizeZentaoEdition(raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(dataDir) == "" {
+		return "", fmt.Errorf("zentao data directory is empty")
+	}
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		return "", fmt.Errorf("create zentao data directory: %w", err)
+	}
+	path := zentaoEditionPath(dataDir)
+	temp, err := os.CreateTemp(dataDir, "."+zentaoEditionFileName+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("create temporary zentao edition file: %w", err)
+	}
+	tempPath := temp.Name()
+	defer func() {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+	}()
+	if err := temp.Chmod(0o600); err != nil {
+		return "", fmt.Errorf("secure temporary zentao edition file: %w", err)
+	}
+	if _, err := temp.WriteString(edition); err != nil {
+		return "", fmt.Errorf("write temporary zentao edition file: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		return "", fmt.Errorf("sync temporary zentao edition file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return "", fmt.Errorf("close temporary zentao edition file: %w", err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return "", fmt.Errorf("replace zentao edition file: %w", err)
+	}
+	return edition, nil
 }
 
 // saveZentaoBaseURL atomically replaces server.txt with an owner-only file.

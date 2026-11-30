@@ -267,8 +267,9 @@ func startMountedWorkbench(t *testing.T) (*nsgotest.App, *core.Scope, *workbench
 func TestNewWorkbenchRuntimeInitializesResolvedBaseURL(t *testing.T) {
 	const resolvedBaseURL = "https://zentao.example/root/"
 	t.Setenv("ZENTAO_BASE_URL", "  "+resolvedBaseURL+"  ")
+	t.Setenv("ZENTAO_EDITION", " "+zentao.EditionEnterprise+" ")
 	initial := ui.WorkbenchData{
-		Account: "existing-account", NeedsLogin: true, Loading: true, Connected: true,
+		Account: "existing-account", Edition: zentao.EditionStandard, NeedsLogin: true, Loading: true, Connected: true,
 		PollSeconds: 90, PopupSeconds: 12, NotificationsEnabled: false, StartupLaunch: true,
 	}
 	var runtime *workbenchRuntime
@@ -279,8 +280,12 @@ func TestNewWorkbenchRuntimeInitializesResolvedBaseURL(t *testing.T) {
 		if got := data.Get().BaseURL; got != runtime.baseURL {
 			t.Errorf("initial WorkbenchData.BaseURL = %q, want resolved runtime base URL %q", got, runtime.baseURL)
 		}
+		if got := data.Get().Edition; got != runtime.edition || runtime.edition != zentao.EditionEnterprise {
+			t.Errorf("initial WorkbenchData.Edition = %q, runtime edition = %q, want enterprise", got, runtime.edition)
+		}
 		want := initial
 		want.BaseURL = runtime.baseURL
+		want.Edition = runtime.edition
 		if got := data.Get(); !reflect.DeepEqual(got, want) {
 			t.Errorf("initial WorkbenchData = %+v, want %+v", got, want)
 		}
@@ -376,6 +381,8 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "state save", err: errors.New("save snapshot: private filesystem detail"), want: stateSaveMessage},
 		{name: "settings save", err: errors.New("save settings: private filesystem detail"), want: stateSaveMessage},
 		{name: "invalid settings", err: fmt.Errorf("update: %w", application.ErrInvalidSettings), want: settingsMessage},
+		{name: "invalid edition", err: fmt.Errorf("update: %w", zentao.ErrInvalidEdition), want: invalidEditionMessage},
+		{name: "edition detection", err: fmt.Errorf("login: %w", zentao.ErrEditionDetectionFailed), want: editionDetectionMessage},
 		{name: "invalid base URL", err: fmt.Errorf("update: %w", zentao.ErrInvalidBaseURL), want: "请输入有效的禅道服务地址。"},
 		{name: "parse", err: fmt.Errorf("page 1: %w", zentao.ErrUnexpectedStructure), want: parseMessage},
 		{name: "login response parse", err: fmt.Errorf("login: %w", zentao.ErrInvalidLoginResponse), want: "禅道登录响应格式不兼容，请检查服务版本或联系管理员。"},
@@ -522,6 +529,121 @@ func TestSetBaseURLErrorsPreserveCurrentSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSetEditionPersistsAndResetsSession(t *testing.T) {
+	const (
+		oldBaseURL = "http://old.example/biz/"
+		newEdition = zentao.EditionEnterprise
+	)
+	dataDir := t.TempDir()
+	credentials := &memoryCredentials{values: map[string]string{}}
+	if err := saveLogin(credentials, oldBaseURL, loginSecret{Account: "alice", Password: "old-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	app, runtime, data, selected := startEditionRuntime(t, ui.WorkbenchData{
+		BaseURL: oldBaseURL, Edition: zentao.EditionStandard, Account: "alice", Connected: true, Items: testRuntimeItems(),
+		PollSeconds: 90, PopupSeconds: 12, NotificationsEnabled: false, StartupLaunch: true,
+	}, dataDir)
+	runtime.credentials = credentials
+
+	result := make(chan string, 1)
+	runtime.setEdition(" "+newEdition+" ", func(message string) { result <- message })
+	app.WaitUntil(2*time.Second, func() bool { return len(result) == 1 })
+	if message := <-result; message != "" {
+		t.Fatalf("setEdition error = %q, want success", message)
+	}
+	app.Settle()
+	app.Post(func() {
+		if runtime.edition != newEdition {
+			t.Errorf("runtime edition = %q, want %q", runtime.edition, newEdition)
+		}
+		if runtime.session != nil {
+			t.Error("previous session still exists after edition switch")
+		}
+		if selected.Get() != "" || runtime.viewSession.Get() != nil {
+			t.Error("previous session view was not cleared")
+		}
+		current := data.Get()
+		if current.BaseURL != oldBaseURL || current.Edition != newEdition || !current.NeedsLogin || current.Connected || current.Loading {
+			t.Errorf("login reset data = %+v", current)
+		}
+		if current.Account != "" || len(current.Items) != 0 || current.ErrorMessage != "" {
+			t.Errorf("previous session data survived reset: %+v", current)
+		}
+		if current.PollSeconds != 60 || current.PopupSeconds != 8 || !current.NotificationsEnabled || !current.StartupLaunch {
+			t.Errorf("reset defaults = %+v", current)
+		}
+	})
+	app.Settle()
+
+	saved, err := os.ReadFile(zentaoEditionPath(dataDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(saved) != newEdition {
+		t.Fatalf("edition.txt = %q, want %q", saved, newEdition)
+	}
+	if secret, found, err := readLogin(credentials, oldBaseURL); err != nil || !found || secret.Password != "old-secret" {
+		t.Fatalf("edition switch removed credentials: %+v, %v, %v", secret, found, err)
+	}
+}
+
+func TestSetEditionErrorsPreserveCurrentSession(t *testing.T) {
+	const oldBaseURL = "http://old.example/biz/"
+	tests := []struct {
+		name     string
+		raw      string
+		blockDir bool
+		want     string
+	}{
+		{name: "invalid edition", raw: "community", want: invalidEditionMessage},
+		{name: "empty edition", raw: " \t ", want: invalidEditionMessage},
+		{name: "unchanged edition", raw: " " + zentao.EditionStandard + " ", want: ""},
+		{name: "save failure", raw: zentao.EditionEnterprise, blockDir: true, want: editionSaveMessage},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dataDir := t.TempDir()
+			if tc.blockDir {
+				dataDir = filepath.Join(dataDir, "blocked")
+				if err := os.WriteFile(dataDir, []byte("not a directory"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			app, runtime, data, _ := startEditionRuntime(t, ui.WorkbenchData{
+				BaseURL: oldBaseURL, Edition: zentao.EditionStandard, Account: "alice", Connected: true, Items: testRuntimeItems(),
+			}, dataDir)
+			result := make(chan string, 1)
+			runtime.setEdition(tc.raw, func(message string) { result <- message })
+			app.WaitUntil(2*time.Second, func() bool { return len(result) == 1 })
+			if message := <-result; message != tc.want {
+				t.Fatalf("setEdition error = %q, want %q", message, tc.want)
+			}
+			app.Settle()
+			app.Post(func() {
+				if runtime.edition != zentao.EditionStandard || runtime.session == nil {
+					t.Error("failed or unchanged edition switch disturbed the current session")
+				}
+				current := data.Get()
+				if current.Edition != zentao.EditionStandard || current.Account != "alice" || !current.Connected || len(current.Items) != 1 {
+					t.Errorf("current workbench data changed after error: %+v", current)
+				}
+			})
+			app.Settle()
+			if !tc.blockDir {
+				if _, err := os.Stat(zentaoEditionPath(dataDir)); !os.IsNotExist(err) {
+					t.Fatalf("edition.txt stat error = %v, want not exist", err)
+				}
+			}
+		})
+	}
+}
+
+func startEditionRuntime(t *testing.T, initial ui.WorkbenchData, dataDir string) (*nsgotest.App, *workbenchRuntime, *core.Signal[ui.WorkbenchData], *core.Signal[string]) {
+	t.Helper()
+	t.Setenv("ZENTAO_EDITION", initial.Edition)
+	return startBaseURLRuntime(t, initial, dataDir)
 }
 
 func startBaseURLRuntime(t *testing.T, initial ui.WorkbenchData, dataDir string) (*nsgotest.App, *workbenchRuntime, *core.Signal[ui.WorkbenchData], *core.Signal[string]) {

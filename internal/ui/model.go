@@ -13,6 +13,7 @@ import (
 // WorkbenchData is the presentation snapshot supplied by the application layer.
 type WorkbenchData struct {
 	BaseURL              string
+	Edition              string
 	Account              string
 	NeedsLogin           bool
 	Connected            bool
@@ -78,6 +79,7 @@ type WorkbenchProps struct {
 	OnOpenURL    func(string)
 	OnLogin      func(account, password string)
 	OnBaseURL    func(baseURL string, done func(errorMessage string))
+	OnEdition    func(edition string, done func(errorMessage string))
 	OnSettings   func(pollSeconds int, notificationsEnabled bool, popupSeconds int)
 	OnOpenReport func()
 	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到

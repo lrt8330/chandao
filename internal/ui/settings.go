@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"chandao/zentaotray/internal/application"
+	"chandao/zentaotray/internal/infrastructure/zentao"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -37,10 +38,34 @@ func modeText(mode string) string {
 	return "manual"
 }
 
+func editionValue(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case zentao.EditionStandard:
+		return zentao.EditionStandard
+	case zentao.EditionEnterprise:
+		return zentao.EditionEnterprise
+	default:
+		return zentao.EditionAuto
+	}
+}
+
+func editionText(edition string) string {
+	switch editionValue(edition) {
+	case zentao.EditionStandard:
+		return "普通版"
+	case zentao.EditionEnterprise:
+		return "企业版"
+	default:
+		return "自动识别（登录时探测）"
+	}
+}
+
 func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool]) core.Node {
 	colors := ui.ColorsOf(cx)
 	baseURLText := core.NewSignal(cx, props.data().BaseURL)
 	baseURLError := core.NewSignal(cx, "")
+	edition := core.NewSignal(cx, editionValue(props.data().Edition))
+	editionError := core.NewSignal(cx, "")
 	pollText := core.NewSignal(cx, strconv.Itoa(props.data().PollSeconds))
 	notifications := core.NewSignal(cx, props.data().NotificationsEnabled)
 	popupText := core.NewSignal(cx, strconv.Itoa(props.data().PopupSeconds))
@@ -130,6 +155,18 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 				return
 			}
 		}
+		if props.OnEdition != nil && edition.Get() != editionValue(props.data().Edition) {
+			// Like a server switch, changing the protocol starts a fresh login. Do
+			// not apply drafts that belonged to the previous session.
+			props.OnEdition(edition.Get(), func(message string) {
+				if message != "" {
+					editionError.Set(message)
+					return
+				}
+				close()
+			})
+			return
+		}
 		finish()
 	}
 
@@ -147,6 +184,8 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		data := props.data()
 		baseURLText.Set(data.BaseURL)
 		baseURLError.Set("")
+		edition.Set(editionValue(data.Edition))
+		editionError.Set("")
 		pollText.Set(strconv.Itoa(data.PollSeconds))
 		notifications.Set(data.NotificationsEnabled)
 		popupText.Set(strconv.Itoa(data.PopupSeconds))
@@ -199,6 +238,30 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						},
 					}),
 					settingsGroup(cx, []core.Node{
+						core.Text{Content: "禅道版本", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						ui.Tabs[string]{
+							Label: "禅道版本", Value: edition.Get,
+							OnChange: func(value string) {
+								edition.Set(value)
+								if editionError.Get() != "" {
+									editionError.Set("")
+								}
+							},
+							Options: []ui.Option[string]{
+								{Value: zentao.EditionAuto, Label: "自动识别", TestID: "edition-auto"},
+								{Value: zentao.EditionStandard, Label: "普通版", TestID: "edition-standard"},
+								{Value: zentao.EditionEnterprise, Label: "企业版", TestID: "edition-enterprise"},
+							},
+						},
+						core.Text{Content: "切换版本后会退出当前登录，凭据按服务器分别保存", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{
+							When: func() bool { return editionError.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return settingsError(cx, editionError.Get, "edition-error")
+							},
+						},
+					}),
+					settingsGroup(cx, []core.Node{
 						core.Text{Content: "轮询间隔（秒）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 						ui.Input{
 							TestID: "poll-seconds", Label: "轮询间隔（秒）", Placeholder: "30–300",
@@ -243,7 +306,10 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						},
 					}),
 					settingsGroup(cx, []core.Node{
-						core.Text{Content: "数据通道", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						core.Text{Content: "数据通道 / 版本", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						core.Text{ContentFunc: func() string {
+							return "禅道版本：" + editionText(props.data().Edition)
+						}, TestID: "configured-edition", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 						core.Text{ContentFunc: func() string {
 							switch props.data().SyncMode {
 							case "api":

@@ -24,7 +24,7 @@ func (s *Service) FetchItemDetail(ctx context.Context, itemType domain.ItemType,
 	if err != nil || number <= 0 {
 		return domain.ItemDetail{}, fmt.Errorf("invalid item id %q", id)
 	}
-	path := fmt.Sprintf("index.php?m=%s&f=view&%sID=%d", itemType, itemType, number)
+	path := fmt.Sprintf("%s-view-%d.html", itemType, number)
 	body, err := s.client.request(ctx, "GET", path, nil, "")
 	if err != nil {
 		return domain.ItemDetail{}, fmt.Errorf("fetch item detail: %w", serviceError(err))

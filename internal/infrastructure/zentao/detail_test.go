@@ -67,7 +67,7 @@ func TestServiceFetchItemDetailUsesValidatedWebRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path != "/biz/index.php?m=bug&f=view&bugID=312124" || !strings.Contains(detail.Main, "完整正文") {
+	if path != "/biz/bug-view-312124.html" || !strings.Contains(detail.Main, "完整正文") {
 		t.Fatalf("path = %q, detail = %#v", path, detail)
 	}
 	if _, err := NewService(client).FetchItemDetail(context.Background(), domain.ItemTask, "1 OR 1=1"); err == nil {

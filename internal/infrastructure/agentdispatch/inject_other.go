@@ -19,4 +19,9 @@ func (s *Service) installPlatform() {
 	s.paste = func() bool { return false }
 	s.pressEnter = func() bool { return false }
 	s.pressCtrlEnter = func() bool { return false }
+	s.pressNewTask = func() bool { return false }
+	s.focusElement = func(uintptr, string) (string, error) { return "", errors.New("uia: only windows") }
+	s.focusComposer = func(uintptr) (string, error) { return "", errors.New("uia: only windows") }
+	s.readComposer = func(uintptr) (string, bool) { return "", false }
+	s.focusComposerByText = func(uintptr, string) (string, error) { return "", errors.New("uia: only windows") }
 }

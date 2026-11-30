@@ -5,6 +5,8 @@ package agentdispatch
 
 import (
 	"fmt"
+
+	"chandao/zentaotray/internal/infrastructure/uia"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -25,20 +27,24 @@ func (s *Service) installPlatform() {
 	s.pressEnter = pressEnterWin
 	s.pressCtrlEnter = pressCtrlEnterWin
 	s.prepareSession = prepareQoderSession
+	s.pressNewTask = pressNewTaskWin
+	s.focusElement = uia.FocusByName
+	s.focusComposer = uia.FocusFirstEdit
+	s.readComposer = uia.FocusedEditValue
+	s.focusComposerByText = func(hwnd uintptr, placeholder string) (string, error) {
+		return uia.FocusByContains(hwnd, placeholder, 80)
+	}
 }
 
-// launchAppExec 启动客户端；workdir 作为参数传入（多数 Electron 客户端会
-// 直接打开该目录），同时设为子进程工作目录。
-func launchAppExec(exePath, workdir string) error {
-	var cmd *exec.Cmd
-	if workdir != "" {
-		cmd = exec.Command(exePath, workdir)
-		cmd.Dir = workdir
-	} else {
-		cmd = exec.Command(exePath)
+// launchAppExec 按 spec 启动客户端：参数显式给出（ZCode 用
+// --open-workspace，其他客户端传目录），同时把工作目录设为子进程 cwd。
+func launchAppExec(spec launchSpec) error {
+	cmd := exec.Command(spec.Exe, spec.Args...)
+	if spec.Dir != "" {
+		cmd.Dir = spec.Dir
 	}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("启动 %s: %w", exePath, err)
+		return fmt.Errorf("启动 %s: %w", spec.Exe, err)
 	}
 	return nil
 }
@@ -90,6 +96,7 @@ const (
 	gmemFixed      = 0x0000
 	vkControl      = 0x11
 	vkV            = 0x56
+	vkN            = 0x4E
 	vkReturn       = 0x0D
 	vkMenu         = 0x12
 	keyeventfKeyup = 0x0002
@@ -366,6 +373,16 @@ func pasteClipboardWin() bool {
 func pressEnterWin() bool {
 	procKeybdEvent.Call(uintptr(vkReturn), 0, 0, 0)
 	procKeybdEvent.Call(uintptr(vkReturn), 0, uintptr(keyeventfKeyup), 0)
+	return true
+}
+
+// pressNewTaskWin 发送 Ctrl+N：ZCode 新建会话（工作区已由
+// --open-workspace 切换）。
+func pressNewTaskWin() bool {
+	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
+	procKeybdEvent.Call(uintptr(vkN), 0, 0, 0)
+	procKeybdEvent.Call(uintptr(vkN), 0, uintptr(keyeventfKeyup), 0)
+	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
 	return true
 }
 

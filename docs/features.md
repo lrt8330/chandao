@@ -112,6 +112,10 @@ projects/                             智能体项目目录：模板、项目对
 - 模式：设置里「调度模式」二选一——手动（注入不发送，人工确认后再发送，
   默认）/ 自动（注入并发送，模型直接开工）；详情按钮文案随模式变化
 - 发送键：Enter / Ctrl+Enter 可配（部分客户端以 Ctrl+Enter 发送）
+- ZCode 深度集成：`--open-workspace <代码目录>` 精确打开项目（单实例
+  转发），UIA 聚焦侧栏后 `Ctrl+N` 新建会话、按占位文案聚焦输入框，
+  粘贴后读焦点元素校验（失败重试一次，仍失败则降级为手动粘贴并如实
+  提示）。设计依据见 docs/plans/2026-11-30-zcode-deep-integration.md
 - 记录：数据目录 `runs/<type>-<id>/<时间戳>/`（`task:108` → `task-108`）：
   `prompt.md`、`events.jsonl`、`status.json`；状态依次为 launched →
   injected / degraded，收尾为 done / timeout（`abandoned` 预留给人工放弃）；

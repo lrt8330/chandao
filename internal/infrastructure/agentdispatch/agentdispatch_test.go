@@ -93,22 +93,30 @@ func TestExtractReport(t *testing.T) {
 }
 
 type fakePlatform struct {
-	mu          sync.Mutex
-	window      uintptr
-	launched    int
-	focused     bool
-	clipboard   string
-	pasted      bool
-	entered     int
-	ctrlEntered int
-	blockPaste  chan struct{}
-	findDelay   time.Duration
+	mu                  sync.Mutex
+	window              uintptr
+	launched            int
+	focused             bool
+	clipboard           string
+	pasted              bool
+	lastLaunch          launchSpec
+	newTask             int
+	invoked             []string
+	focusedNames        []string
+	composerFocus       int
+	composerPlaceholder string
+	invokeFails         bool
+	entered             int
+	ctrlEntered         int
+	blockPaste          chan struct{}
+	findDelay           time.Duration
 }
 
 func (f *fakePlatform) install(s *Service) {
-	s.launchApp = func(exe, dir string) error {
+	s.launchApp = func(spec launchSpec) error {
 		f.mu.Lock()
 		f.launched++
+		f.lastLaunch = spec
 		f.mu.Unlock()
 		return nil
 	}
@@ -154,6 +162,38 @@ func (f *fakePlatform) install(s *Service) {
 		f.ctrlEntered++
 		return true
 	}
+	s.pressNewTask = func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.newTask++
+		return true
+	}
+	s.focusElement = func(_ uintptr, name string) (string, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.focusedNames = append(f.focusedNames, name)
+		if f.invokeFails {
+			return "", errors.New("uia unavailable")
+		}
+		return name, nil
+	}
+	s.focusComposer = func(uintptr) (string, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.composerFocus++
+		return "向 ZCode 提问", nil
+	}
+	s.readComposer = func(uintptr) (string, bool) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return "pasted prompt", true
+	}
+	s.focusComposerByText = func(_ uintptr, placeholder string) (string, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.composerPlaceholder = placeholder
+		return placeholder + "，使用 @ 添加上下文", nil
+	}
 	s.readClipboard = func() (string, bool) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -191,9 +231,20 @@ func TestDispatchInjectsAndTracksResult(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
-	if !strings.Contains(message, "已把任务粘贴到 ZCode") {
+	if !strings.Contains(message, "已在 ZCode 的新会话中粘贴") {
 		t.Fatalf("message = %q", message)
 	}
+	fake.mu.Lock()
+	if len(fake.focusedNames) == 0 || fake.focusedNames[0] != "任务列表" {
+		t.Fatalf("focused elements = %v, want 任务列表 first", fake.focusedNames)
+	}
+	if fake.newTask != 1 || fake.composerPlaceholder == "" {
+		t.Fatalf("newTask/placeholder = %d/%q, want 1/向 ZCode 提问", fake.newTask, fake.composerPlaceholder)
+	}
+	if len(fake.lastLaunch.Args) != 2 || fake.lastLaunch.Args[0] != "--open-workspace" {
+		t.Fatalf("launch args = %v, want --open-workspace <dir>", fake.lastLaunch.Args)
+	}
+	fake.mu.Unlock()
 	// prompt 与事件都已落盘。
 	runsDir := filepath.Join(root, "runs", "task-108")
 	entries, _ := os.ReadDir(runsDir)
@@ -223,9 +274,11 @@ func TestDispatchInjectsAndTracksResult(t *testing.T) {
 	if !strings.Contains(string(statusData), `"done"`) || !strings.Contains(string(statusData), "完全解决") {
 		t.Fatalf("status.json = %s", statusData)
 	}
-	if fake.launched != 0 {
-		t.Fatal("client was launched even though its window was already found")
+	fake.mu.Lock()
+	if fake.launched != 1 {
+		t.Fatalf("client launches = %d, want 1 (open workspace forwarding)", fake.launched)
 	}
+	fake.mu.Unlock()
 }
 
 func TestDispatchDegradesToClipboardWhenNoWindow(t *testing.T) {
@@ -545,5 +598,52 @@ func TestDispatchRejectsNilService(t *testing.T) {
 	var s *Service
 	if _, _, err := s.Dispatch(DispatchRequest{}); err == nil || !strings.Contains(err.Error(), "未初始化") {
 		t.Fatalf("nil service dispatch error = %v", err)
+	}
+}
+
+// Qoder 等非 ZCode 客户端不走新会话路径：不按 Ctrl+N，启动参数为裸目录。
+func TestDispatchKeepsLegacyFlowForQoder(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	fake.window = 0 // 未运行 → 走启动路径
+	_, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "110", Type: domain.ItemTask, Project: "Web 平台", Title: "Qoder 流程", Status: "doing"},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientQoder, WindowTitle: "Qoder", ExePath: "qoder.exe", Timeout: 40 * time.Millisecond},
+		Ctx:      context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.newTask != 0 {
+		t.Fatalf("Qoder pressed Ctrl+N %d times", fake.newTask)
+	}
+	if len(fake.lastLaunch.Args) != 1 || fake.lastLaunch.Args[0] == "--open-workspace" {
+		t.Fatalf("Qoder launch args = %v, want the bare directory", fake.lastLaunch.Args)
+	}
+}
+
+// UIA 不可用时退回 Ctrl+N 新建会话。
+func TestDispatchFallsBackToCtrlNWhenUIAFails(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	fake.invokeFails = true
+	_, message, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "111", Type: domain.ItemTask, Project: "Web 平台", Title: "UIA 回退", Status: "doing"},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, ExePath: "zcode.exe", Timeout: 40 * time.Millisecond},
+		Ctx:      context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	_ = message
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.newTask != 1 {
+		t.Fatalf("new task presses = %d, want 1 fallback", fake.newTask)
+	}
+	if fake.composerPlaceholder == "" {
+		t.Fatal("composer not focused by placeholder after UIA fallback")
 	}
 }

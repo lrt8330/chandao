@@ -37,6 +37,8 @@ const (
 
 	// focusSettle 等待窗口内部完成初始化并把焦点交给输入框。
 	focusSettle = 1500 * time.Millisecond
+	// zcodeNewTaskSettle 等待 Ctrl+N 新会话视图渲染完成（输入框自动聚焦）。
+	zcodeNewTaskSettle = 1200 * time.Millisecond
 )
 
 // Settings 是调度所需的全部配置；来自应用设置。
@@ -96,6 +98,14 @@ type DispatchRequest struct {
 	FetchAttachment func(ctx context.Context, rawURL string) ([]byte, error)
 }
 
+// launchSpec 是一次客户端启动：ZCode 用 --open-workspace 精确打开项目，
+// 其他客户端把工作目录作为首个参数（多数 Electron 客户端会打开该目录）。
+type launchSpec struct {
+	Exe  string
+	Args []string
+	Dir  string
+}
+
 // Service 串起「解析项目 → 组装 prompt → 落盘 run → 注入客户端窗口 →
 // 跟踪 result.md」。全局同时只允许一个调度。
 type Service struct {
@@ -110,7 +120,7 @@ type Service struct {
 	readClipboard func() (string, bool)
 
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
-	launchApp      func(exePath, workdir string) error
+	launchApp      func(spec launchSpec) error
 	findWindow     func(titleKeyword string, wait time.Duration) (uintptr, bool)
 	focusWindow    func(hwnd uintptr) bool
 	clickWindowAt  func(hwnd uintptr, rx, ry float64) bool
@@ -120,6 +130,14 @@ type Service struct {
 	pressCtrlEnter func() bool
 	// prepareSession 在 Qoder 侧栏按工作目录新建会话；其他客户端为 nil。
 	prepareSession func(hwnd uintptr, workdir string) (workspace string, err error)
+	pressNewTask   func() bool
+	// focusElement 按名称把焦点移到应用侧栏；focusComposer 聚焦输入框。
+	focusElement  func(hwnd uintptr, namePart string) (string, error)
+	focusComposer func(hwnd uintptr) (string, error)
+	// focusComposerByText 按占位文案聚焦输入框（更精确）。
+	focusComposerByText func(hwnd uintptr, placeholder string) (string, error)
+	// readComposer 读取当前输入框文本（粘贴后校验）。
+	readComposer func(hwnd uintptr) (string, bool)
 }
 
 func NewService() *Service {
@@ -217,10 +235,30 @@ func callbackRunID(cs *callbackServer) string {
 }
 
 // inject 启动客户端（必要时）、找窗口、聚焦并粘贴；返回给用户的说明。
+// ZCode 桌面端走专门路径：--open-workspace 精确打开项目工作区，Ctrl+N
+// 新建会话后再注入（源码确认：--open-workspace 由 kn(argv) 解析，单实例
+// 转发给运行中的窗口）。
 func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (string, bool) {
 	title := settings.windowTitle()
 	hwnd, found := s.findWindow(title, windowWaitQuick)
-	if !found && strings.TrimSpace(settings.ExePath) != "" {
+
+	if settings.Client == ClientZCode && strings.TrimSpace(settings.ExePath) != "" && workdir != "" {
+		// 无论 ZCode 是否已运行，都先让它打开/切换到目标工作区。
+		if err := s.launchApp(launchSpec{Exe: settings.ExePath, Args: []string{"--open-workspace", workdir}, Dir: workdir}); err != nil {
+			_ = run.Event(time.Now(), "open-failed", "打开工作区失败: "+err.Error())
+			if !found {
+				if s.copyOnly(prompt) {
+					return fmt.Sprintf("启动 %s 失败，prompt 已复制到剪贴板，请手动粘贴。", title), false
+				}
+				return "启动客户端失败，prompt 已保存在 " + run.Dir(), false
+			}
+		} else {
+			_ = run.Event(time.Now(), "opened", "已请求 ZCode 打开工作区 "+workdir)
+			if !found {
+				hwnd, found = s.findWindow(title, windowWaitTotal)
+			}
+		}
+	} else if !found && strings.TrimSpace(settings.ExePath) != "" {
 		if s.processRunning(settings.ExePath) {
 			// 客户端进程已在运行（可能最小化到托盘）：不重复打开，等窗口出现。
 			run.Event(time.Now(), "waiting", "客户端进程已在运行，等待其窗口")
@@ -232,7 +270,11 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 				return "客户端进程在运行但窗口未出现，prompt 已保存在 " + run.Dir(), false
 			}
 		} else {
-			if err := s.launchApp(settings.ExePath, workdir); err != nil {
+			spec := launchSpec{Exe: settings.ExePath, Dir: workdir}
+			if workdir != "" {
+				spec.Args = []string{workdir}
+			}
+			if err := s.launchApp(spec); err != nil {
 				message := fmt.Sprintf("启动 %s 失败，prompt 已复制到剪贴板，请手动粘贴。", title)
 				return message, false
 			}
@@ -252,6 +294,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		}
 		return "无法聚焦客户端窗口，prompt 已保存在 " + run.Dir(), false
 	}
+	// Qoder：按工作目录在侧栏新建项目会话（工作区映射 + UIA）。
 	workspace := ""
 	if settings.Client == ClientQoder && strings.TrimSpace(workdir) != "" && s.prepareSession != nil {
 		name, err := s.prepareSession(hwnd, workdir)
@@ -263,19 +306,73 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 			return "未能在 Qoder 中新建项目会话，prompt 已保存在 " + run.Dir(), false
 		}
 		workspace = name
-		run.Event(time.Now(), "session", "已在 Qoder 工作区 "+name+" 新建会话")
+		_ = run.Event(time.Now(), "session", "已在 Qoder 工作区 "+name+" 新建会话")
 		time.Sleep(900 * time.Millisecond)
 	}
-	time.Sleep(focusSettle)
-	// Qoder 的新任务页会把焦点交给输入框；再点一次可能落到模型/分支
-	// 工具栏上把焦点带走，所以新建会话后直接粘贴。
-	if workspace == "" {
-		clickX, clickY := settings.ClickX, settings.ClickY
-		if clickX == 0 && clickY == 0 {
-			clickX, clickY = defaultClickX, defaultClickY
+
+	if settings.Client == ClientZCode {
+		// 先把键盘焦点移到应用侧栏（脱离内嵌 webview），再发 Ctrl+N
+		// 新建会话——直接发会被 webview 吞掉（实测）。切工作区有过渡，
+		// 聚焦要轮询重试。
+		focusedSidebar := false
+		if s.focusElement != nil {
+			for attempt := 0; attempt < 12 && !focusedSidebar; attempt++ {
+				for _, name := range []string{"任务列表", "项目"} {
+					if hit, err := s.focusElement(hwnd, name); err == nil {
+						focusedSidebar = true
+						_ = run.Event(time.Now(), "new-task", "已聚焦「"+hit+"」")
+						break
+					}
+				}
+				if !focusedSidebar {
+					time.Sleep(250 * time.Millisecond)
+				}
+			}
 		}
-		if clickX >= 0 && clickY >= 0 && !s.clickWindowAt(hwnd, clickX, clickY) {
-			run.Event(time.Now(), "click-failed", "输入框点击失败，粘贴可能落空")
+		if s.pressNewTask != nil {
+			s.pressNewTask()
+			_ = run.Event(time.Now(), "new-task", "已发送 Ctrl+N 新建会话")
+		}
+		time.Sleep(zcodeNewTaskSettle)
+		if !focusedSidebar {
+			_ = run.Event(time.Now(), "new-task", "未能聚焦侧栏，Ctrl+N 可能未生效")
+		}
+		// 等新会话输入框就绪后再聚焦（能读到编辑控件说明已渲染）。
+		if s.readComposer != nil {
+			for attempt := 0; attempt < 20; attempt++ {
+				if _, ok := s.readComposer(hwnd); ok {
+					break
+				}
+				time.Sleep(250 * time.Millisecond)
+			}
+		}
+		composerFocused := false
+		if s.focusComposerByText != nil {
+			for _, placeholder := range []string{"向 ZCode 提问", "Ask ZCode"} {
+				if name, err := s.focusComposerByText(hwnd, placeholder); err == nil {
+					composerFocused = true
+					_ = run.Event(time.Now(), "composer", "已聚焦输入框："+name)
+					break
+				}
+			}
+		}
+		if !composerFocused && s.focusComposer != nil {
+			if name, err := s.focusComposer(hwnd); err == nil {
+				_ = run.Event(time.Now(), "composer", "已聚焦首个可编辑控件："+name)
+			}
+		}
+	} else {
+		time.Sleep(focusSettle)
+		// Qoder 的新任务页会把焦点交给输入框；再点一次可能落到模型/分支
+		// 工具栏上把焦点带走，所以新建会话后直接粘贴。
+		if workspace == "" {
+			clickX, clickY := settings.ClickX, settings.ClickY
+			if clickX == 0 && clickY == 0 {
+				clickX, clickY = defaultClickX, defaultClickY
+			}
+			if clickX >= 0 && clickY >= 0 && !s.clickWindowAt(hwnd, clickX, clickY) {
+				_ = run.Event(time.Now(), "click-failed", "输入框点击失败，粘贴可能落空")
+			}
 		}
 	}
 	restore, ok := s.setClipboard(prompt)
@@ -283,6 +380,23 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		return "剪贴板不可用，prompt 已保存在 " + run.Dir(), false
 	}
 	pasted := s.paste()
+	// ZCode：粘贴后读回输入框校验；为空则重试一次，仍为空按失败降级，
+	// 不能乐观报成功（提示词留在剪贴板等人工粘贴）。
+	if pasted && settings.Client == ClientZCode && s.readComposer != nil && s.focusComposer != nil {
+		time.Sleep(600 * time.Millisecond)
+		if text, ok := s.readComposer(hwnd); !ok || strings.TrimSpace(text) == "" {
+			_ = run.Event(time.Now(), "composer-retry", "粘贴未落进输入框，重试一次")
+			s.focusComposer(hwnd)
+			time.Sleep(300 * time.Millisecond)
+			pasted = s.paste()
+			time.Sleep(500 * time.Millisecond)
+			if final, ok := s.readComposer(hwnd); !ok || strings.TrimSpace(final) == "" {
+				_ = s.copyOnly(prompt)
+				return "ZCode 新会话已打开，但未能确认输入框收到内容；prompt 已复制到剪贴板，请手动粘贴。", false
+			}
+		}
+		_ = run.Event(time.Now(), "composer-verified", "输入框已确认收到提示词")
+	}
 	if pasted && settings.SendEnter {
 		if settings.SendKey == "ctrl+enter" {
 			s.pressCtrlEnter()
@@ -306,10 +420,14 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		}
 		return fmt.Sprintf("已在 Qoder 工作区 %s 中新建会话并粘贴任务（目标代码目录 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", workspace, workdir), true
 	}
-	if settings.SendEnter {
-		return fmt.Sprintf("已发送到 %s（目标代码目录 %s）；result.md 出现后会通知你。", title, workdir), true
+	channel := "中"
+	if settings.Client == ClientZCode {
+		channel = " 的新会话中"
 	}
-	return fmt.Sprintf("已把任务粘贴到 %s（目标代码目录 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", title, workdir), true
+	if settings.SendEnter {
+		return fmt.Sprintf("已在 %s%s发送（工作区 %s）；result.md 出现后会通知你。", title, channel, workdir), true
+	}
+	return fmt.Sprintf("已在 %s%s粘贴（工作区 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", title, channel, workdir), true
 }
 
 // ImportClipboard 从剪贴板导入回报，作为最近一次运行的结果收尾。

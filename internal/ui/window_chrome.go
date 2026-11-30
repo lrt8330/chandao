@@ -1,17 +1,10 @@
 package ui
 
 import (
-	_ "embed"
-
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 )
-
-//go:embed art/app-icon.png
-var windowIconPNG []byte
-
-var windowIcon = core.ImageSource{Data: windowIconPNG}
 
 const windowTitleBarHeight = 34
 
@@ -43,9 +36,11 @@ func WindowChrome(cx *core.Scope, title string, body core.Node) core.Node {
 				},
 				Children: []core.Node{
 					core.View{PointerEvents: core.PointerEventsNone,
-						Style: core.Style{Width: core.Pt(18), Height: core.Pt(18), FlexShrink: 0},
-						Children: []core.Node{core.Image{Source: windowIcon, ResizeMode: core.Contain,
-							Style: core.Style{Width: core.Pt(18), Height: core.Pt(18)}}}},
+						Style: core.Style{Width: core.Pt(18), Height: core.Pt(18), FlexShrink: 0,
+							AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter},
+						Children: []core.Node{core.Text{Content: "禅", MaxLines: 1,
+							Style: core.Style{FontSize: 17, LineHeight: 18, FontWeight: ui.Bold,
+								FontFamily: "Microsoft YaHei, SimHei, sans-serif", Color: core.RGB(cobalt)}}}},
 					core.Text{Content: title, MaxLines: 1, PointerEvents: core.PointerEventsNone,
 						Style:     ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FontWeight: ui.Semibold, LetterSpacingEm: 0.08}),
 						StyleFunc: ui.Colored(colors.Muted)},

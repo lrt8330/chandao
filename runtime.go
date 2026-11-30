@@ -62,6 +62,7 @@ type workbenchRuntime struct {
 	session      *accountSession
 	generation   uint64
 	pageRequest  atomic.Uint64
+	myWorkCancel context.CancelFunc
 }
 
 func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], selectedKey *core.Signal[string], showWindow func()) *workbenchRuntime {
@@ -683,6 +684,7 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 		}
 	})
 	r.startControllerWithMode(s.controller, s.account, restoring)
+	r.startMyWorkWatcher(s)
 }
 
 func (r *workbenchRuntime) refresh() {
@@ -1118,8 +1120,84 @@ func (r *workbenchRuntime) stopController() {
 	r.session = nil
 	r.generation++
 	r.controllerMu.Unlock()
+	r.stopMyWorkWatcher()
 	if session != nil {
 		session.close()
+	}
+}
+
+// startMyWorkWatcher polls the clickable /my-work lists alongside the main
+// controller so tasks that appear only on the dashboard still raise popups.
+func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
+	if session == nil {
+		return
+	}
+	gateway, ok := session.gateway.(application.MyWorkGateway)
+	if !ok {
+		return
+	}
+	r.stopMyWorkWatcher()
+	ctx, cancel := context.WithCancel(r.ctx)
+	r.controllerMu.Lock()
+	r.myWorkCancel = cancel
+	r.controllerMu.Unlock()
+
+	go func() {
+		var previous map[string]domain.Item
+		first := true
+		for {
+			interval := time.Duration(r.data.Get().PollSeconds) * time.Second
+			if interval <= 0 {
+				interval = time.Minute
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(interval):
+			}
+			if r.viewSession.Get() != session || r.data.Get().NeedsLogin {
+				continue
+			}
+			current := make(map[string]domain.Item)
+			ok := true
+			for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemStory, domain.ItemBug} {
+				fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				items, err := gateway.FetchMyWorkItems(fetchCtx, kind)
+				cancel()
+				if err != nil {
+					ok = false
+					break
+				}
+				for _, item := range items {
+					current[item.Key()] = item
+				}
+			}
+			if !ok {
+				continue
+			}
+			changes := domain.DetectChanges(previous, current, first)
+			previous = current
+			first = false
+			if len(changes) == 0 || !r.data.Get().NotificationsEnabled {
+				continue
+			}
+			r.cx.Post(func() {
+				if r.viewSession.Get() != session || r.popups == nil || r.data.Get().NeedsLogin {
+					return
+				}
+				r.popups.Show(changes, r.data.Get().PopupSeconds)
+			})
+		}
+	}()
+}
+
+func (r *workbenchRuntime) stopMyWorkWatcher() {
+	r.controllerMu.Lock()
+	cancel := r.myWorkCancel
+	r.myWorkCancel = nil
+	r.controllerMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 

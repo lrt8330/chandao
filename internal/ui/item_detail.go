@@ -41,8 +41,10 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 				ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4}},
 				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item), zentaoDetailSections(cx, detail, loading, errMessage, loadImage)},
 			},
-			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
-			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
+			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6}, Children: []core.Node{
+				core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
+				detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
+			}},
 		},
 	}
 }
@@ -66,9 +68,11 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 			}},
 		},
 		Footer: []core.Node{
-			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
-			ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close},
-			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
+			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, JustifyContent: core.JustifyEnd, Width: core.Pct(100)}, Children: []core.Node{
+				core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
+				ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close},
+				detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
+			}},
 		},
 	}
 }

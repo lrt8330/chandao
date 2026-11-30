@@ -219,33 +219,35 @@ func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core
 			}},
 		},
 		Footer: []core.Node{
-			ui.Button{Text: "导出", TestID: "my-item-export", Variant: ui.ButtonOutline, Disabled: func() bool { return exportItem == nil }, OnPress: func() {
-				if exportItem != nil {
-					exportItem(item(), func(domain.ItemDetail, string) {
-						showFeedback(toaster, ui.ToastSuccess, "导出已打开", "可复制完整详情内容")
-					})
-				}
-			}},
-			ui.Button{Text: "复制链接", TestID: "my-item-copy", Variant: ui.ButtonGhost, Disabled: func() bool { return item().URL == "" }, OnPress: func() {
-				cx.SetClipboard(singleViewLink(item().URL))
-				showFeedback(toaster, ui.ToastSuccess, "复制成功", "事项链接已复制到剪贴板")
-			}},
-			ui.Button{Text: "交给桌面智能体", TestID: "my-item-dispatch", Variant: ui.ButtonOutline, Disabled: func() bool { return dispatch == nil }, OnPress: func() {
-				if dispatch != nil {
-					dispatch(item(), func(message string) {
-						if message == "" {
-							showFeedback(toaster, ui.ToastSuccess, "已交给桌面智能体", "任务已注入客户端窗口")
-						} else {
-							showFeedback(toaster, ui.ToastInfo, "桌面智能体", message)
-						}
-					})
-				}
-			}},
-			ui.Button{Text: "关闭", TestID: "close-my-item-detail", Variant: ui.ButtonOutline, OnPress: close},
-			ui.Button{Text: "在禅道打开", TestID: "open-my-item-zentao", Variant: ui.ButtonOutline, OnPress: func() {
-				if openURL != nil && item().URL != "" {
-					openURL(item().URL)
-				}
+			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, JustifyContent: core.JustifyEnd, Width: core.Pct(100)}, Children: []core.Node{
+				ui.Button{Text: "导出", TestID: "my-item-export", Variant: ui.ButtonOutline, Disabled: func() bool { return exportItem == nil }, OnPress: func() {
+					if exportItem != nil {
+						exportItem(item(), func(domain.ItemDetail, string) {
+							showFeedback(toaster, ui.ToastSuccess, "导出已打开", "可复制完整详情内容")
+						})
+					}
+				}},
+				ui.Button{Text: "复制链接", TestID: "my-item-copy", Variant: ui.ButtonGhost, Disabled: func() bool { return item().URL == "" }, OnPress: func() {
+					cx.SetClipboard(singleViewLink(item().URL))
+					showFeedback(toaster, ui.ToastSuccess, "复制成功", "事项链接已复制到剪贴板")
+				}},
+				ui.Button{Text: "交给桌面智能体", TestID: "my-item-dispatch", Variant: ui.ButtonOutline, Disabled: func() bool { return dispatch == nil }, OnPress: func() {
+					if dispatch != nil {
+						dispatch(item(), func(message string) {
+							if message == "" {
+								showFeedback(toaster, ui.ToastSuccess, "已交给桌面智能体", "任务已注入客户端窗口")
+							} else {
+								showFeedback(toaster, ui.ToastInfo, "桌面智能体", message)
+							}
+						})
+					}
+				}},
+				ui.Button{Text: "关闭", TestID: "close-my-item-detail", Variant: ui.ButtonOutline, OnPress: close},
+				ui.Button{Text: "在禅道打开", TestID: "open-my-item-zentao", Variant: ui.ButtonOutline, OnPress: func() {
+					if openURL != nil && item().URL != "" {
+						openURL(item().URL)
+					}
+				}},
 			}},
 		},
 	}

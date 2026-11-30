@@ -277,6 +277,9 @@ func TestNewWorkbenchRuntimeInitializesResolvedBaseURL(t *testing.T) {
 	nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		data = core.NewSignalFunc(cx, initial, nil)
 		runtime = newWorkbenchRuntime(cx, data, core.NewSignal(cx, ""), func() {})
+		if runtime.agent == nil {
+			t.Error("agent dispatch service is nil")
+		}
 		if got := data.Get().BaseURL; got != runtime.baseURL {
 			t.Errorf("initial WorkbenchData.BaseURL = %q, want resolved runtime base URL %q", got, runtime.baseURL)
 		}

@@ -87,6 +87,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		lockRelease: func() {},
 		ctx:         ctx,
 		cancel:      cancel,
+		agent:       agentdispatch.NewService(),
 	}
 	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
 	return r

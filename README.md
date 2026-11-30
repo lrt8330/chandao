@@ -58,12 +58,14 @@ go tool nsgo build -target windows_x64   # 产出 dist\
 go tool nsgo dev                         # 开发调试（native 目标 + 热重载）
 ```
 
-日常使用的安装在 `C:\Users\Administrator\AppData\Local\Programs\禅道助手\`，
-**改代码后两个位置都要更新**（详见 docs/zentao-integration.md 排障一节）：
+安装版日常使用的位置在 `%LOCALAPPDATA%\Programs\禅道助手\`（即
+`%USERPROFILE%\AppData\Local\Programs\禅道助手\`；`%USERPROFILE%` 会解析为当前
+Windows 用户的个人目录，因此不同用户各自安装），**改代码后两个位置都要更新**（详见 docs/zentao-integration.md
+排障一节）：
 
 ```sh
 cp dist/禅道助手-0.1.0-windows_x64/禅道助手.exe \
-   "C:/Users/Administrator/AppData/Local/Programs/禅道助手/禅道助手.exe"
+   "$LOCALAPPDATA/Programs/禅道助手/禅道助手.exe"
 ```
 
 ## 首次使用

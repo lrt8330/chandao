@@ -17,6 +17,8 @@ import (
 	"time"
 )
 
+const legacyLoginRedirect = "<html><meta charset='utf-8'/><style>body{background:white}</style><script>self.location='/biz/user-login.html';</script>     </html>"
+
 func TestNewValidatesConfiguration(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -68,6 +70,7 @@ func TestLoginSubmitsVerifiedProtocol(t *testing.T) {
 
 	var challengeRequests atomic.Int32
 	var loginRequests atomic.Int32
+	var legacyLoginRequests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case isRefreshRandomRequest(r):
@@ -110,6 +113,10 @@ func TestLoginSubmitsVerifiedProtocol(t *testing.T) {
 			http.SetCookie(w, &http.Cookie{Name: "zentaosid", Value: "test-session", Path: "/biz/", HttpOnly: true})
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"result":"success","locate":"/biz/"}`)
+		case isLegacyLoginRequest(r):
+			legacyLoginRequests.Add(1)
+			t.Errorf("unexpected legacy login request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
 		default:
 			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
 			http.NotFound(w, r)
@@ -130,13 +137,15 @@ func TestLoginSubmitsVerifiedProtocol(t *testing.T) {
 	if got := loginRequests.Load(); got != 1 {
 		t.Errorf("login requests = %d, want 1", got)
 	}
+	if got := legacyLoginRequests.Load(); got != 0 {
+		t.Errorf("legacy login requests = %d, want 0", got)
+	}
 }
 
 func TestLoginUsesStaticRandomChallengeEndpoint(t *testing.T) {
-	// The legacy AJAX endpoint returns this 132-byte JavaScript login redirect
-	// when the browser session is not authenticated.
-	const loginRedirect = "<html><meta charset='utf-8'/><style>body{background:white}</style><script>self.location='/biz/user-login.html';</script>     </html>"
-	if got := len(loginRedirect); got != 132 {
+	// The legacy AJAX challenge endpoint returns this 132-byte JavaScript login
+	// redirect when the browser session is not authenticated.
+	if got := len(legacyLoginRedirect); got != 132 {
 		t.Fatalf("login redirect fixture length = %d, want 132", got)
 	}
 	var legacyRequests atomic.Int32
@@ -146,7 +155,7 @@ func TestLoginUsesStaticRandomChallengeEndpoint(t *testing.T) {
 		case r.URL.Path == "/biz/index.php" && r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "refreshRandom":
 			legacyRequests.Add(1)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprint(w, loginRedirect)
+			fmt.Fprint(w, legacyLoginRedirect)
 		case isRefreshRandomRequest(r):
 			challengeRequests.Add(1)
 			fmt.Fprint(w, "123456")
@@ -171,6 +180,112 @@ func TestLoginUsesStaticRandomChallengeEndpoint(t *testing.T) {
 	}
 	if got := challengeRequests.Load(); got != 1 {
 		t.Errorf("user-refreshRandom.html requests = %d, want 1", got)
+	}
+}
+
+func TestLoginEndpointFallback(t *testing.T) {
+	tests := []struct {
+		name        string
+		primaryBody string
+		legacyBody  string
+		wantErr     error
+		wantPrimary int32
+		wantLegacy  int32
+	}{
+		{
+			name:        "primary JSON success skips legacy",
+			primaryBody: `{"result":"success","locate":"/biz/"}`,
+			legacyBody:  `{"result":"fail","message":"legacy must not be called"}`,
+			wantPrimary: 1,
+		},
+		{
+			name:        "primary JSON fail skips legacy",
+			primaryBody: `{"result":"fail","message":"invalid credentials"}`,
+			legacyBody:  `{"result":"success"}`,
+			wantErr:     ErrLoginFailed,
+			wantPrimary: 1,
+		},
+		{
+			name:        "HTML primary falls back to legacy JSON",
+			primaryBody: legacyLoginRedirect,
+			legacyBody:  `{"result":"success","locate":"/biz/"}`,
+			wantPrimary: 1,
+			wantLegacy:  1,
+		},
+		{
+			name:        "non JSON responses are incompatible",
+			primaryBody: `<html>primary login page</html>`,
+			legacyBody:  `<html>legacy login page</html>`,
+			wantErr:     ErrInvalidLoginResponse,
+			wantPrimary: 1,
+			wantLegacy:  1,
+		},
+		{
+			name:        "malformed JSON responses are incompatible",
+			primaryBody: `{"result":`,
+			legacyBody:  `{"result":`,
+			wantErr:     ErrInvalidLoginResponse,
+			wantPrimary: 1,
+			wantLegacy:  1,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var primaryRequests atomic.Int32
+			var legacyRequests atomic.Int32
+			forms := make(chan string, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case isRefreshRandomRequest(r):
+					fmt.Fprint(w, "123456")
+				case isLoginRequest(r):
+					primaryRequests.Add(1)
+					if err := r.ParseForm(); err != nil {
+						t.Errorf("ParseForm primary login: %v", err)
+					}
+					forms <- r.PostForm.Encode()
+					http.SetCookie(w, &http.Cookie{Name: "zentaosid", Value: "shared-session", Path: "/biz/", HttpOnly: true})
+					if json.Valid([]byte(tt.primaryBody)) {
+						w.Header().Set("Content-Type", "application/json")
+					} else {
+						w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					}
+					fmt.Fprint(w, tt.primaryBody)
+				case isLegacyLoginRequest(r):
+					legacyRequests.Add(1)
+					if err := r.ParseForm(); err != nil {
+						t.Errorf("ParseForm legacy login: %v", err)
+					}
+					if got, want := r.PostForm.Encode(), <-forms; got != want {
+						t.Errorf("legacy form = %q, want primary form %q", got, want)
+					}
+					cookie, err := r.Cookie("zentaosid")
+					if err != nil || cookie.Value != "shared-session" {
+						t.Errorf("legacy session cookie = %v, %v; want shared-session", cookie, err)
+					}
+					w.Header().Set("Content-Type", "application/json")
+					fmt.Fprint(w, tt.legacyBody)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.RequestURI())
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			if err := client.Login(context.Background()); !errors.Is(err, tt.wantErr) {
+				t.Fatalf("Login error = %v, want %v", err, tt.wantErr)
+			}
+			if got := primaryRequests.Load(); got != tt.wantPrimary {
+				t.Errorf("primary login requests = %d, want %d", got, tt.wantPrimary)
+			}
+			if got := legacyRequests.Load(); got != tt.wantLegacy {
+				t.Errorf("legacy login requests = %d, want %d", got, tt.wantLegacy)
+			}
+		})
 	}
 }
 
@@ -372,7 +487,11 @@ func isAssignedRequest(r *http.Request, method string) bool {
 }
 
 func isLoginRequest(r *http.Request) bool {
-	return r.URL.Path == "/biz/index.php" &&
+	return r.Method == http.MethodPost && r.URL.Path == "/biz/user-login.html"
+}
+
+func isLegacyLoginRequest(r *http.Request) bool {
+	return r.Method == http.MethodPost && r.URL.Path == "/biz/index.php" &&
 		r.URL.Query().Get("m") == "user" &&
 		r.URL.Query().Get("f") == "login"
 }
@@ -495,31 +614,41 @@ func TestLoginPasswordHashCases(t *testing.T) {
 
 func TestLoginJSONResultHandling(t *testing.T) {
 	tests := []struct {
-		name            string
-		status          int
-		body            string
-		wantSuccess     bool
-		wantLoginFailed bool
+		name                string
+		status              int
+		body                string
+		legacyBody          string
+		wantSuccess         bool
+		wantLoginFailed     bool
+		wantInvalidResponse bool
+		wantPrimary         int32
+		wantLegacy          int32
 	}{
-		{name: "success without locate", status: http.StatusOK, body: `{"result":"success"}`, wantSuccess: true},
-		{name: "success locate is not followed", status: http.StatusOK, body: `{"result":"success","locate":"/biz/"}`, wantSuccess: true},
-		{name: "rejected credentials", status: http.StatusOK, body: `{"result":"fail","message":"test-password secret-token full-response-marker"}`, wantLoginFailed: true},
-		{name: "missing result", status: http.StatusOK, body: `{"message":"full-response-marker"}`},
-		{name: "malformed json", status: http.StatusOK, body: `{"result":`},
-		{name: "html error page", status: http.StatusOK, body: `<html>full-response-marker</html>`},
-		{name: "non 2xx login", status: http.StatusUnauthorized, body: "full-response-marker"},
+		{name: "success without locate", status: http.StatusOK, body: `{"result":"success"}`, wantSuccess: true, wantPrimary: 1},
+		{name: "success locate is not followed", status: http.StatusOK, body: `{"result":"success","locate":"/biz/"}`, wantSuccess: true, wantPrimary: 1},
+		{name: "rejected credentials", status: http.StatusOK, body: `{"result":"fail","message":"test-password secret-token full-response-marker"}`, wantLoginFailed: true, wantPrimary: 1},
+		{name: "missing result", status: http.StatusOK, body: `{"message":"full-response-marker"}`, wantLoginFailed: true, wantPrimary: 1},
+		{name: "malformed json", status: http.StatusOK, body: `{"result":`, legacyBody: `{"result":`, wantInvalidResponse: true, wantPrimary: 1, wantLegacy: 1},
+		{name: "html error page", status: http.StatusOK, body: `<html>full-response-marker</html>`, legacyBody: `<html>full-response-marker</html>`, wantInvalidResponse: true, wantPrimary: 1, wantLegacy: 1},
+		{name: "non 2xx login", status: http.StatusUnauthorized, body: "full-response-marker", wantPrimary: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			var primaryRequests atomic.Int32
+			var legacyRequests atomic.Int32
 			var unexpectedRequests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
 				case isRefreshRandomRequest(r):
 					fmt.Fprint(w, "123456")
 				case isLoginRequest(r):
+					primaryRequests.Add(1)
 					http.SetCookie(w, &http.Cookie{Name: "zentaosid", Value: "secret-cookie", Path: "/biz/", HttpOnly: true})
 					w.WriteHeader(tt.status)
 					fmt.Fprint(w, tt.body)
+				case isLegacyLoginRequest(r):
+					legacyRequests.Add(1)
+					fmt.Fprint(w, tt.legacyBody)
 				case r.URL.Path == "/biz/":
 					unexpectedRequests.Add(1)
 					fmt.Fprint(w, "dashboard")
@@ -546,7 +675,16 @@ func TestLoginJSONResultHandling(t *testing.T) {
 				if tt.wantLoginFailed && !errors.Is(err, ErrLoginFailed) {
 					t.Errorf("error = %v, want ErrLoginFailed", err)
 				}
+				if tt.wantInvalidResponse && !errors.Is(err, ErrInvalidLoginResponse) {
+					t.Errorf("error = %v, want ErrInvalidLoginResponse", err)
+				}
 				assertErrorOmits(t, err, "test-password", "secret-cookie", "secret-token", "full-response-marker")
+			}
+			if got := primaryRequests.Load(); got != tt.wantPrimary {
+				t.Errorf("primary login requests = %d, want %d", got, tt.wantPrimary)
+			}
+			if got := legacyRequests.Load(); got != tt.wantLegacy {
+				t.Errorf("legacy login requests = %d, want %d", got, tt.wantLegacy)
 			}
 			if got := unexpectedRequests.Load(); got != 0 {
 				t.Errorf("unexpected follow-up requests = %d, want 0", got)

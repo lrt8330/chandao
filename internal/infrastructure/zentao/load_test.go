@@ -185,7 +185,7 @@ func TestThousandAssignedItemsConcurrentRefresh(t *testing.T) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/biz/user-refreshRandom.html":
 			fmt.Fprint(w, "424242")
-		case r.URL.Path == "/biz/index.php" && query.Get("m") == "user" && query.Get("f") == "login":
+		case isLoginRequest(r):
 			loginCalls.Add(1)
 			fmt.Fprint(w, `{"result":"success","locate":"/biz/index.php?m=my&f=index"}`)
 		case r.URL.Path == "/biz/index.php" && query.Get("m") == "my" && query.Get("f") == "task":

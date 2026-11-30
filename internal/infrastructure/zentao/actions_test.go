@@ -41,7 +41,7 @@ func TestClientActionFormRoundTrip(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/biz/user-refreshRandom.html":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, "123456")
-		case r.Method == http.MethodPost && r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "login":
+		case isLoginRequest(r):
 			http.SetCookie(w, &http.Cookie{Name: "zentaosid", Value: "session", Path: "/biz/"})
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprint(w, `{"result":"success","locate":"/biz/"}`)

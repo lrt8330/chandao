@@ -26,6 +26,7 @@ const (
 
 var (
 	ErrLoginFailed           = errors.New("zentao login failed")
+	ErrInvalidLoginResponse  = errors.New("invalid zentao login response")
 	ErrSessionExpired        = errors.New("zentao session expired or login page returned")
 	ErrInvalidLoginChallenge = errors.New("invalid zentao login challenge")
 	ErrResponseTooLarge      = errors.New("zentao response exceeds size limit")
@@ -73,7 +74,9 @@ func New(baseURL, account, password string) (*Client, error) {
 	}, nil
 }
 
-// Login obtains a fresh challenge and submits Zentao's AJAX login form.
+// Login obtains a fresh challenge and submits Zentao's login form. Newer
+// versions return JSON from user-login.html; older versions require the legacy
+// AJAX endpoint, which is tried only when the primary response is not JSON.
 func (c *Client) Login(ctx context.Context) error {
 	challenge, err := c.randomChallenge(ctx)
 	if err != nil {
@@ -88,17 +91,20 @@ func (c *Client) Login(ctx context.Context) error {
 		"keepLogin":        {"0"},
 		"captcha":          {""},
 	}
-	body, err := c.request(ctx, http.MethodPost, "index.php?m=user&f=login", form, "application/x-www-form-urlencoded")
+	body, err := c.request(ctx, http.MethodPost, "user-login.html", form, "application/x-www-form-urlencoded")
 	if err != nil {
 		return fmt.Errorf("submit zentao login: %w", err)
 	}
-	var result struct {
-		Result  string `json:"result"`
-		Locate  string `json:"locate"`
-		Message string `json:"message"`
-	}
-	if err := json.Unmarshal(body, &result); err != nil {
-		return errors.New("invalid zentao login response")
+	result, err := decodeLoginResponse(body)
+	if err != nil {
+		body, err = c.request(ctx, http.MethodPost, "index.php?m=user&f=login", form, "application/x-www-form-urlencoded")
+		if err != nil {
+			return fmt.Errorf("submit legacy zentao login: %w", err)
+		}
+		result, err = decodeLoginResponse(body)
+		if err != nil {
+			return ErrInvalidLoginResponse
+		}
 	}
 	if result.Result != "success" {
 		return ErrLoginFailed
@@ -106,6 +112,20 @@ func (c *Client) Login(ctx context.Context) error {
 	// The session cookie is already persisted. Zentao's locate target is only a
 	// browser navigation hint, so no additional request is needed here.
 	return nil
+}
+
+type loginResponse struct {
+	Result  string `json:"result"`
+	Locate  string `json:"locate"`
+	Message string `json:"message"`
+}
+
+func decodeLoginResponse(body []byte) (loginResponse, error) {
+	var result loginResponse
+	if err := json.Unmarshal(body, &result); err != nil {
+		return loginResponse{}, err
+	}
+	return result, nil
 }
 
 // Download 校验 rawURL 仍是当前实例同源 /biz 路径后，带会话 Cookie 下载

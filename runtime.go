@@ -1098,24 +1098,25 @@ func requiresRelogin(err error) bool {
 }
 
 const (
-	secureReadMessage       = "无法读取安全存储中的登录凭据，请重新登录。"
-	secureSaveMessage       = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
-	stateLoadMessage        = "本地状态文件读取失败，请检查数据目录后重试。"
-	stateSaveMessage        = "本地状态保存失败，请检查数据目录的写入权限。"
-	serverSaveMessage       = "禅道服务地址保存失败，请检查数据目录的写入权限。"
-	loginMessage            = "账号或密码不正确，请检查后重试。"
-	loginChallengeMessage   = "登录挑战获取失败，请检查禅道地址或服务状态。"
-	sessionMessage          = "禅道登录已过期，请重新登录。"
-	parseMessage            = "禅道页面数据解析失败，请稍后重试或联系管理员。"
-	networkMessage          = "网络连接异常或禅道暂时不可用，请稍后重试。"
-	settingsMessage         = "设置无效，轮询间隔必须为 30 到 300 秒。"
-	cancelledMessage        = "操作已取消，请重试。"
-	baseURLMessage          = "请输入有效的禅道服务地址。"
-	responseSizeMessage     = "禅道返回的数据过大，请稍后重试。"
-	snapshotTooLargeMessage = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
-	actionUnknownMessage    = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
-	actionRejectedMessage   = "禅道未接受此操作，请检查事项状态和表单要求。"
-	itemChangedMessage      = "事项状态已变化，请刷新后重新选择操作。"
+	secureReadMessage           = "无法读取安全存储中的登录凭据，请重新登录。"
+	secureSaveMessage           = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
+	stateLoadMessage            = "本地状态文件读取失败，请检查数据目录后重试。"
+	stateSaveMessage            = "本地状态保存失败，请检查数据目录的写入权限。"
+	serverSaveMessage           = "禅道服务地址保存失败，请检查数据目录的写入权限。"
+	loginMessage                = "账号或密码不正确，请检查后重试。"
+	loginChallengeMessage       = "登录挑战获取失败，请检查禅道地址或服务状态。"
+	invalidLoginResponseMessage = "禅道登录响应格式不兼容，请检查服务版本或联系管理员。"
+	sessionMessage              = "禅道登录已过期，请重新登录。"
+	parseMessage                = "禅道页面数据解析失败，请稍后重试或联系管理员。"
+	networkMessage              = "网络连接异常或禅道暂时不可用，请稍后重试。"
+	settingsMessage             = "设置无效，轮询间隔必须为 30 到 300 秒。"
+	cancelledMessage            = "操作已取消，请重试。"
+	baseURLMessage              = "请输入有效的禅道服务地址。"
+	responseSizeMessage         = "禅道返回的数据过大，请稍后重试。"
+	snapshotTooLargeMessage     = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
+	actionUnknownMessage        = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
+	actionRejectedMessage       = "禅道未接受此操作，请检查事项状态和表单要求。"
+	itemChangedMessage          = "事项状态已变化，请刷新后重新选择操作。"
 )
 
 // userMessage maps internal failures to fixed Chinese text. Raw errors can
@@ -1151,6 +1152,9 @@ func userMessage(err error) string {
 	}
 	if errors.Is(err, zentao.ErrInvalidLoginChallenge) {
 		return loginChallengeMessage
+	}
+	if errors.Is(err, zentao.ErrInvalidLoginResponse) {
+		return invalidLoginResponseMessage
 	}
 	if errors.Is(err, application.ErrInvalidSettings) {
 		return settingsMessage

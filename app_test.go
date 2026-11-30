@@ -378,7 +378,7 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "invalid settings", err: fmt.Errorf("update: %w", application.ErrInvalidSettings), want: settingsMessage},
 		{name: "invalid base URL", err: fmt.Errorf("update: %w", zentao.ErrInvalidBaseURL), want: "请输入有效的禅道服务地址。"},
 		{name: "parse", err: fmt.Errorf("page 1: %w", zentao.ErrUnexpectedStructure), want: parseMessage},
-		{name: "login response parse", err: errors.New("invalid zentao login response"), want: parseMessage},
+		{name: "login response parse", err: fmt.Errorf("login: %w", zentao.ErrInvalidLoginResponse), want: "禅道登录响应格式不兼容，请检查服务版本或联系管理员。"},
 		{name: "response size", err: fmt.Errorf("fetch: %w", zentao.ErrResponseTooLarge), want: responseSizeMessage},
 		{name: "snapshot too large", err: fmt.Errorf("fetch: %w", application.ErrSnapshotTooLarge), want: snapshotTooLargeMessage},
 		{name: "secure store", err: fmt.Errorf("read: %w", core.ErrSecretsUnavailable), want: secureReadMessage},

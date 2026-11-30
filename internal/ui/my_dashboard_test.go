@@ -22,8 +22,11 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 		}
 		done(items[kind], 1, "")
 	}
+	loadDetail := func(item domain.Item, done func(domain.ItemDetail, string)) {
+		done(domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}, "")
+	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadPage, nil)
+		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadPage, loadDetail, nil)
 	}, workbenchTestOptions()...)
 
 	app.Find("id:my-dashboard-window")
@@ -44,4 +47,24 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 	app.Settle()
 	app.Find("text:示例项目")
 	app.Find("text:进行中")
+}
+
+func TestMyDashboardDetailDialogShowsZentaoContent(t *testing.T) {
+	item := domain.Item{ID: "2", Type: domain.ItemStory, Title: "示例需求", Project: "示例项目", Status: "active"}
+	var open *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open = core.NewSignal(cx, false)
+		return myDashboardDetailDialog(cx,
+			func() domain.Item { return item }, open,
+			func() domain.ItemDetail {
+				return domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}
+			},
+			func() bool { return false }, func() string { return "" }, nil)
+	}, workbenchTestOptions()...)
+	app.Post(func() { open.Set(true) })
+	app.Settle()
+	app.Find("id:my-item-detail")
+	app.Find("text:浏览器同款详细描述")
+	app.Find("text:所属产品 示例项目")
+	app.Press("id:close-my-item-detail")
 }

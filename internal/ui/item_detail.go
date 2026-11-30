@@ -17,8 +17,9 @@ func singleViewLink(raw string) string {
 	return raw + "#_single"
 }
 
-func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster) core.Node {
+func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), actions *itemActionController, close func(), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string))) core.Node {
 	colors := ui.ColorsOf(cx)
+	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
 	return core.View{
 		TestID: "item-detail",
 		Style: core.Style{
@@ -37,7 +38,7 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 			ui.ScrollView{
 				Style:        ui.FillRest,
 				ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4}},
-				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item)},
+				Children:     []core.Node{detailTitle(item), itemDetailBody(cx, item), zentaoDetailSections(cx, detail, loading, errMessage)},
 			},
 			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
 			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
@@ -45,7 +46,8 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 	}
 }
 
-func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster) core.Node {
+func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string))) core.Node {
+	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
 	return ui.Dialog{
 		TestID: "item-detail",
 		Open:   func() bool { return item().ID != "" },
@@ -54,15 +56,61 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 				close()
 			}
 		},
-		Label:    "事项详情",
-		Style:    dialogChrome(cx),
-		Children: []core.Node{detailIdentity(cx, item), detailTitle(item), itemDetailBody(cx, item)},
+		Label: "事项详情",
+		Style: dialogChrome(cx),
+		Children: []core.Node{
+			detailIdentity(cx, item), detailTitle(item), itemDetailBody(cx, item),
+			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
+				zentaoDetailSections(cx, detail, loading, errMessage),
+			}},
+		},
 		Footer: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
 			ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close},
 			detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
 		},
 	}
+}
+
+func newDetailState(cx *core.Scope, item func() domain.Item, loadDetail func(domain.Item, func(domain.ItemDetail, string))) (func() domain.ItemDetail, func() bool, func() string) {
+	detail := core.NewSignal(cx, &domain.ItemDetail{})
+	loading := core.NewSignal(cx, false)
+	errMessage := core.NewSignal(cx, "")
+	lastKey := ""
+	cx.Effect(func() {
+		key := item().Key()
+		if key == "" || key == lastKey {
+			return
+		}
+		lastKey = key
+		detail.Set(&domain.ItemDetail{})
+		errMessage.Set("")
+		if loadDetail == nil {
+			errMessage.Set("当前版本暂不支持读取禅道详情。")
+			return
+		}
+		loading.Set(true)
+		current := item()
+		loadDetail(current, func(value domain.ItemDetail, message string) {
+			if item().Key() != key {
+				return
+			}
+			loading.Set(false)
+			if message != "" {
+				errMessage.Set(message)
+				return
+			}
+			detail.Set(&value)
+		})
+	})
+	view := func() domain.ItemDetail {
+		value := detail.Get()
+		if value == nil {
+			return domain.ItemDetail{}
+		}
+		return *value
+	}
+	return view, loading.Get, errMessage.Get
 }
 
 func detailTitle(item func() domain.Item) core.Node {
@@ -105,6 +153,34 @@ func detailField(cx *core.Scope, label string, value func() string, testID strin
 			Style:     ui.TypeBody.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}),
 			StyleFunc: ui.Colored(colors.Text),
 		},
+	}}
+}
+
+func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{TestID: "item-detail-content", Style: core.Style{Gap: 10}, Children: []core.Node{
+		core.Show{When: loading, Then: func(*core.Scope) core.Node {
+			return core.Text{Content: "正在读取禅道详情…", TestID: "item-detail-loading", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
+		}},
+		core.Show{When: func() bool { return errorMessage() != "" }, Then: func(cx *core.Scope) core.Node {
+			return settingsError(cx, errorMessage, "item-detail-error")
+		}},
+		core.Show{When: func() bool { return detail().Main != "" }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Gap: 6}, Children: []core.Node{
+				core.Text{Content: "详细描述", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)},
+				core.Text{ContentFunc: func() string { return detail().Main }, Selectable: core.SelectableOn,
+					TestID: "detail-main", Style: core.Style{FontSize: 13, LineHeight: 20}, StyleFunc: ui.Colored(colors.Text)},
+			}}
+		}},
+		core.Show{When: func() bool { return detail().Side != "" }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Gap: 6, Padding: core.All(10)}, StyleFunc: func() core.Style {
+				return core.Style{Background: colors.Inset(), CornerRadius: 8}
+			}, Children: []core.Node{
+				core.Text{Content: "基本信息", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)},
+				core.Text{ContentFunc: func() string { return detail().Side }, Selectable: core.SelectableOn,
+					TestID: "detail-side", Style: core.Style{FontSize: 12, LineHeight: 18}, StyleFunc: ui.Colored(colors.Text)},
+			}}
+		}},
 	}}
 }
 

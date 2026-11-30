@@ -5,6 +5,7 @@ import (
 
 	"chandao/zentaotray/internal/domain"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/datatable"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -22,11 +23,12 @@ type MyDashboardWindow struct {
 	window      *desktop.Window
 	loadSummary func(done func(domain.MyDashboard, string))
 	loadPage    func(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string))
+	loadDetail  func(domain.Item, func(domain.ItemDetail, string))
 	openURL     func(string)
 }
 
-func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), openURL func(string)) *MyDashboardWindow {
-	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadPage: loadPage, openURL: openURL}
+func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), openURL func(string)) *MyDashboardWindow {
+	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadPage: loadPage, loadDetail: loadDetail, openURL: openURL}
 }
 
 func (w *MyDashboardWindow) Close() {
@@ -51,7 +53,7 @@ func (w *MyDashboardWindow) Open() {
 	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
 		Key: "my-dashboard", Title: "我的 · 禅道助手", Width: myDashboardWidth, Height: myDashboardHeight,
 	}, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.openURL)
+		return myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.loadDetail, w.openURL)
 	})
 }
 
@@ -64,7 +66,7 @@ const (
 	myTabProjects myDashboardTab = "projects"
 )
 
-func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), openURL func(string)) core.Node {
+func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), openURL func(string)) core.Node {
 	cx.SetTheme(workbenchTheme())
 	colors := ui.ColorsOf(cx)
 	dashboard := core.NewSignal(cx, &domain.MyDashboard{})
@@ -75,6 +77,16 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 	tableLoading := core.NewSignal(cx, false)
 	tableError := core.NewSignal(cx, "")
 	total := core.NewSignal(cx, 0)
+	selected := core.NewSignal[*domain.Item](cx, nil)
+	detailOpen := core.NewSignal(cx, false)
+	selectedView := func() domain.Item {
+		value := selected.Get()
+		if value == nil {
+			return domain.Item{}
+		}
+		return *value
+	}
+	detailData, detailLoading, detailError := newDetailState(cx, selectedView, loadDetail)
 	rowsView := func() []domain.Item {
 		value := rows.Get()
 		if value == nil {
@@ -171,8 +183,43 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 				return settingsError(cx, tableError.Get, "my-table-error")
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				return myDashboardTable(cx, active.Get(), data, rowsView(), openURL)
+				return myDashboardTable(cx, active.Get(), data, rowsView(), openURL, func(item domain.Item) {
+					itemCopy := item
+					selected.Set(&itemCopy)
+					detailOpen.Set(true)
+				})
 			}),
+			myDashboardDetailDialog(cx, selectedView, detailOpen, detailData, detailLoading, detailError, openURL),
+		},
+	}
+}
+
+func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core.Signal[bool], detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, openURL func(string)) core.Node {
+	close := func() { open.Set(false) }
+	return ui.Dialog{
+		TestID: "my-item-detail", Title: "事项详情",
+		Open: open.Get,
+		OnOpenChange: func(shown bool, _ base.Reason) {
+			if !shown {
+				close()
+			}
+		},
+		Style: dialogChrome(cx),
+		Children: []core.Node{
+			detailIdentity(cx, item),
+			detailTitle(item),
+			itemDetailBody(cx, item),
+			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
+				zentaoDetailSections(cx, detail, loading, errorMessage),
+			}},
+		},
+		Footer: []core.Node{
+			ui.Button{Text: "关闭", TestID: "close-my-item-detail", Variant: ui.ButtonOutline, OnPress: close},
+			ui.Button{Text: "在禅道打开", TestID: "open-my-item-zentao", Variant: ui.ButtonOutline, OnPress: func() {
+				if openURL != nil && item().URL != "" {
+					openURL(item().URL)
+				}
+			}},
 		},
 	}
 }
@@ -221,7 +268,7 @@ func myDashboardTile(cx *core.Scope, label string, value func() string, testID s
 	}
 }
 
-func myDashboardTable(cx *core.Scope, tab myDashboardTab, data func() domain.MyDashboard, items []domain.Item, openURL func(string)) core.Node {
+func myDashboardTable(cx *core.Scope, tab myDashboardTab, data func() domain.MyDashboard, items []domain.Item, openURL func(string), onSelect func(domain.Item)) core.Node {
 	colors := ui.ColorsOf(cx)
 	projects := tab == myTabProjects
 	columns := func() []datatable.Column {
@@ -301,6 +348,12 @@ func myDashboardTable(cx *core.Scope, tab myDashboardTab, data func() domain.MyD
 		Styles: myDashboardTableStyles(colors),
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10},
 		Empty:  core.Text{Content: "暂无记录", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+		OnRowPress: func(press datatable.Press) {
+			if projects || onSelect == nil || press.Row < 0 || press.Row >= len(items) {
+				return
+			}
+			onSelect(items[press.Row])
+		},
 		OnDoublePress: func(row, column int) {
 			if projects || openURL == nil || row < 0 || row >= len(items) {
 				return

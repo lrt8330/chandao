@@ -87,7 +87,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		ctx:         ctx,
 		cancel:      cancel,
 	}
-	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.openURL)
+	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.openURL)
 	return r
 }
 
@@ -221,6 +221,42 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, done f
 			}
 			r.refresh()
 			done("")
+		})
+	}()
+}
+
+func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.ItemDetail, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(domain.ItemDetail{}, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(domain.ItemDetail{}, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		detail, err := controller.FetchItemDetailByID(ctx, item.Type, item.ID)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(domain.ItemDetail{}, userMessage(err))
+				return
+			}
+			done(detail, "")
 		})
 	}()
 }

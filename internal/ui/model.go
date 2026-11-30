@@ -88,6 +88,8 @@ type WorkbenchProps struct {
 	// 人类可读的错误（成功为空串）。
 	OnRunItemAction func(item domain.Item, action string, done func(errorMessage string))
 	OnExportItem    func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
+	// OnLoadItemDetail loads the full Zentao detail body for an item panel.
+	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnDispatchAgent 把事项交给桌面智能体处理；done 收到给用户看的说明。
 	OnDispatchAgent func(item domain.Item, done func(message string))
 	// OnAgentSettings 保存「交给桌面智能体」的配置。

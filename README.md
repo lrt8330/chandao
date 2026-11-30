@@ -15,8 +15,7 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   禅道会话 ID。
 - **禅道操作**：按状态提供 开始/完成/暂停/继续/取消/关闭（任务）、
   解决/激活/关闭（Bug），确认后写入禅道并自动刷新
-- **数据通道**：登录时探测 REST API；任务分页走 API，Bug/需求因禅道
-  22.7 的指派过滤限制走网页，状态栏显示「API + 网页」，探测失败整体回退网页
+- **数据通道**：任务、需求和 Bug 独立探测 REST API。指派分页和轮询优先使用能返回当前账号记录与总数的接口，缺少能力或读取失败的类别使用网页。
 - **轻量轮询**：默认 60 秒（30~300 可调），后台只取三类最近 10 条和
   总数，不周期性全量拉取
 - **消息弹窗**：检出的变化逐条或摘要弹窗，点击定位到列表行；托盘可开关
@@ -25,8 +24,9 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   1 万条），可回查
 - **报表（独立窗体）**：指派总量演变折线、按天变化统计、事件明细查询
   （范围/类型/关键字）、任务/Bug 构成占比
-- **桌面智能体调度**：项目目录支持对照表（`projects/项目对照表.json`，
-  禅道项目名 → 任意本地目录）优先、同名目录智能匹配兜底；详情页一键把「项目上下文 + 完整事项」注入
+- **桌面智能体调度**：项目目录支持对照表（项目根路径下的
+  `项目对照表.json`，仓库默认 `projects/项目对照表.json`，禅道项目名 →
+  任意本地目录）优先、同名目录智能匹配兜底；详情页一键把「项目上下文 + 完整事项」注入
   ZCode / Qoder 客户端窗口；结果经 result.md / 回传 API / 剪贴板导入
   记录到 runs 目录（设计见 docs/plans/2026-11-29-agent-dispatch.md）
 - **MCP 直连**：`禅道助手.exe --mcp` 以 stdio MCP 服务启动，桌面端智能体
@@ -85,10 +85,10 @@ cp dist/禅道助手-0.1.0-windows_x64/禅道助手.exe \
 窗口标题关键字、超时（1–240 分钟）、调度模式与发送键。详情页点「交给桌面
 智能体」后：
 
-1. 根据事项所属项目定位 `projects/<项目名>/`（或 `projects/项目对照表.json`
-   里显式映射的目录），读取 `项目说明.md` 与 `Agent指引.md`；
+1. 根据事项所属项目定位 `<项目根路径>/<项目名>/`（或该根路径下
+   `项目对照表.json` 里显式映射的目录），读取 `项目说明.md` 与 `Agent指引.md`；
 2. 组装 `prompt.md`，把附件（同源、最多 10 个、单文件 ≤20 MiB）下载到
-   `runs/<事项Key>/<时间戳>/attachments/`；
+   `runs/<type>-<id>/<时间戳>/attachments/`（`task:108` → `task-108`）；
 3. 启动/聚焦客户端窗口并粘贴提示词；手动模式下不发送，自动模式按设置的
    发送键发送；
 4. 通过 result.md、回传 API 或剪贴板导入任一通道回收结论，记录到 run 目录。
@@ -98,7 +98,7 @@ cp dist/禅道助手-0.1.0-windows_x64/禅道助手.exe \
 
 ## MCP 直连
 
-GUI 运行时会在 `127.0.0.1` 随机端口启动本机 API，并把地址与一次性 token
+GUI 运行时会在 `127.0.0.1` 随机端口启动本机 API，并把地址与随机 token
 写入数据目录 `localapi.json`。`--mcp` 子进程读取该文件，向智能体提供三个
 工具（不持有禅道凭据）：
 
@@ -114,12 +114,15 @@ GUI 运行时会在 `127.0.0.1` 随机端口启动本机 API，并把地址与�
 {
   "mcpServers": {
     "zentao-assistant": {
-      "command": "C:/Users/<你>/AppData/Local/Programs/禅道助手/禅道助手.exe",
+      "command": "C:/Users/<用户名>/AppData/Local/Programs/禅道助手/禅道助手.exe",
       "args": ["--mcp"]
     }
   }
 }
 ```
+
+`command` 需写成绝对路径（JSON 不展开 `%LOCALAPPDATA%`），按本机用户名替换
+`<用户名>` 即可。
 
 GUI 未运行或未登录时工具会返回明确错误；`localapi.json` 随 GUI 退出删除。
 
@@ -132,7 +135,7 @@ Windows 下为 `%APPDATA%\dev.chandao.zentaotray\`（NSGo `cx.DataDir()`）：
 | `server.txt` | 当前禅道服务地址 |
 | `profiles/<实例地址哈希>/<账号哈希>/state.json` | 该账号的本地快照与设置 |
 | `profiles/<实例地址哈希>/<账号哈希>/notify.db` | 该账号的通知历史与报表数据 |
-| `runs/<事项Key>/<时间戳>/` | 智能体运行记录：`prompt.md`、`events.jsonl`、`status.json`、`result.md`、`attachments/` |
+| `runs/<type>-<id>/<时间戳>/` | 智能体运行记录：`prompt.md`、`events.jsonl`、`status.json`、`result.md`、`attachments/` |
 | `logs/app.log`（及 `.1`） | 应用日志，2 MiB 轮转一代 |
 | `localapi.json` | MCP 子进程发现文件，GUI 退出时删除 |
 | `app.lock` / `show.signal` | 单实例锁与二次启动聚焦信号 |

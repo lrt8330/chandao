@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -113,6 +114,8 @@ type Service struct {
 	running bool
 	// pollInterval 是 result.md 的轮询周期；测试可调小。
 	pollInterval time.Duration
+	// workspaceSettle 是切换工作区后等待界面稳定的时间；测试设为 0。
+	workspaceSettle time.Duration
 
 	// processRunning 检查客户端进程是否已在运行；存在则不重复启动。
 	processRunning func(exePath string) bool
@@ -128,12 +131,19 @@ type Service struct {
 	paste          func() bool
 	pressEnter     func() bool
 	pressCtrlEnter func() bool
+	// selectAll 在输入框聚焦后全选已有文字；粘贴会覆盖旧草稿。
+	selectAll func() bool
 	// prepareSession 在 Qoder 侧栏按工作目录新建会话；其他客户端为 nil。
 	prepareSession func(hwnd uintptr, workdir string) (workspace string, err error)
 	pressNewTask   func() bool
+	// newTaskInProject 在指定项目行内点「新建任务」；ZCode 4 多项目时用它
+	// 保证新会话归属目标项目（Ctrl+N 会落到当前活动项目）。
+	newTaskInProject func(hwnd uintptr, projectName string) (string, error)
 	// focusElement 按名称把焦点移到应用侧栏；focusComposer 聚焦输入框。
 	focusElement  func(hwnd uintptr, namePart string) (string, error)
 	focusComposer func(hwnd uintptr) (string, error)
+	// invokeElement 按名称点击可访问性元素（ZCode 的「发送」按钮）。
+	invokeElement func(hwnd uintptr, namePart string) (string, error)
 	// focusComposerByText 按占位文案聚焦输入框（更精确）。
 	focusComposerByText func(hwnd uintptr, placeholder string) (string, error)
 	// readComposer 读取当前输入框文本（粘贴后校验）。
@@ -141,7 +151,7 @@ type Service struct {
 }
 
 func NewService() *Service {
-	s := &Service{pollInterval: 3 * time.Second}
+	s := &Service{pollInterval: 3 * time.Second, workspaceSettle: 1500 * time.Millisecond}
 	s.installPlatform()
 	return s
 }
@@ -241,10 +251,14 @@ func callbackRunID(cs *callbackServer) string {
 func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (string, bool) {
 	title := settings.windowTitle()
 	hwnd, found := s.findWindow(title, windowWaitQuick)
+	openedWorkspace := false
 
 	if settings.Client == ClientZCode && strings.TrimSpace(settings.ExePath) != "" && workdir != "" {
 		// 无论 ZCode 是否已运行，都先让它打开/切换到目标工作区。
-		if err := s.launchApp(launchSpec{Exe: settings.ExePath, Args: []string{"--open-workspace", workdir}, Dir: workdir}); err != nil {
+		// 路径必须是 Windows 原生分隔符：ZCode 用字符串比较项目根与任务
+		// cwd，正斜杠会导致 project.cwd-not-in-roots。
+		nativeWorkdir := filepath.FromSlash(workdir)
+		if err := s.launchApp(launchSpec{Exe: settings.ExePath, Args: []string{"--open-workspace", nativeWorkdir}, Dir: workdir}); err != nil {
 			_ = run.Event(time.Now(), "open-failed", "打开工作区失败: "+err.Error())
 			if !found {
 				if s.copyOnly(prompt) {
@@ -253,6 +267,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 				return "启动客户端失败，prompt 已保存在 " + run.Dir(), false
 			}
 		} else {
+			openedWorkspace = true
 			_ = run.Event(time.Now(), "opened", "已请求 ZCode 打开工作区 "+workdir)
 			if !found {
 				hwnd, found = s.findWindow(title, windowWaitTotal)
@@ -311,32 +326,50 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 	}
 
 	if settings.Client == ClientZCode {
-		// 先把键盘焦点移到应用侧栏（脱离内嵌 webview），再发 Ctrl+N
-		// 新建会话——直接发会被 webview 吞掉（实测）。切工作区有过渡，
-		// 聚焦要轮询重试。
-		focusedSidebar := false
-		if s.focusElement != nil {
-			for attempt := 0; attempt < 12 && !focusedSidebar; attempt++ {
-				for _, name := range []string{"任务列表", "项目"} {
-					if hit, err := s.focusElement(hwnd, name); err == nil {
-						focusedSidebar = true
-						_ = run.Event(time.Now(), "new-task", "已聚焦「"+hit+"」")
-						break
-					}
-				}
-				if !focusedSidebar {
-					time.Sleep(250 * time.Millisecond)
-				}
+		// 工作区切换是异步的：过早新建任务会挂到旧项目，发送时 ZCode
+		// 报 project.cwd-not-in-roots。给界面留出切换时间。
+		if openedWorkspace && s.workspaceSettle > 0 {
+			time.Sleep(s.workspaceSettle)
+		}
+		createdInProject := false
+		projectName := filepath.Base(filepath.Clean(workdir))
+		if s.newTaskInProject != nil && projectName != "" && projectName != "." {
+			name, err := s.newTaskInProject(hwnd, projectName)
+			if err == nil {
+				createdInProject = true
+				_ = run.Event(time.Now(), "new-task", "已在项目「"+projectName+"」点击「"+name+"」")
+			} else {
+				_ = run.Event(time.Now(), "new-task-fallback", "项目行内新建任务失败，回退 Ctrl+N："+err.Error())
 			}
 		}
-		if s.pressNewTask != nil {
-			s.pressNewTask()
-			_ = run.Event(time.Now(), "new-task", "已发送 Ctrl+N 新建会话")
+		// 回退路径：先把键盘焦点移到应用侧栏（脱离内嵌 webview），再发
+		// Ctrl+N——直接发会被 webview 吞掉（实测）。切工作区有过渡，聚焦
+		// 要轮询重试。Ctrl+N 建在当前活动项目，多项目时可能落到别的项目。
+		focusedSidebar := false
+		if !createdInProject {
+			if s.focusElement != nil {
+				for attempt := 0; attempt < 12 && !focusedSidebar; attempt++ {
+					for _, name := range []string{"任务列表", "项目"} {
+						if hit, err := s.focusElement(hwnd, name); err == nil {
+							focusedSidebar = true
+							_ = run.Event(time.Now(), "new-task", "已聚焦「"+hit+"」")
+							break
+						}
+					}
+					if !focusedSidebar {
+						time.Sleep(250 * time.Millisecond)
+					}
+				}
+			}
+			if s.pressNewTask != nil {
+				s.pressNewTask()
+				_ = run.Event(time.Now(), "new-task", "已发送 Ctrl+N 新建会话")
+			}
+			if !focusedSidebar {
+				_ = run.Event(time.Now(), "new-task", "未能聚焦侧栏，Ctrl+N 可能未生效")
+			}
 		}
 		time.Sleep(zcodeNewTaskSettle)
-		if !focusedSidebar {
-			_ = run.Event(time.Now(), "new-task", "未能聚焦侧栏，Ctrl+N 可能未生效")
-		}
 		// 等新会话输入框就绪后再聚焦（能读到编辑控件说明已渲染）。
 		if s.readComposer != nil {
 			for attempt := 0; attempt < 20; attempt++ {
@@ -358,8 +391,15 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		}
 		if !composerFocused && s.focusComposer != nil {
 			if name, err := s.focusComposer(hwnd); err == nil {
+				composerFocused = true
 				_ = run.Event(time.Now(), "composer", "已聚焦首个可编辑控件："+name)
 			}
+		}
+		// 复用任务页时输入框可能残留旧草稿：全选后粘贴覆盖，避免新旧
+		// 提示词拼在一起。
+		if composerFocused && s.selectAll != nil {
+			s.selectAll()
+			time.Sleep(150 * time.Millisecond)
 		}
 	} else {
 		time.Sleep(focusSettle)
@@ -397,12 +437,9 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		}
 		_ = run.Event(time.Now(), "composer-verified", "输入框已确认收到提示词")
 	}
+	sendConfirmed := true
 	if pasted && settings.SendEnter {
-		if settings.SendKey == "ctrl+enter" {
-			s.pressCtrlEnter()
-		} else {
-			s.pressEnter()
-		}
+		sendConfirmed = s.sendPrompt(hwnd, settings, prompt, run)
 	}
 	if pasted {
 		// webview 异步读取剪贴板：立刻恢复旧内容会抢在读取之前，导致粘贴
@@ -416,6 +453,9 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 	}
 	if workspace != "" {
 		if settings.SendEnter {
+			if !sendConfirmed {
+				return fmt.Sprintf("已在 Qoder 工作区 %s 中新建会话并填入任务，但未能确认发送（目标代码目录 %s）；请在 Qoder 中检查后手动发送。", workspace, workdir), true
+			}
 			return fmt.Sprintf("已在 Qoder 工作区 %s 中新建会话并发送（目标代码目录 %s）；result.md 出现后会通知你。", workspace, workdir), true
 		}
 		return fmt.Sprintf("已在 Qoder 工作区 %s 中新建会话并粘贴任务（目标代码目录 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", workspace, workdir), true
@@ -425,9 +465,96 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		channel = " 的新会话中"
 	}
 	if settings.SendEnter {
+		if !sendConfirmed {
+			return fmt.Sprintf("已在 %s%s填入任务，但未能确认发送（工作区 %s）；请在 %s 中检查后手动发送。", title, channel, workdir, title), true
+		}
 		return fmt.Sprintf("已在 %s%s发送（工作区 %s）；result.md 出现后会通知你。", title, channel, workdir), true
 	}
 	return fmt.Sprintf("已在 %s%s粘贴（工作区 %s，未发送，请人工确认后再发送）；result.md 出现后会通知你。", title, channel, workdir), true
+}
+
+// sendPrompt 在自动模式下发送输入框内容。各客户端/版本的发送键不同，
+// 单一按键可能只换行或落空：先按配置发送，再依次尝试「发送」按钮、
+// Ctrl+Enter、Enter，直到输入框清空（或焦点离开输入框）。
+func (s *Service) sendPrompt(hwnd uintptr, settings Settings, prompt string, run *Run) bool {
+	type attempt struct {
+		name string
+		send func() bool
+	}
+	var attempts []attempt
+	if settings.SendKey == "ctrl+enter" {
+		attempts = append(attempts, attempt{"Ctrl+Enter", s.pressCtrlEnter})
+	} else {
+		attempts = append(attempts, attempt{"Enter", s.pressEnter})
+	}
+	button := s.invokeElement
+	if settings.Client != ClientZCode {
+		button = nil
+	}
+	if button != nil {
+		attempts = append(attempts, attempt{"发送按钮", func() bool {
+			_, err := button(hwnd, "发送")
+			if err != nil {
+				_, err = button(hwnd, "Send")
+			}
+			return err == nil
+		}})
+	}
+	if settings.SendKey != "ctrl+enter" {
+		attempts = append(attempts, attempt{"Ctrl+Enter", s.pressCtrlEnter})
+	} else {
+		attempts = append(attempts, attempt{"Enter", s.pressEnter})
+	}
+	for _, candidate := range attempts {
+		if candidate.send == nil || !candidate.send() {
+			continue
+		}
+		if s.composerCleared(hwnd, prompt) {
+			_ = run.Event(time.Now(), "sent", "已通过「"+candidate.name+"」发送")
+			return true
+		}
+	}
+	_ = run.Event(time.Now(), "send-unconfirmed", "提示词仍在输入框，未能确认发送")
+	return false
+}
+
+// composerCleared 轮询读回输入框：清空或已不含提示词开头即视为已发送。
+// 焦点被发送按钮带走时读不到，先按占位文案重新聚焦再读，避免把
+// 「发送失败、文字还在」误判成已发送。
+func (s *Service) composerCleared(hwnd uintptr, prompt string) bool {
+	if s.readComposer == nil {
+		return true
+	}
+	marker := strings.TrimSpace(prompt)
+	if runes := []rune(marker); len(runes) > 40 {
+		marker = string(runes[:40])
+	}
+	cleared := func(text string) bool {
+		return strings.TrimSpace(text) == "" || !strings.Contains(text, marker)
+	}
+	for attempt := 0; attempt < 4; attempt++ {
+		time.Sleep(250 * time.Millisecond)
+		text, ok := s.readComposer(hwnd)
+		if ok {
+			if cleared(text) {
+				return true
+			}
+			continue
+		}
+		if s.focusComposerByText == nil {
+			return false
+		}
+		if _, err := s.focusComposerByText(hwnd, "向 ZCode 提问"); err != nil {
+			if _, err := s.focusComposerByText(hwnd, "Ask ZCode"); err != nil {
+				continue
+			}
+		}
+		time.Sleep(150 * time.Millisecond)
+		if text, ok := s.readComposer(hwnd); ok && cleared(text) {
+			return true
+		}
+	}
+	return false
 }
 
 // ImportClipboard 从剪贴板导入回报，作为最近一次运行的结果收尾。

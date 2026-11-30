@@ -52,6 +52,27 @@ func TestParseItemDetailExtractsContentImagesHistoryAndAttachments(t *testing.T)
 	}
 }
 
+func TestServiceFetchItemDetailUsesIndexRouteForStandardEdition(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.RequestURI()
+		fmt.Fprint(w, `<div id="mainContent"><div class="detail-main"><div class="article">普通版正文</div></div></div>`)
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionStandard
+	detail, err := NewService(client).FetchItemDetail(context.Background(), domain.ItemStory, "8")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != "/biz/index.php?m=story&f=view&storyID=8" || !strings.Contains(detail.Main, "普通版正文") {
+		t.Fatalf("path = %q, detail = %#v", path, detail)
+	}
+}
+
 func TestServiceFetchItemDetailUsesValidatedWebRoute(t *testing.T) {
 	var path string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

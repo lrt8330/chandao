@@ -696,7 +696,12 @@ func isLegacyLoginRequest(r *http.Request) bool {
 }
 
 func isRefreshRandomRequest(r *http.Request) bool {
-	return r.Method == http.MethodGet && r.URL.Path == "/biz/user-refreshRandom.html"
+	if r.Method != http.MethodGet {
+		return false
+	}
+	// 企业版走 pretty URL，个人版/开源版走 index.php 查询串；两者都算挑战请求。
+	return r.URL.Path == "/biz/user-refreshRandom.html" ||
+		(r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "refreshRandom")
 }
 
 func md5Hex(value string) string {
@@ -1128,5 +1133,31 @@ func writeJSON(t *testing.T, w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(value); err != nil {
 		t.Errorf("write response: %v", err)
+	}
+}
+
+// 个人版/开源版没有 user-refreshRandom.html：回退到 index.php 挑战端点后
+// 登录必须成功（企业版路由优先，失败不影响）。
+func TestLoginFallsBackToLegacyChallengeRoute(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/biz/user-refreshRandom.html":
+			http.NotFound(w, r)
+		case r.URL.Query().Get("m") == "user" && r.URL.Query().Get("f") == "refreshRandom":
+			fmt.Fprint(w, "112233")
+		case r.URL.Path == "/biz/user-login.html":
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success","locate":"/biz/"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
 	}
 }

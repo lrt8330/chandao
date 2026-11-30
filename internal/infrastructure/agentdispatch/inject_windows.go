@@ -26,10 +26,15 @@ func (s *Service) installPlatform() {
 	s.paste = pasteClipboardWin
 	s.pressEnter = pressEnterWin
 	s.pressCtrlEnter = pressCtrlEnterWin
+	s.selectAll = pressSelectAllWin
 	s.prepareSession = prepareQoderSession
 	s.pressNewTask = pressNewTaskWin
+	s.newTaskInProject = func(hwnd uintptr, projectName string) (string, error) {
+		return uia.InvokeInRow(hwnd, projectName, "新建任务")
+	}
 	s.focusElement = uia.FocusByName
 	s.focusComposer = uia.FocusFirstEdit
+	s.invokeElement = uia.InvokeByName
 	s.readComposer = uia.FocusedEditValue
 	s.focusComposerByText = func(hwnd uintptr, placeholder string) (string, error) {
 		return uia.FocusByContains(hwnd, placeholder, 80)
@@ -96,6 +101,7 @@ const (
 	gmemFixed      = 0x0000
 	vkControl      = 0x11
 	vkV            = 0x56
+	vkA            = 0x41
 	vkN            = 0x4E
 	vkReturn       = 0x0D
 	vkMenu         = 0x12
@@ -373,6 +379,15 @@ func pasteClipboardWin() bool {
 func pressEnterWin() bool {
 	procKeybdEvent.Call(uintptr(vkReturn), 0, 0, 0)
 	procKeybdEvent.Call(uintptr(vkReturn), 0, uintptr(keyeventfKeyup), 0)
+	return true
+}
+
+// pressSelectAllWin 发送 Ctrl+A（输入框聚焦后全选旧草稿）。
+func pressSelectAllWin() bool {
+	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
+	procKeybdEvent.Call(uintptr(vkA), 0, 0, 0)
+	procKeybdEvent.Call(uintptr(vkA), 0, uintptr(keyeventfKeyup), 0)
+	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
 	return true
 }
 

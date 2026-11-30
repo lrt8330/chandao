@@ -200,6 +200,25 @@ func TestParseAssignedBugsDtableFallsBackToOpenedDate(t *testing.T) {
 	}
 }
 
+func TestParseAssignedStoriesDtablePersonalEdition(t *testing.T) {
+	body := []byte(dtableAssignedPage(1, 100,
+		`{"id":8,"title":"全链路自动调度测试需求","status":"active","product":4,"productTitle":"调度全链路测试","planTitle":" ","assignedTo":"productManager","lastEditedDate":"","openedDate":"2026-11-30 22:39:50"}`,
+	))
+	pageURL := "https://zentao.example.invalid/biz/index.php?m=my&f=story&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"
+	got, err := ParseAssignedStories(body, pageURL)
+	if err != nil {
+		t.Fatalf("ParseAssignedStories: %v", err)
+	}
+	want := []domain.Item{{
+		ID: "8", Type: domain.ItemStory, Title: "全链路自动调度测试需求",
+		Project: "调度全链路测试", Status: "active", UpdatedAt: "2026-11-30 22:39:50",
+		URL: "https://zentao.example.invalid/biz/index.php?f=view&m=story&storyID=8",
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("items = %#v, want %#v", got, want)
+	}
+}
+
 func TestParseAssignedTasksDtablePagination(t *testing.T) {
 	body := []byte(dtableAssignedPage(3, 2,
 		`{"id":1,"name":"第一页任务一","rawStatus":"wait","projectName":"示例项目","lastEditedDate":"2026-11-27"}`,

@@ -101,6 +101,7 @@ type fakePlatform struct {
 	pasted              bool
 	lastLaunch          launchSpec
 	newTask             int
+	rowNewTask          int
 	invoked             []string
 	focusedNames        []string
 	composerFocus       int
@@ -108,6 +109,9 @@ type fakePlatform struct {
 	invokeFails         bool
 	entered             int
 	ctrlEntered         int
+	sendButton          int
+	sent                bool
+	enterIneffective    bool
 	blockPaste          chan struct{}
 	findDelay           time.Duration
 }
@@ -154,12 +158,16 @@ func (f *fakePlatform) install(s *Service) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.entered++
+		if !f.enterIneffective {
+			f.sent = true
+		}
 		return true
 	}
 	s.pressCtrlEnter = func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.ctrlEntered++
+		f.sent = true
 		return true
 	}
 	s.pressNewTask = func() bool {
@@ -177,6 +185,19 @@ func (f *fakePlatform) install(s *Service) {
 		}
 		return name, nil
 	}
+	s.invokeElement = func(_ uintptr, name string) (string, error) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.invoked = append(f.invoked, name)
+		if f.invokeFails {
+			return "", errors.New("uia unavailable")
+		}
+		if name == "发送" || name == "Send" {
+			f.sendButton++
+			f.sent = true
+		}
+		return name, nil
+	}
 	s.focusComposer = func(uintptr) (string, error) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -186,6 +207,12 @@ func (f *fakePlatform) install(s *Service) {
 	s.readComposer = func(uintptr) (string, bool) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.sent {
+			return "", true
+		}
+		if f.clipboard != "" {
+			return f.clipboard, true
+		}
 		return "pasted prompt", true
 	}
 	s.focusComposerByText = func(_ uintptr, placeholder string) (string, error) {
@@ -205,6 +232,7 @@ func dispatchFixture(t *testing.T) (*Service, *fakePlatform, string) {
 	t.Helper()
 	svc := NewService()
 	svc.pollInterval = 10 * time.Millisecond
+	svc.workspaceSettle = 0
 	fake := &fakePlatform{window: 42}
 	fake.install(svc)
 	root := t.TempDir()
@@ -566,6 +594,68 @@ func TestDispatchUsesConfiguredSendKey(t *testing.T) {
 	defer fake.mu.Unlock()
 	if fake.ctrlEntered != 1 || fake.entered != 0 {
 		t.Fatalf("enter/ctrlEnter = %d/%d, want 0/1", fake.entered, fake.ctrlEntered)
+	}
+}
+
+// ZCode 的 Enter 只换行时，自动改点「发送」按钮，不能假装已发送。
+func TestZCodeAutoSendFallsBackToSendButton(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	fake.enterIneffective = true
+	run, message, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "110", Type: domain.ItemTask, Project: "Web 平台", Title: "回退发送", Status: "doing"},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, Timeout: 40 * time.Millisecond, SendEnter: true, SendKey: "enter"},
+		Ctx:      context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	fake.mu.Lock()
+	if fake.entered != 1 || fake.sendButton != 1 {
+		t.Fatalf("enter/sendButton = %d/%d, want 1/1", fake.entered, fake.sendButton)
+	}
+	fake.mu.Unlock()
+	if !strings.Contains(message, "发送（工作区") || strings.Contains(message, "未能确认发送") {
+		t.Fatalf("message = %q", message)
+	}
+	events, err := os.ReadFile(filepath.Join(run.Dir(), "events.jsonl"))
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	if !strings.Contains(string(events), "发送按钮") {
+		t.Fatalf("send fallback event missing: %s", events)
+	}
+}
+
+// ZCode 4 多项目：在目标项目行内点「新建任务」，不能靠 Ctrl+N 落到别的项目。
+func TestZCodeCreatesTaskInWorkspaceProjectRow(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	svc.newTaskInProject = func(_ uintptr, name string) (string, error) {
+		fake.mu.Lock()
+		defer fake.mu.Unlock()
+		fake.rowNewTask++
+		return "新建任务", nil
+	}
+	run, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "112", Type: domain.ItemTask, Project: "Web 平台", Title: "项目行新建", Status: "doing"},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, ExePath: "zcode.exe", Timeout: 40 * time.Millisecond},
+		Ctx:      context.Background(),
+	})
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	fake.mu.Lock()
+	if fake.rowNewTask != 1 || fake.newTask != 0 {
+		t.Fatalf("rowNewTask/newTask = %d/%d, want 1/0", fake.rowNewTask, fake.newTask)
+	}
+	fake.mu.Unlock()
+	events, err := os.ReadFile(filepath.Join(run.Dir(), "events.jsonl"))
+	if err != nil {
+		t.Fatalf("read events: %v", err)
+	}
+	if !strings.Contains(string(events), "已在项目「Web 平台」") {
+		t.Fatalf("project row event missing: %s", events)
 	}
 }
 

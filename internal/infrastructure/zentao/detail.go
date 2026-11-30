@@ -24,7 +24,12 @@ func (s *Service) FetchItemDetail(ctx context.Context, itemType domain.ItemType,
 	if err != nil || number <= 0 {
 		return domain.ItemDetail{}, fmt.Errorf("invalid item id %q", id)
 	}
+	// 普通版/开源版的伪静态路由会落到首页，必须用 index.php 查询串；
+	// 企业版沿用 task-view-<id>.html 伪静态路由。
 	path := fmt.Sprintf("%s-view-%d.html", itemType, number)
+	if s.client.Edition == EditionStandard {
+		path = fmt.Sprintf("index.php?m=%s&f=view&%sID=%d", itemType, itemType, number)
+	}
 	body, err := s.client.request(ctx, "GET", path, nil, "")
 	if err != nil {
 		return domain.ItemDetail{}, fmt.Errorf("fetch item detail: %w", serviceError(err))

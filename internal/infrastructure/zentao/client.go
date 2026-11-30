@@ -436,21 +436,43 @@ func isLoginPage(body []byte) bool {
 	return false
 }
 
+// challengePaths 是挑战值端点：企业版走 user-refreshRandom.html，个人版/
+// 开源版只认 index.php?m=user&f=refreshRandom（实测 22.7 个人版 404）。
+var challengePaths = []string{
+	"user-refreshRandom.html",
+	"index.php?m=user&f=refreshRandom",
+}
+
 func (c *Client) randomChallenge(ctx context.Context) (string, error) {
-	body, err := c.request(ctx, http.MethodGet, "user-refreshRandom.html", nil, "")
-	if err != nil {
-		return "", fmt.Errorf("get zentao login challenge: %w", err)
+	var lastErr error
+	for _, path := range challengePaths {
+		body, err := c.request(ctx, http.MethodGet, path, nil, "")
+		if err != nil {
+			lastErr = fmt.Errorf("get zentao login challenge: %w", err)
+			continue
+		}
+		challenge := strings.TrimSpace(string(body))
+		if isNumeric(challenge) {
+			return challenge, nil
+		}
+		lastErr = ErrInvalidLoginChallenge
 	}
-	challenge := strings.TrimSpace(string(body))
-	if challenge == "" {
-		return "", ErrInvalidLoginChallenge
+	if lastErr == nil {
+		lastErr = ErrInvalidLoginChallenge
 	}
-	for _, char := range challenge {
+	return "", lastErr
+}
+
+func isNumeric(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, char := range value {
 		if char < '0' || char > '9' {
-			return "", ErrInvalidLoginChallenge
+			return false
 		}
 	}
-	return challenge, nil
+	return true
 }
 
 func passwordHash(password, challenge string) string {

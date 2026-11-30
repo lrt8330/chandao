@@ -89,14 +89,17 @@ const (
 	controlTypeDocument  = 50030
 
 	// IUIAutomation 方法序号（IUnknown 3 + 之后）
-	vtElementFromHandle   = 6
-	vtGetFocusedElement   = 8
-	vtCreateTrueCondition = 21
+	vtElementFromHandle    = 6
+	vtGetFocusedElement    = 8
+	vtGetControlViewWalker = 14
+	vtCreateTrueCondition  = 21
 	// IUIAutomationElement 方法序号
 	vtElementFindAll     = 6
 	vtElementGetProperty = 10
 	vtElementGetPattern  = 16
 	vtElementSetFocus    = 3
+	// IUIAutomationTreeWalker
+	vtWalkerGetParent = 3
 	// IUIAutomationElementArray
 	vtArrayLength     = 3
 	vtArrayGetElement = 4
@@ -282,6 +285,159 @@ func InvokeByName(hwnd uintptr, namePart string) (string, error) {
 	}
 	release(best)
 	return bestName, nil
+}
+
+// InvokeInRow 在侧栏某一行内点击操作按钮。ZCode 4 的每个项目行都有一组
+// 同名操作按钮（更多/查看文件/新建任务），全局按名称查找会落到别的项目；
+// 这里先用行名称（项目名）定位行锚点，再沿控件视图父节点进入行容器，
+// 只在该容器内找按钮。
+func InvokeInRow(hwnd uintptr, rowName, buttonName string) (string, error) {
+	a, err := newAutomation()
+	if err != nil {
+		return "", err
+	}
+	defer a.release()
+
+	var root uintptr
+	if _, err := comCall(a.ptr, vtElementFromHandle, hwnd, uintptr(unsafe.Pointer(&root))); err != nil {
+		return "", err
+	}
+	defer release(root)
+
+	anchor, err := findExactButton(a, root, rowName)
+	if err != nil {
+		return "", err
+	}
+	if anchor == 0 {
+		return "", fmt.Errorf("uia: row %q not found", rowName)
+	}
+	defer release(anchor)
+
+	var walker uintptr
+	if _, err := comCall(a.ptr, vtGetControlViewWalker, uintptr(unsafe.Pointer(&walker))); err != nil {
+		return "", err
+	}
+	if walker == 0 {
+		return "", fmt.Errorf("uia: tree walker unavailable")
+	}
+	defer release(walker)
+
+	// 行容器可能包一层到两层；在最多三个祖先里找按钮。
+	parent := anchor
+	for depth := 0; depth < 3; depth++ {
+		var next uintptr
+		if _, err := comCall(walker, vtWalkerGetParent, parent, uintptr(unsafe.Pointer(&next))); err != nil || next == 0 {
+			break
+		}
+		if depth > 0 {
+			release(parent)
+		}
+		parent = next
+		target, targetName, err := findInvokable(a, parent, buttonName)
+		if err != nil {
+			continue
+		}
+		if target == 0 {
+			continue
+		}
+		if err := invokeElement(target); err != nil {
+			if err := legacyDefaultAction(target); err != nil {
+				switch controlType(target) {
+				case controlTypeButton, controlTypeHyperlink, controlTypeMenuItem, controlTypeTabItem:
+					_, _ = comCall(target, vtElementSetFocus)
+					pressEnter()
+				default:
+					release(target)
+					continue
+				}
+			}
+		}
+		release(target)
+		if parent != anchor {
+			release(parent)
+		}
+		return targetName, nil
+	}
+	if parent != anchor {
+		release(parent)
+	}
+	return "", fmt.Errorf("uia: %q not found in row %q", buttonName, rowName)
+}
+
+// findExactButton 找到名称完全等于 want、且可点击的按钮（项目行锚点）。
+func findExactButton(a *automation, root uintptr, want string) (uintptr, error) {
+	var cond uintptr
+	if _, err := comCall(a.ptr, vtCreateTrueCondition, uintptr(unsafe.Pointer(&cond))); err != nil {
+		return 0, err
+	}
+	defer release(cond)
+	var found uintptr
+	if _, err := comCall(root, vtElementFindAll, treeScopeDescendants, cond, uintptr(unsafe.Pointer(&found))); err != nil {
+		return 0, err
+	}
+	if found == 0 {
+		return 0, nil
+	}
+	defer release(found)
+	var length int32
+	if _, err := comCall(found, vtArrayLength, uintptr(unsafe.Pointer(&length))); err != nil {
+		return 0, err
+	}
+	for i := 0; i < int(length); i++ {
+		var element uintptr
+		if _, err := comCall(found, vtArrayGetElement, uintptr(i), uintptr(unsafe.Pointer(&element))); err != nil || element == 0 {
+			continue
+		}
+		if interactiveType(controlType(element)) && trimSpace(currentName(element)) == trimSpace(want) {
+			return element, nil
+		}
+		release(element)
+	}
+	return 0, nil
+}
+
+// findInvokable 在子树内按名称打分找可交互元素，返回元素与完整名称。
+func findInvokable(a *automation, root uintptr, namePart string) (uintptr, string, error) {
+	var cond uintptr
+	if _, err := comCall(a.ptr, vtCreateTrueCondition, uintptr(unsafe.Pointer(&cond))); err != nil {
+		return 0, "", err
+	}
+	defer release(cond)
+	var found uintptr
+	if _, err := comCall(root, vtElementFindAll, treeScopeDescendants, cond, uintptr(unsafe.Pointer(&found))); err != nil {
+		return 0, "", err
+	}
+	if found == 0 {
+		return 0, "", nil
+	}
+	defer release(found)
+	var length int32
+	if _, err := comCall(found, vtArrayLength, uintptr(unsafe.Pointer(&length))); err != nil {
+		return 0, "", err
+	}
+	var best uintptr
+	var bestName string
+	bestScore := 0
+	for i := 0; i < int(length); i++ {
+		var element uintptr
+		if _, err := comCall(found, vtArrayGetElement, uintptr(i), uintptr(unsafe.Pointer(&element))); err != nil || element == 0 {
+			continue
+		}
+		name := currentName(element)
+		score := nameMatchScore(name, namePart)
+		if score > 0 && interactiveType(controlType(element)) {
+			score++
+		}
+		if score == 0 || score <= bestScore {
+			release(element)
+			continue
+		}
+		if best != 0 {
+			release(best)
+		}
+		best, bestName, bestScore = element, name, score
+	}
+	return best, bestName, nil
 }
 
 func currentName(element uintptr) string {

@@ -465,11 +465,40 @@ type dtableRecord struct {
 	Status         string      `json:"status"`
 	RawStatus      string      `json:"rawStatus"`
 	ProjectName    string      `json:"projectName"`
+	ExecutionName  string      `json:"executionName"`
 	ProductName    string      `json:"productName"`
+	ProductTitle   string      `json:"productTitle"`
+	PlanTitle      string      `json:"planTitle"`
 	OpenedDate     string      `json:"openedDate"`
 	ResolvedDate   string      `json:"resolvedDate"`
 	ClosedDate     string      `json:"closedDate"`
 	LastEditedDate string      `json:"lastEditedDate"`
+}
+
+func (r dtableRecord) firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+// title 兼容企业版（name）与个人版（title）两种行结构。
+func (r dtableRecord) title() string {
+	return r.firstNonEmpty(r.Title, r.Name)
+}
+
+// project 按事项类型选择展示用项目名：需求页没有项目列，退回产品/计划。
+func (r dtableRecord) project(itemType domain.ItemType) string {
+	switch itemType {
+	case domain.ItemBug:
+		return r.firstNonEmpty(r.ProductName, r.ProductTitle, r.ProjectName, r.ExecutionName)
+	case domain.ItemTask:
+		return r.firstNonEmpty(r.ProjectName, r.ExecutionName, r.ProductName, r.ProductTitle)
+	default:
+		return r.firstNonEmpty(r.ProjectName, r.ExecutionName, r.ProductTitle, r.ProductName, r.PlanTitle)
+	}
 }
 
 func parseDtableAssigned(base *url.URL, config string, pagination paginationMetadata, spec assignedSpec) ([]domain.Item, error) {
@@ -495,13 +524,10 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 		if id == "" || id == "0" {
 			return nil, fmt.Errorf("%s row %d: object ID must be a positive integer", spec.objectType, index+1)
 		}
-		title := record.Name
-		project := record.ProjectName
+		title := record.title()
+		project := record.project(spec.itemType)
 		status := record.Status
-		if spec.itemType == domain.ItemBug {
-			title = record.Title
-			project = record.ProductName
-		} else if record.RawStatus != "" {
+		if spec.itemType != domain.ItemBug && record.RawStatus != "" {
 			status = record.RawStatus
 		}
 		detailURL := dtableDetailURL(base, spec.objectType, id)
@@ -568,6 +594,18 @@ func (r dtableRecord) updatedAt() string {
 }
 
 func dtableDetailURL(base *url.URL, objectType, id string) string {
+	// 普通版/开源版的列表页走 index.php，伪静态详情链接会落到首页；
+	// 企业版列表页是伪静态，沿用 <type>-view-<id>.html。
+	if strings.Contains(base.Path, "index.php") {
+		resolved := *base
+		resolved.RawQuery = url.Values{
+			"m":               {objectType},
+			"f":               {"view"},
+			objectType + "ID": {id},
+		}.Encode()
+		resolved.Fragment = ""
+		return resolved.String()
+	}
 	resolved := base.ResolveReference(&url.URL{Path: objectType + "-view-" + id + ".html"})
 	resolved.Fragment = ""
 	return resolved.String()

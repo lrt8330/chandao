@@ -13,7 +13,9 @@ import (
 	"net/http/cookiejar"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"chandao/zentaotray/internal/domain"
@@ -42,6 +44,7 @@ var (
 	ErrEditionDetectionFailed = errors.New("zentao edition detection failed")
 
 	loginPathPattern = regexp.MustCompile(`(?i)user-login(?:-[a-z0-9+/]+={0,2})?\.html`)
+	recTotalPattern  = regexp.MustCompile(`(?i)data-rec-total=['"](\d+)`)
 )
 
 // Client logs in and fetches raw assigned-item pages using a persistent cookie jar.
@@ -54,6 +57,9 @@ type Client struct {
 	MaxResponseBytes int64
 	RequestTimeout   time.Duration
 	Edition          string
+
+	totalsMu sync.Mutex
+	totals   map[domain.ItemType]int
 }
 
 // New creates a Zentao client with an isolated cookie jar.
@@ -80,6 +86,7 @@ func New(baseURL, account, password string) (*Client, error) {
 		MaxResponseBytes: DefaultMaxResponseSize,
 		RequestTimeout:   defaultRequestTimeout,
 		Edition:          EditionAuto,
+		totals:           make(map[domain.ItemType]int),
 	}, nil
 }
 
@@ -282,7 +289,7 @@ func (c *Client) FetchAssignedTasksPage(ctx context.Context, pageID, recPerPage 
 	if pageID <= 0 || recPerPage <= 0 {
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, c.assignedPagePath("task", pageID, recPerPage))
+	return c.fetchAssignedKindPage(ctx, "task", "id_desc", pageID, recPerPage)
 }
 
 // FetchAssignedBugs returns the raw first page of the current user's assigned bugs.
@@ -295,7 +302,7 @@ func (c *Client) FetchAssignedBugsPage(ctx context.Context, pageID, recPerPage i
 	if pageID <= 0 || recPerPage <= 0 {
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, c.assignedPagePath("bug", pageID, recPerPage))
+	return c.fetchAssignedKindPage(ctx, "bug", "id_desc", pageID, recPerPage)
 }
 
 // FetchAssignedStories returns the raw first page of the current user's assigned stories.
@@ -308,7 +315,7 @@ func (c *Client) FetchAssignedStoriesPage(ctx context.Context, pageID, recPerPag
 	if pageID <= 0 || recPerPage <= 0 {
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, c.assignedPagePath("story", pageID, recPerPage))
+	return c.fetchAssignedKindPage(ctx, "story", "id_desc", pageID, recPerPage)
 }
 
 // FetchAssignedPage 返回一页按指定排序的当前用户指派事项原始数据。
@@ -328,7 +335,36 @@ func (c *Client) FetchAssignedPage(ctx context.Context, objectType string, pageI
 	default:
 		return nil, ErrInvalidPagination
 	}
-	return c.fetchAssignedPage(ctx, c.assignedPagePathOrdered(objectType, orderBy, pageID, recPerPage))
+	return c.fetchAssignedKindPage(ctx, objectType, orderBy, pageID, recPerPage)
+}
+
+func (c *Client) fetchAssignedKindPage(ctx context.Context, objectType, orderBy string, pageID, recPerPage int) ([]byte, error) {
+	body, err := c.fetchAssignedPage(ctx, c.assignedPagePathOrdered(objectType, orderBy, pageID, recPerPage))
+	if err == nil {
+		c.cacheRecTotal(objectType, body)
+	}
+	return body, err
+}
+
+func (c *Client) cacheRecTotal(objectType string, body []byte) {
+	match := recTotalPattern.FindSubmatch(body)
+	if len(match) != 2 {
+		return
+	}
+	total, err := strconv.Atoi(string(match[1]))
+	if err != nil || total < 0 {
+		return
+	}
+	kind := domain.ItemType(objectType)
+	c.totalsMu.Lock()
+	c.totals[kind] = total
+	c.totalsMu.Unlock()
+}
+
+func (c *Client) cachedRecTotal(objectType string) int {
+	c.totalsMu.Lock()
+	defer c.totalsMu.Unlock()
+	return c.totals[domain.ItemType(objectType)]
 }
 
 func (c *Client) assignedPagePathOrdered(objectType, orderBy string, pageID, recPerPage int) string {
@@ -341,6 +377,9 @@ func (c *Client) assignedPagePath(objectType string, pageID, recPerPage int) str
 
 func (c *Client) assignedPagePathForEdition(edition, objectType, orderBy string, pageID, recPerPage int) string {
 	if edition == EditionEnterprise {
+		if total := c.cachedRecTotal(objectType); pageID > 1 && total > 0 {
+			return fmt.Sprintf("my-%s-type=assignedTo-%s-%d-%d-%d.html", objectType, orderBy, total, recPerPage, pageID)
+		}
 		return fmt.Sprintf("my-%s-type=assignedTo.html?orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)
 	}
 	return fmt.Sprintf("index.php?m=my&f=%s&browseType=assignedTo&param=0&orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)

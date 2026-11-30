@@ -22,3 +22,21 @@ func TestAPIItemURLUsesDirectViewPages(t *testing.T) {
 		}
 	}
 }
+
+func TestEnterprisePaginationUsesPathInfoWithCachedTotal(t *testing.T) {
+	client, err := New("http://zentao.example/biz/", "user", "pass")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	client.Edition = EditionEnterprise
+	client.totals[domain.ItemStory] = 2273
+	got := client.assignedPagePathOrdered("story", "id_desc", 2, 10)
+	want := "my-story-type=assignedTo-id_desc-2273-10-2.html"
+	if got != want {
+		t.Fatalf("enterprise page path = %q, want %q", got, want)
+	}
+	client.Edition = EditionStandard
+	if got := client.assignedPagePathOrdered("story", "id_desc", 2, 10); got == want {
+		t.Fatal("standard edition unexpectedly used enterprise path")
+	}
+}

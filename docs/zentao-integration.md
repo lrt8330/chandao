@@ -8,13 +8,13 @@
 
 ### 端点
 
-任务使用 REST API 的真分页：
+禅道 22.7 的任务分页示例：
 
 ```
 GET api.php/v1/tasks?search=1&assignedTo=<账号>&page=N&limit=M&order=id_desc
 ```
 
-Bug/需求使用网页指派列表，因为 22.7 的对应 API 必须按产品查询，且
+在该 22.7 实例中，Bug/需求分页使用网页指派列表，因为对应的 API 必须按产品查询，且
 `assignedTo` 参数不会过滤产品内数据：
 
 ```
@@ -33,7 +33,7 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 
 | 场景 | 行为 | 请求量 |
 |---|---|---|
-| 登录能力探测 | 每类只取 1 条验证字段、指派和排序 | 3 个列表请求 |
+| 登录能力探测 | 各类分别尝试账号列表和排序参数，直接列表取 2 条样本 | 随候选端点、产品目录和动作路由而变 |
 | 日常后台轮询 | 每类最近 10 条 + 总数 | 3 个列表请求 |
 | 混合列表第 N 页 | 取三类总数，再取相交类型页 | 3 + 至多 6 个请求 |
 | 单类型筛选 | 只取该类型当前页 | 1 个请求 |
@@ -53,19 +53,14 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 `recTotal`，避免为了拿总数而解析完整快照。需求页项目名退回 `c-plan`，
 再退 `c-product`。
 
-## 数据通道（任务 API + Bug/需求网页，自动回退）
+## 指派数据的通道选择
 
-登录时按顺序做一次只读探测：
+建立网页登录会话后换取 REST token，分别探测任务、Bug 和需求。每类独立尝试账号过滤或 `/my/` 端点，任务还支持 22.7 的 `search=1`。探测结果按登录会话保存。
 
-1. `POST api.php/v1/tokens`（账号密码换 token，密码为明文，仅内存保存）
-2. 任务验证 `search=1&assignedTo=<账号>` 的分页能力
-3. Bug/需求验证产品列表与按产品查询能力，确认 API 不能替代指派网页分页
-4. 动作路由仅接受 `GET` 返回 405 的 POST-only 端点；返回 200 的空操作端点
-   按不可用处理，写操作改用网页表单
-
-探测通过后状态栏显示「API + 网页」：任务分页走 API，Bug/需求分页和最近
-变化走网页。任一项不通过则整体回退网页。其它边界：
-
+- 工作台分页、总数和最近变化使用能提供账号过滤、排序和分页总数的接口。读取时再次核对指派人、排序及当前页条数；响应异常时只重读该类网页。
+- 全量和增量扫描可使用没有分页总数的已验证列表。仅提供按产品查询的 Bug 或需求 API 时，在扫描预算内分产品读取并过滤指派人，日常轮询和翻页仍走网页。
+- 同一类两条读取通道都失败时，本轮返回错误，控制器保留上次成功基线。后续读取仍会使用已验证的 API。
+- 「我的工作」、概览统计和完整详情采用各自的网页口径。写操作继续独立判断路由。
 - API 动作路由不存在或不是 POST-only → 只有该动作改用网页表单；明确拒绝
   （`result=fail` 或 4xx）不会二次提交
 - token 过期（401/403）自动续期一次并重放；网络中断的写操作标记为
@@ -107,6 +102,22 @@ UI 上每一步都要过 AlertDialog 确认；确认时会用最新数据复核�
 状态已变化则关闭确认框、不提交过期操作。请求执行期间同一事项的按钮
 禁用，避免重复提交；成功后自动刷新，错误回显在对应事项的操作行。
 
+## 评论回写（智能体结论 → 禅道备注）
+
+`zentao/comment.go` 等效于在详情页填写评论后点保存，供「智能体」运行记录
+把 result.md 写回事项：
+
+1. `GET index.php?m={task|bug|story}&f=view&{type}ID={id}` 抓详情页
+2. 定位 action 含 `f=comment`（或包含 `comment` 文本域）的表单，收集隐藏域
+   与页面预填值
+3. `POST` 表单，`comment` 字段用回报全文覆盖
+4. 返回登录页视为会话失效（Controller 自动重登录并重试一次）；其他错误
+   按写操作错误分类
+
+入口：工作台头部「智能体」→ 运行记录 →「写回禅道备注」。当前实现写回
+**最近一次调度**的 result.md；评论不校验事项状态，完结事项也可备注；
+空内容拒绝提交。评论始终走网页表单，API 模式下网页会话在登录时已同时建立。
+
 ## 完整详情导出（AI 分析）
 
 事项详情中的「导出」会打开独立 NSGo 窗体，并通过网页会话读取：
@@ -123,6 +134,13 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
 `index.php?m=file&f=download&fileID=<id>`，并移除 `zentaosid` 等会话参数，
 避免把登录会话复制给外部 AI。附件链接仍需在已登录禅道的浏览器中打开。
 
+### 附件下载（桌面智能体调度）
+
+`Service.DownloadAttachment` 带网页会话下载同源附件，单文件上限由调用方
+传入（调度为 20 MiB）。`agentdispatch/attachments.go` 只处理详情页里的
+同源 URL，最多 10 个，逐个下载到 run 目录，单个失败记事件不中断，全部
+失败才报错。导出窗口本身仍只提供附件清单与下载 URL，不落盘。
+
 ### ✅ 验证状态（2026-11-29 本地禅道 22.7 实机）
 
 - 任务 API 真分页：`limit=1` 返回总数和 1 条数据，实测约 1.2 KB；`limit=100`
@@ -138,6 +156,15 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
 - API 请求使用独立 HTTP 会话，不污染网页登录 Cookie。
 - 22.7 的动作端点返回 200 但不执行动作，因此动作探测只认 405；写操作按动作
   回退网页表单。测试 Bug `312124`、`312125` 解决成功，测试任务 `9` 暂停成功。
+
+### 2026-11-30 增补能力
+
+- 评论回写（`zentao/comment.go`）、附件下载（`DownloadAttachment`）、
+  `--mcp` 直连（`internal/localapi` + `internal/mcpserver`）已实现，并有
+  单元测试覆盖。
+- 以下实机项尚未复测，上线前应补：评论提交成功/会话过期重登、附件下载
+  大小与权限、MCP 三工具端到端、智能体运行记录写回备注。
+- 回归命令：`go test ./...`；解析结构相关改动先跑 `zentaoctl`。
 
 ## 实机校验（zentaoctl）
 
@@ -173,13 +200,24 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 - **「网络连接异常」横幅 + 列表一直骨架屏**：禅道服务器不可达。刷新
   请求有 30 秒超时，期间加载动画持续重绘。恢复后下一轮轮询（≤5 分钟）
   自动接上，无需重启。
-- **改了代码但界面没变**：`nsgo build` 只写 `dist/`；日常使用的安装在
-  `C:\Users\Administrator\AppData\Local\Programs\禅道助手\`，**两个位置
+- **改了代码但界面没变**：`nsgo build` 只写 `dist/`；安装版日常使用的
+  位置在 `%LOCALAPPDATA%\Programs\禅道助手\`（即
+  `C:\Users\<用户名>\AppData\Local\Programs\禅道助手\`），**两个位置
   都要更新**（历史坑：dist 新、安装目录旧，导致已修复的 bug「还在」）。
   校验方法：比对两个 exe 的 SHA256。
 - **禅道返回 HTTP 500 / 页面结构变化**：解析器报
   `ErrUnexpectedStructure`/`ErrIncompletePage` 时先跑 `zentaoctl` 取
   真实页面对照；禅道升级后列名变化是最常见原因。
+- **MCP 工具报「禅道助手未运行」**：GUI 未启动或 `localapi.json` 不存在；
+  先启动应用并登录，确认数据目录里发现文件存在。GUI 退出后该文件会被删除。
+- **智能体调度提示「未找到窗口」**：检查设置里的 exe 路径与窗口标题关键字，
+  确认客户端已启动；失败时 prompt 已复制到剪贴板，可手动粘贴。需要无人值守
+  时改用 `--mcp`。
+- **写回备注失败（评论表单未找到）**：详情页没有评论表单（权限不足、
+  对象不支持或页面结构变化）；先确认该事项在网页端可以评论，再对照
+  `zentao/comment.go` 的选择器调整。
+- **附件下载失败**：仅支持详情页里的同源 URL，单文件上限 20 MiB；单个失败
+  不中断，run 目录 `events.jsonl` 会记录 `attachment-error`。
 - **UI 自动化测试/截图时窗口「表面」频繁失效**：加载动画期间界面逐帧
   重绘所致，等加载结束再操作，属预期现象。
 
@@ -190,7 +228,11 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | HTTP 客户端（登录/翻页/操作表单） | `internal/infrastructure/zentao/client.go`、`actions.go` |
 | 解析器 | `internal/infrastructure/zentao/parse.go` |
 | 轻量轮询、按需分页与页面缓存 | `internal/infrastructure/zentao/gateway.go`、`internal/application/controller.go` |
+| 评论回写 | `internal/infrastructure/zentao/comment.go`、`runtime.go`（writeBackComment） |
+| 附件下载 | `internal/infrastructure/zentao/comment.go`（DownloadAttachment）、`internal/infrastructure/agentdispatch/attachments.go` |
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
+| MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
+| 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |
 | 夹具 | `testdata/` |
 | 实机校验工具 | `cmd/zentaoctl/` |

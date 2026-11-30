@@ -1,6 +1,6 @@
 # 桌面智能体调度：项目目录 + 本地智能体协作
 
-日期：2026-11-29　状态：设计定稿，未实施　前置：`docs/features.md`
+日期：2026-11-29（2026-11-30 更新实施状态）　状态：已实施（P0/P1/P2 完成）　前置：`docs/features.md`
 
 ## 目标
 
@@ -74,7 +74,7 @@ GUI 注入无法程序化判断「处理完成」：以上任一通道到达即�
 ## 三、回传 API（P1）
 
 - 本地 HTTP 服务：`127.0.0.1:<随机端口>`，仅调度期间监听；每次 run 生成
-  一次性 token，写入 prompt 与环境变量。
+  单 run 有效 token，写入 prompt（不写环境变量或磁盘）。
 - `POST /agent/events`，JSON：
 
 ```json
@@ -94,6 +94,8 @@ GUI 注入无法程序化判断「处理完成」：以上任一通道到达即�
   （来源标记 `file`，与 `api` 区分）。
 
 ## 四、记录与界面（P1）
+
+> 实施时未建 SQLite 表，改为 `runs/` 目录文件记录；差异见文末「实施偏差」。
 
 - 新 SQLite 表（复用 notifyhistory 的锁与迁移模式）：
   - `dispatch_runs`：id、item_key、project、status(queued/running/done/failed/timeout)、
@@ -136,14 +138,30 @@ GUI 注入无法程序化判断「处理完成」：以上任一通道到达即�
 
 | 阶段 | 内容 | 估算 |
 |---|---|---|
-| P0 | 目录解析与校验、prompt 组装、窗口注入调起客户端（含降级手动粘贴）、result.md 轮询兜底、runs 目录记录 | 1–2 天 |
-| P1 | ✅ 已完成（2026-11-29）：回传 API（127.0.0.1 随机端口+单次 token，
+| P0 | ✅ 已完成（2026-11-29）：目录解析与校验、prompt 组装、窗口注入调起客户端（含降级手动粘贴）、result.md 轮询兜底、runs 目录记录 | 1–2 天 |
+| P1 | ✅ 已完成（2026-11-29）：回传 API（127.0.0.1 随机端口+单 run token，
   completed/progress/analysis 事件，completed 兜底落盘 result.md）+
   剪贴板导入按钮 + 工作台「智能体」运行记录对话框；记录以 runs 目录
   文件为准（status.json/events.jsonl），未建 SQLite 表 | 实测闭环 12 秒 |
 | P2 | 评论回写禅道 ✅、建议操作引导 ✅、附件下载进 run 目录 ✅、
   MCP server 形态 ✅（2026-11-30：`--mcp` stdio 服务 + 本机 API +
   三工具，绕开窗口注入） | 完成 |
+
+### 实施偏差（以代码为准）
+
+- **记录存储**：未建 SQLite `dispatch_runs`/`dispatch_events` 表；每次运行以
+  `runs/<type>-<id>/<时间戳>/`（`task:108` → `task-108`）下的 `status.json`、
+  `events.jsonl`、`result.md` 为准，工作台扫描目录展示最近 20 条。这样
+  run 目录自洽、可离线排查，也避免再引入一张表。
+- **回传 API**：不是常驻服务，而是每次 run 在本机随机端口临时启动，run
+  收尾即关闭；token 只出现在 prompt 里，不写入环境变量或磁盘。
+- **建议操作**：回传 JSON 未实现 `suggestAction` 字段；助手从回报文本的
+  「## 建议的禅道操作」小节解析首个要点，展示为一键跳转。
+- **结果回收**：`completed`/`result` 事件兜底写 `result.md`；剪贴板导入和
+  result.md 都要求以「## 问题分析」开头。
+- **MCP 形态（P2）**：`--mcp` stdio 服务经 GUI 本机 API 读取事项/详情并登记
+  结论，不经过窗口注入；`zentao_report_result` 只登记运行记录，写回禅道
+  仍需人工在应用内操作。
 
 ### 验收要点
 

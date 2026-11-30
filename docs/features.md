@@ -7,7 +7,7 @@
 
 Windows 托盘常驻的禅道客户端：登录禅道，增量同步「指派给我」的任务/需求/Bug，
 变化弹窗提醒、本地历史与报表，支持应用内完成生命周期操作、导出完整事项给
-AI 分析；数据通道优先 REST API，不可用时自动回退网页抓取。
+AI 分析；任务、需求和 Bug 分别探测 API，每类独立选择读取通道。
 
 ## 2. 模块地图（依赖由外向内）
 
@@ -48,7 +48,7 @@ projects/                             智能体项目目录：模板、项目对
 
 | 项 | 说明 |
 |---|---|
-| 通道选择 | 登录时只读探测 REST API（token、三类列表、动作路由）；通过后进入混合通道：任务分页走 API，Bug/需求走网页指派页；任一项不通过整体回退网页（`zentao/gateway.go`，实际状态为 hybrid/web） |
+| 通道选择 | 登录时分别探测三类指派列表。分页与最近变化优先走能按账号过滤且返回总数的 API；读取失败仅该类别回退网页。设置显示 api / hybrid / web（`zentao/gateway.go`） |
 | API 适配 | 面向禅道 22.7：任务用 search 模式；Bug/需求 API 只能按产品查询且 `assignedTo` 不过滤，因此固定走网页指派页。API 请求使用独立 HTTP 会话，不污染网页 Cookie（`zentao/api.go`） |
 | 增量 | 按 `lastEditedDate` 倒序翻页到旧数据（−2 分钟安全余量），单类 50 页预算，超限回退全量 |
 | 全量 | 每 20 轮或超预算时对账；条目上限 2 万条（`maxSnapshotItems`）；大账号对账节流 1 小时 |
@@ -66,7 +66,7 @@ projects/                             智能体项目目录：模板、项目对
 - **分页**：列表分页加载，默认每页 10 条，可选 20/50/100 条；`OnLoadPage`
   只在翻页时取数，已浏览页在控制器内缓存复用
 - KPI：任务/Bug/需求计数、本轮新增与状态变化
-- 状态栏：连接状态 + 数据通道徽标（API 同步 / 网页抓取）+ 上次刷新
+- 状态栏：连接状态 + 数据通道徽标（API 同步 / API + 网页 / 网页抓取）+ 上次刷新
 - 离线快照：未连接时仍可浏览、搜索、筛选（`ui/local_browse.go`）
 
 ### 3.4 事项详情与操作
@@ -99,11 +99,12 @@ projects/                             智能体项目目录：模板、项目对
 
 - 入口：详情操作行「交给桌面智能体」（`ui/item_detail.go` `id:dispatch-agent`）
 - 链路：`runtime.dispatchAgent` → `FetchItemDetail` → `agentdispatch.Service.Dispatch`
-- 项目目录：优先读 `projects/项目对照表.json`（禅道项目名 → 本地目录，
-  支持绝对路径），未列入时回落同名目录匹配（大小写不敏感、非法字符转
-  `-`）；`项目说明.md` + `Agent指引.md` 必须非空
+- 项目目录：优先读 `<项目根路径>/项目对照表.json`（仓库默认
+  `projects/项目对照表.json`；禅道项目名 → 本地目录，支持绝对路径或相对
+  项目根路径），未列入时回落同名目录匹配（大小写不敏感、非法字符转 `-`）；
+  `项目说明.md` + `Agent指引.md` 必须非空
 - 附件：详情附件（同源 URL）下载到 run 目录 `attachments/`（≤10 个、
-  单个 ≤20MB，单失败不中断），提示词直接指向本地目录
+  单个 ≤20 MiB，单失败不中断），提示词直接指向本地目录
 - 注入：粘贴前先点击输入框区域（默认窗口底部中心 0.5/0.85）；粘贴后延迟
   900ms 才恢复用户剪贴板（webview 异步读取）；找不到窗口降级为
   「已复制到剪贴板，请手动粘贴」；客户端进程已在运行时不重复启动
@@ -111,21 +112,22 @@ projects/                             智能体项目目录：模板、项目对
 - 模式：设置里「调度模式」二选一——手动（注入不发送，人工确认后再发送，
   默认）/ 自动（注入并发送，模型直接开工）；详情按钮文案随模式变化
 - 发送键：Enter / Ctrl+Enter 可配（部分客户端以 Ctrl+Enter 发送）
-- 记录：数据目录 `runs/<事项Key>/<时间戳>/`：`prompt.md`、`events.jsonl`、
-  `status.json`；状态依次为 launched → injected / degraded，
-  收尾为 done / timeout（`abandoned` 预留给人工放弃）；`result.md` 出现
-  正式回报（`## 问题分析` 开头）即闭环，超时（默认 30 分钟）记 timeout
-  并发系统通知
-- 回收三通道：result.md 轮询 / 回传 API（127.0.0.1 随机端口 + 单次
-  token，prompt 里给 curl 示例）/ 剪贴板导入（工作台「智能体」对话框
+- 记录：数据目录 `runs/<type>-<id>/<时间戳>/`（`task:108` → `task-108`）：
+  `prompt.md`、`events.jsonl`、`status.json`；状态依次为 launched →
+  injected / degraded，收尾为 done / timeout（`abandoned` 预留给人工放弃）；
+  `result.md` 出现正式回报（`## 问题分析` 开头）即闭环，超时（默认 30 分钟）
+  记 timeout 并发系统通知
+- 回收三通道：result.md 轮询 / 回传 API（127.0.0.1 随机端口 + 单 run
+  有效 token，prompt 里给 curl 示例）/ 剪贴板导入（工作台「智能体」对话框
   按钮，要求回报以「## 问题分析」开头）；任何一条完成即回调并写
   result.md，run 目录始终自洽
 - 设置：设置对话框「桌面智能体」分组（项目根路径、客户端 zcode/qoder、
   exe 路径、窗口标题、超时 1–240 分钟默认 30、调度模式、发送键
-  Enter/Ctrl+Enter），随快照持久化；调度模式默认手动，自动模式才发送
+  Enter/Ctrl+Enter 默认 Enter），随快照持久化；调度模式默认手动，
+  自动模式才发送
 - 工作台头部「智能体」对话框：最近 20 条运行（状态/完成程度/消息），
   点行查看事件时间线与回报全文；底部「写回禅道备注」（评论走网页表单，
-  完结事项也可备注）与「从剪贴板导入结果」
+  完结事项也可备注）与「从剪贴板导入结果」——两者均针对最近一次调度
 - 建议操作引导：回报里的「建议的禅道操作」解析后在详情里展示，
   一键跳转对应事项，由用户走既有确认流程执行
 - 全局单并发；测试通过注入接缝（findWindow/setClipboard/paste/
@@ -157,12 +159,15 @@ projects/                             智能体项目目录：模板、项目对
 {
   "mcpServers": {
     "zentao-assistant": {
-      "command": "C:/Users/<你>/AppData/Local/Programs/禅道助手/禅道助手.exe",
+      "command": "C:/Users/<用户名>/AppData/Local/Programs/禅道助手/禅道助手.exe",
       "args": ["--mcp"]
     }
   }
 }
 ```
+
+`command` 必须是绝对路径（JSON 不展开 `%LOCALAPPDATA%`），且 MCP 子进程与
+GUI 需使用同一用户的数据目录，否则读不到 `localapi.json`。
 
 ### 3.10 运维基础
 
@@ -178,10 +183,10 @@ autostart.optout                   用户关闭过开机启动的标记
 logs/app.log(.1)                   应用日志（2 MiB 轮转一代）
 profiles/<实例地址哈希>/<账号哈希>/state.json     快照与设置
 profiles/<实例地址哈希>/<账号哈希>/notify.db     通知历史与报表
-runs/<事项Key>/<时间戳>/           智能体运行记录（prompt/事件/状态/结果/附件）
+runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状态/结果/附件）
 ```
 
-- 应用日志：`数据目录/logs/app.log`（2MB 轮转一代，互斥写入）；记录
+- 应用日志：`数据目录/logs/app.log`（2 MiB 轮转一代，互斥写入）；记录
   启动/登录/刷新/调度/写回等关键节点与错误类别
 - 单实例锁：`数据目录/app.lock`（PID + 存活检测，过期自动清理）；
   二次启动只留下聚焦信号（show.signal）让已有窗口到前台，不重复打开
@@ -239,7 +244,9 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
    （评论 API 未验证）。
 3. 导出文本只含附件名称与下载 URL；附件内容仅在桌面智能体调度时下载到
    run 目录（同源 URL、最多 10 个、单文件 ≤20 MiB，单个失败不中断）。
-4. 数据通道是混合模式：任务 API + Bug/需求网页；未实现 Bug/需求 API 指派分页。
+4. 数据通道以混合模式为主：列表分页与最近变化在 22.7 是任务 API +
+   Bug/需求网页；Bug/需求 API 只能按产品全量查询并在本地过滤指派，
+   不作为分页数据源。
 5. 窗口注入仅 Windows，依赖窗口标题、前台焦点与剪贴板；失败降级为
    「已复制到剪贴板，请手动粘贴」。MCP 是不依赖窗口的替代入口。
 6. MCP 依赖 GUI 运行且已登录；`--mcp` 子进程不持有禅道凭据，

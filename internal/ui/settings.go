@@ -313,7 +313,9 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						core.Text{ContentFunc: func() string {
 							switch props.data().SyncMode {
 							case "api":
-								return "REST API（登录时自动探测，读写均走 API）"
+								return "REST API（三类指派列表均支持 API 分页）"
+							case "hybrid":
+								return "API + 网页（按事项类型和分页能力选择）"
 							case "web":
 								return "网页抓取（API 不可用时自动回退）"
 							}

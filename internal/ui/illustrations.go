@@ -12,9 +12,41 @@ var assignmentDeskSource []byte
 //go:embed art/inbox-at-rest.svg
 var inboxAtRestSource []byte
 
+//go:embed art/day-planner.svg
+var dayPlannerSource []byte
+
+//go:embed art/quiet-mail.svg
+var quietMailSource []byte
+
+//go:embed art/agent-console.svg
+var agentConsoleSource []byte
+
+//go:embed art/report-folio.svg
+var reportFolioSource []byte
+
+//go:embed art/popup-checklist.svg
+var popupChecklistSource []byte
+
+//go:embed art/popup-book.svg
+var popupBookSource []byte
+
+//go:embed art/popup-lens.svg
+var popupLensSource []byte
+
+//go:embed art/popup-mail.svg
+var popupMailSource []byte
+
 var (
+	popupMail      = core.MustParseSVG(popupMailSource)
+	popupChecklist = core.MustParseSVG(popupChecklistSource)
+	popupBook      = core.MustParseSVG(popupBookSource)
+	popupLens      = core.MustParseSVG(popupLensSource)
 	assignmentDesk = core.MustParseSVG(assignmentDeskSource)
 	inboxAtRest    = core.MustParseSVG(inboxAtRestSource)
+	dayPlanner     = core.MustParseSVG(dayPlannerSource)
+	quietMail      = core.MustParseSVG(quietMailSource)
+	agentConsole   = core.MustParseSVG(agentConsoleSource)
+	reportFolio    = core.MustParseSVG(reportFolioSource)
 )
 
 // illustration 以固定尺寸嵌入矢量插画；不给尺寸时视图会随容器拉伸，放大后

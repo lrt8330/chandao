@@ -30,7 +30,7 @@ type WorkbenchData struct {
 	PollSeconds          int
 	NotificationsEnabled bool
 	PopupSeconds         int
-	// SyncMode 是本次登录固定下来的数据通道：api / web；空串表示尚未探测。
+	// SyncMode 是本次登录固定下来的数据通道：api / hybrid / web；空串表示尚未探测。
 	SyncMode string
 	Agent    application.AgentSettings
 	// StartupLaunch 开机启动（读取系统实际生效状态）。

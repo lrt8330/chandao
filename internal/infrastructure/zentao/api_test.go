@@ -1,6 +1,7 @@
 package zentao
 
 import (
+	"chandao/zentaotray/internal/domain"
 	"context"
 	"fmt"
 	"net/http"
@@ -27,7 +28,7 @@ func TestFetchTaskPageUsesServerPaginationAndTotal(t *testing.T) {
 			end := min(start+limit, 25)
 			var rows []string
 			for index := start; index < end; index++ {
-				id := strconv.Itoa(index + 1)
+				id := strconv.Itoa(25 - index)
 				rows = append(rows, fmt.Sprintf(`{"id":%s,"title":"任务 %s","status":"wait","lastEditedDate":"2026-11-28 10:00:00","assignedTo":"test-user","projectName":"Web"}`, id, id))
 			}
 			fmt.Fprintf(w, `{"total":25,"tasks":[%s]}`, strings.Join(rows, ","))
@@ -41,18 +42,18 @@ func TestFetchTaskPageUsesServerPaginationAndTotal(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := newAPIClient(client)
-	items, total, err := api.fetchTaskPage(context.Background(), 1, 1, "id_desc")
+	items, total, err := api.fetchPage(context.Background(), domain.ItemTask, apiEndpoint{path: "api.php/v1/tasks", search: true, order: "order"}, 1, 1, "id_desc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 25 || len(items) != 1 || items[0].ID != "1" {
+	if total != 25 || len(items) != 1 || items[0].ID != "25" {
 		t.Fatalf("first page = %#v, total %d", items, total)
 	}
-	items, total, err = api.fetchTaskPage(context.Background(), 2, 10, "id_desc")
+	items, total, err = api.fetchPage(context.Background(), domain.ItemTask, apiEndpoint{path: "api.php/v1/tasks", search: true, order: "order"}, 2, 10, "id_desc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if total != 25 || len(items) != 10 || items[0].ID != "11" || items[9].ID != "20" {
+	if total != 25 || len(items) != 10 || items[0].ID != "15" || items[9].ID != "6" {
 		t.Fatalf("second page = %#v, total %d", items, total)
 	}
 	if len(queries) != 2 || queries[0].Get("limit") != "1" || queries[1].Get("page") != "2" || queries[1].Get("order") != "id_desc" {

@@ -156,7 +156,7 @@ func agentRunsDialog(cx *core.Scope, runs func() []AgentRunView, open *core.Sign
 					list := runs()
 					if len(list) == 0 {
 						return core.View{TestID: "agent-runs-empty", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter}, Children: []core.Node{
-							core.Icon{SVG: lucide.Bot(), Label: "", Style: core.Style{FontSize: 24}, StyleFunc: ui.Colored(colors.Faint)},
+							illustration("agent-empty-art", agentConsole, 144, 84),
 							core.Text{Content: "还没有智能体调度记录；在事项详情里点「交给桌面智能体」开始", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 						}}
 					}

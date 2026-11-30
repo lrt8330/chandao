@@ -9,7 +9,6 @@ import (
 	"chandao/zentaotray/internal/infrastructure/notifyhistory"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
@@ -105,7 +104,7 @@ func historyList(cx *core.Scope, entries func() []notifyhistory.Entry) core.Node
 	list := entries()
 	if len(list) == 0 {
 		return core.View{TestID: "notify-history-empty", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter}, Children: []core.Node{
-			core.Icon{SVG: lucide.Bell(), Label: "", Style: core.Style{FontSize: 24}, StyleFunc: ui.Colored(colors.Faint)},
+			illustration("history-empty-art", quietMail, 144, 84),
 			core.Text{Content: "还没有通知记录", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 		}}
 	}

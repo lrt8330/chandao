@@ -1234,7 +1234,7 @@ func TestSettingsShowsSyncMode(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, SyncMode: "api", PollSeconds: 60}})
 	app.Press("id:open-settings")
 	app.Settle()
-	app.Find("text:REST API（登录时自动探测，读写均走 API）")
+	app.Find("text:REST API（三类指派列表均支持 API 分页）")
 	app.Press("id:cancel-settings")
 	app.Settle()
 }

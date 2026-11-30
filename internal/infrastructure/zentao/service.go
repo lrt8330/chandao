@@ -127,30 +127,7 @@ func (s *Service) fetchAssignedPage(ctx context.Context, kind domain.ItemType, p
 // 需求）抓取失败都返回错误：调用方必须保留上一基线，不能把失败当成
 // 「该类已没有事项」。
 func (s *Service) FetchAssignedItemsUpdatedSince(ctx context.Context, since time.Time) ([]domain.Item, error) {
-	tasks, err := s.fetchPagesSince(ctx, "task", since)
-	if err != nil {
-		return nil, err
-	}
-	bugs, err := s.fetchPagesSince(ctx, "bug", since)
-	if err != nil {
-		return nil, err
-	}
-	stories, err := s.fetchPagesSince(ctx, "story", since)
-	if err != nil {
-		return nil, err
-	}
-	itemsByKey := make(map[string]domain.Item, len(tasks)+len(bugs)+len(stories))
-	for _, items := range [][]domain.Item{tasks, bugs, stories} {
-		for _, item := range items {
-			itemsByKey[item.Key()] = item
-		}
-	}
-	items := make([]domain.Item, 0, len(itemsByKey))
-	for _, item := range itemsByKey {
-		items = append(items, item)
-	}
-	sort.Slice(items, func(i, j int) bool { return items[i].Key() < items[j].Key() })
-	return items, nil
+	return collectAssigned(ctx, &since, s.fetchAssignedKind)
 }
 
 func (s *Service) fetchPagesSince(ctx context.Context, objectType string, since time.Time) ([]domain.Item, error) {
@@ -222,41 +199,41 @@ func parseLastEdited(value string) (time.Time, bool) {
 // Any failure discards all items accumulated during the refresh. 需求抓取失败
 // 同样返回错误：调用方保留上一份完整快照，不把失败当成需求已清零。
 func (s *Service) FetchAssignedItems(ctx context.Context) ([]domain.Item, error) {
-	totalItems := 0
-	checkLimit := func(items []domain.Item) error {
-		totalItems += len(items)
-		if totalItems > maxServiceItems {
-			return ErrSnapshotTooLarge
-		}
-		return nil
-	}
-	tasks, err := s.fetchPages(ctx, "task", s.client.FetchAssignedTasksPage, ParseAssignedTasks)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkLimit(tasks); err != nil {
-		return nil, err
-	}
-	bugs, err := s.fetchPages(ctx, "bug", s.client.FetchAssignedBugsPage, ParseAssignedBugs)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkLimit(bugs); err != nil {
-		return nil, err
-	}
-	stories, err := s.fetchPages(ctx, "story", s.client.FetchAssignedStoriesPage, ParseAssignedStories)
-	if err != nil {
-		return nil, err
-	}
-	if err := checkLimit(stories); err != nil {
-		return nil, err
-	}
+	return collectAssigned(ctx, nil, s.fetchAssignedKind)
+}
 
-	itemsByKey := make(map[string]domain.Item, len(tasks)+len(bugs)+len(stories))
-	for _, items := range [][]domain.Item{tasks, bugs, stories} {
-		for _, item := range items {
+var assignedKinds = [...]domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory}
+
+func (s *Service) fetchAssignedKind(ctx context.Context, kind domain.ItemType, since *time.Time) ([]domain.Item, error) {
+	if since != nil {
+		return s.fetchPagesSince(ctx, string(kind), *since)
+	}
+	switch kind {
+	case domain.ItemTask:
+		return s.fetchPages(ctx, "task", s.client.FetchAssignedTasksPage, ParseAssignedTasks)
+	case domain.ItemBug:
+		return s.fetchPages(ctx, "bug", s.client.FetchAssignedBugsPage, ParseAssignedBugs)
+	case domain.ItemStory:
+		return s.fetchPages(ctx, "story", s.client.FetchAssignedStoriesPage, ParseAssignedStories)
+	}
+	return nil, fmt.Errorf("invalid item type %q", kind)
+}
+
+func collectAssigned(ctx context.Context, since *time.Time, fetch func(context.Context, domain.ItemType, *time.Time) ([]domain.Item, error)) ([]domain.Item, error) {
+	itemsByKey := make(map[string]domain.Item)
+	total := 0
+	for _, kind := range assignedKinds {
+		rows, err := fetch(ctx, kind, since)
+		if err != nil {
+			return nil, err
+		}
+		total += len(rows)
+		if total > maxServiceItems {
+			return nil, ErrSnapshotTooLarge
+		}
+		for _, item := range rows {
 			key := item.Key()
-			if previous, exists := itemsByKey[key]; exists && previous != item {
+			if previous, exists := itemsByKey[key]; since == nil && exists && previous != item {
 				return nil, fmt.Errorf("%w: %s", ErrConflictingDuplicate, key)
 			}
 			itemsByKey[key] = item

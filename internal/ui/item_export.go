@@ -84,6 +84,7 @@ func (w *ItemExportWindow) Close() {
 }
 
 func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData], close func()) core.Node {
+	cx.SetTheme(workbenchTheme())
 	colors := ui.ColorsOf(cx)
 	toaster := ui.NewToaster(cx)
 	return core.View{

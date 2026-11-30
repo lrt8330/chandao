@@ -156,16 +156,11 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 		},
 		Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
-				core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
+				core.Show{When: func() bool { return cx.Env().Window().Width >= 720 && cx.Env().Window().Height >= 600 }, Then: func(*core.Scope) core.Node { return illustration("dashboard-planner", dayPlanner, 117, 57) }},
+				core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
 					core.Text{Content: "我的概览", Role: core.RoleHeader, Style: ui.TypeHeading},
-					core.Text{Content: "来自禅道 /my 的今日剩余工作与项目统计", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+					core.Text{Content: "今日待办与项目进展", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 				}},
-				core.Text{ContentFunc: func() string {
-					if active.Get() == myTabProjects {
-						return fmt.Sprintf("%d 个项目", len(data().Projects))
-					}
-					return fmt.Sprintf("%d 条记录", total.Get())
-				}, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				return myDashboardWindowSummary(cx, data, summaryLoading.Get(), summaryError.Get(), loadKind)
@@ -274,35 +269,37 @@ func myDashboardWindowSummary(cx *core.Scope, data func() domain.MyDashboard, lo
 			return settingsError(cx, func() string { return errorMessage }, "my-summary-error")
 		}},
 		core.View{Style: core.Style{Display: core.DisplayGrid, Gap: 8}, StyleFunc: func() core.Style {
-			return core.Style{GridTemplateColumns: core.GridTracks("repeat(4, minmax(0, 1fr))")}
+			columns := "repeat(4, minmax(0, 1fr))"
+			if cx.Env().Window().Width < 560 {
+				columns = "repeat(2, minmax(0, 1fr))"
+			}
+			return core.Style{GridTemplateColumns: core.GridTracks(columns)}
 		}, Children: []core.Node{
-			myDashboardTile(cx, "我的任务", func() string { return fmt.Sprint(data().TaskCount) }, "my-task-count", func() { selectTab(myTabTask) }),
-			myDashboardTile(cx, "我的研发需求", func() string { return fmt.Sprint(data().StoryCount) }, "my-story-count", func() { selectTab(myTabStory) }),
-			myDashboardTile(cx, "我的 Bug", func() string { return fmt.Sprint(data().BugCount) }, "my-bug-count", func() { selectTab(myTabBug) }),
-			myDashboardTile(cx, "已延期", func() string {
+			myDashboardTile("我的任务", func() string { return fmt.Sprint(data().TaskCount) }, "my-task-count", itemTone(domain.ItemTask), func() { selectTab(myTabTask) }),
+			myDashboardTile("我的研发需求", func() string { return fmt.Sprint(data().StoryCount) }, "my-story-count", itemTone(domain.ItemStory), func() { selectTab(myTabStory) }),
+			myDashboardTile("我的 Bug", func() string { return fmt.Sprint(data().BugCount) }, "my-bug-count", itemTone(domain.ItemBug), func() { selectTab(myTabBug) }),
+			myDashboardTile("已延期", func() string {
 				if data().Overdue == "" {
 					return "0"
 				}
 				return data().Overdue
-			}, "my-overdue", func() { selectTab(myTabTask) }),
+			}, "my-overdue", chipTone{0xFCF1DA, 0xDBC497, cloudWarning}, func() { selectTab(myTabTask) }),
 		}},
 	})
 }
 
-func myDashboardTile(cx *core.Scope, label string, value func() string, testID string, onPress func()) core.Node {
-	colors := ui.ColorsOf(cx)
+func myDashboardTile(label string, value func() string, testID string, tone chipTone, onPress func()) core.Node {
 	return core.View{
 		TestID: testID, OnPress: func(core.PressEvent) { onPress() },
-		Style: core.Style{Padding: core.All(12), Gap: 4},
-		StyleFunc: func() core.Style {
-			style := core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 10}
-			style.Gradients = []core.Gradient{core.LinearGradient(180, core.RGBA(cobalt, 0.05), core.RGBA(cloudSurface, 0))}
-			style.Shadows = []core.BoxShadow{ui.Shadow(0, 1, 2, 0, core.RGBA(cloudInk, 0.05))}
-			return style
+		Style: core.Style{
+			Padding: core.All(12), Gap: 4, CornerRadius: 10,
+			Background: core.RGB(tone.fill), BorderWidth: 1, BorderColor: core.RGB(tone.line),
+			Gradients: []core.Gradient{core.LinearGradient(120, core.RGBA(cloudSurface, 0.7), core.RGBA(cloudSurface, 0))},
+			Shadows:   []core.BoxShadow{cardShadow()},
 		},
 		Children: []core.Node{
-			core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			core.Text{ContentFunc: value, TestID: testID + "-value", Style: ui.TypeHeading.Merge(core.Style{FontSize: 26, LineHeight: 30}), StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: label, Style: ui.TypeCaption.Merge(core.Style{Color: core.RGB(tone.ink)})},
+			core.Text{ContentFunc: value, TestID: testID + "-value", Style: ui.TypeHeading.Merge(core.Style{FontSize: 26, LineHeight: 30, Color: core.RGB(tone.ink)})},
 		},
 	}
 }

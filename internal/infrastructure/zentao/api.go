@@ -1,5 +1,5 @@
 // 禅道 REST API v1 适配：用账号密码换 token 后读取指派列表并执行事项
-// 动作。所有端点都经过登录时的能力探测；探测不过就整体回退网页抓取。
+// 动作。列表按类别探测；各类别独立选择 API 或网页。
 package zentao
 
 import (
@@ -24,7 +24,7 @@ const (
 	apiMaxPages      = 2000
 	apiOrderKey      = "orderBy"
 	apiOrderValue    = "lastEditedDate_desc"
-	apiProbePageSize = 1
+	apiProbePageSize = 2
 	maxAPIScanItems  = 20000
 )
 
@@ -41,6 +41,7 @@ type apiEndpoint struct {
 	order      string // 排序参数名；空串表示服务端不接受排序参数
 	search     bool   // 禅道 22.7 任务搜索模式
 	byProduct  bool   // 禅道 22.7 Bug/需求按产品查询
+	paged      bool   // 服务端可返回当前账号的指派总数和分页
 	productIDs []string
 }
 
@@ -190,84 +191,76 @@ func (a *APIClient) request(ctx context.Context, method, path string, query url.
 	return response, status, nil
 }
 
-// probeEndpoints 依次尝试候选列表端点，返回每类可用端点与增量能力。
-// 只有全部三类都通过才认为 API 可用。
-func (a *APIClient) probeEndpoints(ctx context.Context) (map[domain.ItemType]apiEndpoint, bool) {
-	if endpoints, ok := a.probeGenericEndpoints(ctx); ok {
-		return endpoints, true
-	}
-	return a.probeAssignedEndpoints(ctx)
-}
-
-func (a *APIClient) probeGenericEndpoints(ctx context.Context) (map[domain.ItemType]apiEndpoint, bool) {
-	found := make(map[domain.ItemType]apiEndpoint, 3)
-	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
-		var chosen apiEndpoint
-		for _, path := range apiCandidatePaths(kind) {
-			for _, orderKey := range []string{apiOrderKey, "order"} {
-				query := url.Values{
-					"page": {"1"}, "limit": {fmt.Sprint(apiProbePageSize)},
-					orderKey: {apiOrderValue},
-				}
-				query.Set("assignedTo", a.client.Account)
-				body, status, err := a.request(ctx, http.MethodGet, path, query, nil)
-				if err != nil || status != http.StatusOK {
-					continue
-				}
-				list, ok := decodeAPIItems(body, kind)
-				if !ok || !validAPIAssignment(list, a.client.Account, path) || !sortedByLastEdited(list) {
-					continue
-				}
-				chosen = apiEndpoint{path: path, order: orderKey}
-				break
+// probeEndpoints is called after token exchange. A product-wide list is only
+// useful for a scan: its total and offsets include other users' items.
+func (a *APIClient) probeEndpoints(ctx context.Context) map[domain.ItemType]apiEndpoint {
+	found := make(map[domain.ItemType]apiEndpoint)
+	var mu sync.Mutex
+	var probes sync.WaitGroup
+	for _, kind := range assignedKinds {
+		probes.Go(func() {
+			if endpoint, ok := a.probeDirectList(ctx, kind); ok {
+				mu.Lock()
+				found[kind] = endpoint
+				mu.Unlock()
 			}
-			if chosen.path != "" {
-				break
+		})
+	}
+	probes.Wait()
+	if found[domain.ItemBug].path == "" || found[domain.ItemStory].path == "" {
+		if products, sizes, ok := a.fetchProductIDs(ctx); ok && len(products) > 0 {
+			for _, kind := range []domain.ItemType{domain.ItemBug, domain.ItemStory} {
+				endpoint := apiEndpoint{path: apiCandidatePaths(kind)[0], order: "order", byProduct: true, productIDs: products}
+				if found[kind].path == "" && sizes[kind] <= maxAPIScanItems && a.probeProductList(ctx, endpoint, kind) {
+					found[kind] = endpoint
+				}
 			}
 		}
-		if chosen.path == "" {
-			return nil, false
-		}
-		found[kind] = chosen
 	}
-	return found, true
+	if len(found) > 0 {
+		a.fetchProjectNames(ctx)
+	}
+	return found
 }
 
-func (a *APIClient) probeAssignedEndpoints(ctx context.Context) (map[domain.ItemType]apiEndpoint, bool) {
-	tasks, ok := a.probeTaskSearch(ctx)
-	if !ok {
-		return nil, false
+func (a *APIClient) probeDirectList(ctx context.Context, kind domain.ItemType) (apiEndpoint, bool) {
+	var candidates []apiEndpoint
+	if kind == domain.ItemTask {
+		candidates = append(candidates, apiEndpoint{path: "api.php/v1/tasks", order: "order", search: true})
 	}
-	products, ok := a.fetchProductIDs(ctx)
-	if !ok {
-		return nil, false
-	}
-	a.fetchProjectNames(ctx)
-	bugs := apiEndpoint{path: "api.php/v1/bugs", order: "order", byProduct: true, productIDs: products}
-	stories := apiEndpoint{path: "api.php/v1/stories", order: "order", byProduct: true, productIDs: products}
-	if len(products) > 0 {
-		if !a.probeProductList(ctx, bugs, domain.ItemBug) || !a.probeProductList(ctx, stories, domain.ItemStory) {
-			return nil, false
+	for _, path := range apiCandidatePaths(kind) {
+		for _, key := range []string{apiOrderKey, "order"} {
+			candidates = append(candidates, apiEndpoint{path: path, order: key})
 		}
 	}
-	return map[domain.ItemType]apiEndpoint{
-		domain.ItemTask:  tasks,
-		domain.ItemBug:   bugs,
-		domain.ItemStory: stories,
-	}, true
-}
-
-func (a *APIClient) probeTaskSearch(ctx context.Context) (apiEndpoint, bool) {
-	endpoint := apiEndpoint{path: "api.php/v1/tasks", order: "order", search: true}
-	body, status, err := a.request(ctx, http.MethodGet, endpoint.path, a.listQuery(endpoint, 1), nil)
-	if err != nil || status != http.StatusOK {
-		return apiEndpoint{}, false
+	var scan apiEndpoint
+	for _, candidate := range candidates {
+		query := a.listQuery(candidate, 1)
+		query.Set("limit", strconv.Itoa(apiProbePageSize))
+		body, status, err := a.request(ctx, http.MethodGet, candidate.path, query, nil)
+		if err != nil || status != http.StatusOK {
+			continue
+		}
+		list, ok := decodeAPIItems(body, kind)
+		if !ok || !validAPIAssignment(list, a.client.Account, candidate.path) || !sortedByLastEdited(list) {
+			continue
+		}
+		// Some product-scoped routes return an empty list when product is omitted.
+		if len(list) == 0 && !candidate.search && !strings.Contains(candidate.path, "/my/") {
+			continue
+		}
+		if _, present, valid := apiPageTotal(body, 1, apiProbePageSize, len(list)); present {
+			if !valid {
+				continue
+			}
+			candidate.paged = true
+			return candidate, true
+		}
+		if scan.path == "" {
+			scan = candidate
+		}
 	}
-	items, ok := decodeAPIItems(body, domain.ItemTask)
-	if !ok || !validAPIAssignment(items, a.client.Account, endpoint.path) || !sortedByLastEdited(items) {
-		return apiEndpoint{}, false
-	}
-	return endpoint, true
+	return scan, scan.path != ""
 }
 
 func (a *APIClient) probeProductList(ctx context.Context, endpoint apiEndpoint, kind domain.ItemType) bool {
@@ -279,41 +272,38 @@ func (a *APIClient) probeProductList(ctx context.Context, endpoint apiEndpoint, 
 	return ok && sortedByLastEdited(items)
 }
 
-func (a *APIClient) fetchProductIDs(ctx context.Context) ([]string, bool) {
+func (a *APIClient) fetchProductIDs(ctx context.Context) ([]string, map[domain.ItemType]int, bool) {
 	var ids []string
 	names := make(map[string]string)
-	totalItems := 0
+	sizes := make(map[domain.ItemType]int)
 	for page := 1; page <= apiMaxPages; page++ {
 		query := url.Values{"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(apiPageLimit)}, "order": {"id_desc"}, "total": {"0"}}
 		body, status, err := a.request(ctx, http.MethodGet, "api.php/v1/products", query, nil)
 		if err != nil || status != http.StatusOK {
-			return nil, false
+			return nil, nil, false
 		}
 		var document struct {
 			Products []map[string]any `json:"products"`
 		}
-		if json.Unmarshal(body, &document) != nil {
-			return nil, false
+		if json.Unmarshal(body, &document) != nil || document.Products == nil {
+			return nil, nil, false
 		}
 		for _, product := range document.Products {
 			if id := scalarString(product, "id"); id != "" {
 				ids = append(ids, id)
 				names[id] = scalarString(product, "name")
 			}
-			totalItems += apiItemCount(scalarString(product, "totalBugs"))
-			totalItems += apiItemCount(scalarString(product, "totalStories"))
-			if totalItems > maxAPIScanItems {
-				return nil, false
-			}
+			sizes[domain.ItemBug] += apiItemCount(scalarString(product, "totalBugs"))
+			sizes[domain.ItemStory] += apiItemCount(scalarString(product, "totalStories"))
 		}
 		if len(document.Products) < apiPageLimit {
 			a.mu.Lock()
 			a.productNames = names
 			a.mu.Unlock()
-			return ids, true
+			return ids, sizes, true
 		}
 	}
-	return nil, false
+	return nil, nil, false
 }
 
 func (a *APIClient) fetchProjectNames(ctx context.Context) {
@@ -367,46 +357,79 @@ func (a *APIClient) projectName(id string) string {
 	return a.projectNames[id]
 }
 
-func (a *APIClient) fetchTaskPage(ctx context.Context, page, limit int, order string) ([]domain.Item, int, error) {
-	if page <= 0 || limit <= 0 || limit > 100 {
-		return nil, 0, fmt.Errorf("invalid task page request: page=%d limit=%d", page, limit)
+// apiPageTotal accepts the numeric and string totals returned by different
+// editions. Reject inconsistent counts before publishing offsets or totals.
+func apiPageTotal(body []byte, page, limit, rows int) (total int, present, valid bool) {
+	var meta struct {
+		Total json.RawMessage
+		Data  json.RawMessage
 	}
-	query := url.Values{
-		"search": {"1"}, "assignedTo": {a.client.Account}, "total": {"0"},
-		"page": {fmt.Sprint(page)}, "limit": {fmt.Sprint(limit)}, "order": {order},
+	if json.Unmarshal(body, &meta) != nil {
+		return
 	}
-	body, status, err := a.request(ctx, http.MethodGet, "api.php/v1/tasks", query, nil)
+	if len(meta.Total) == 0 && len(meta.Data) > 0 {
+		var nested struct{ Total json.RawMessage }
+		if json.Unmarshal(meta.Data, &nested) == nil {
+			meta.Total = nested.Total
+		}
+	}
+	if len(meta.Total) == 0 {
+		return
+	}
+	var value json.Number
+	if json.Unmarshal(meta.Total, &value) != nil {
+		return 0, true, false
+	}
+	total, err := strconv.Atoi(value.String())
+	if err != nil || total < 0 || page < 1 || limit < 1 {
+		return 0, true, false
+	}
+	expected := 0
+	if total > 0 && page-1 <= (total-1)/limit {
+		expected = min(limit, total-(page-1)*limit)
+	}
+	return total, true, rows == expected
+}
+
+func (a *APIClient) fetchPage(ctx context.Context, kind domain.ItemType, endpoint apiEndpoint, page, limit int, order string) ([]domain.Item, int, error) {
+	query := a.listQuery(endpoint, page)
+	query.Set("limit", strconv.Itoa(limit))
+	query.Set(endpoint.order, order)
+	body, status, err := a.request(ctx, http.MethodGet, endpoint.path, query, nil)
 	if err != nil {
 		return nil, 0, err
 	}
 	if status != http.StatusOK && status != http.StatusCreated {
-		return nil, 0, fmt.Errorf("fetch zentao api tasks page %d: status %d", page, status)
+		return nil, 0, fmt.Errorf("api %s page %d: status %d", kind, page, status)
 	}
-	decoded, ok := decodeAPIItems(body, domain.ItemTask)
+	decoded, ok := decodeAPIItems(body, kind)
+	if !ok || !validAPIAssignment(decoded, a.client.Account, endpoint.path) || (order == apiOrderValue && !sortedByLastEdited(decoded)) {
+		return nil, 0, fmt.Errorf("%w: api %s page %d", ErrUnexpectedStructure, kind, page)
+	}
+	if order == "id_desc" {
+		var prev uint64
+		for i, row := range decoded {
+			id, err := strconv.ParseUint(row.ID, 10, 64)
+			if err != nil || (i > 0 && id >= prev) {
+				return nil, 0, fmt.Errorf("%w: api %s id order", ErrUnexpectedStructure, kind)
+			}
+			prev = id
+		}
+	}
+	total, _, ok := apiPageTotal(body, page, limit, len(decoded))
 	if !ok {
-		return nil, 0, fmt.Errorf("%w: api tasks page %d", ErrUnexpectedStructure, page)
+		return nil, 0, fmt.Errorf("%w: api %s page %d total", ErrIncompletePage, kind, page)
 	}
-	var document struct {
-		Total int `json:"total"`
-	}
-	if err := json.Unmarshal(body, &document); err != nil {
-		return nil, 0, fmt.Errorf("%w: api tasks total", ErrUnexpectedStructure)
-	}
-	items, err := convertAPIItems(decoded, domain.ItemTask, a.client.BaseURL)
-	if err != nil {
-		return nil, 0, err
-	}
-	filtered := items[:0]
-	for index, item := range items {
-		if !strings.EqualFold(decoded[index].Assigned, a.client.Account) {
-			continue
+	items, err := convertAPIItems(decoded, kind, a.client.BaseURL)
+	for i := range items {
+		if name := a.productName(decoded[i].ProductID); name != "" {
+			items[i].Project = name
 		}
-		if name := a.projectName(decoded[index].ProjectID); name != "" {
-			item.Project = name
+		if name := a.projectName(decoded[i].ProjectID); name != "" {
+			items[i].Project = name
 		}
-		filtered = append(filtered, item)
 	}
-	return filtered, document.Total, nil
+	return items, total, err
 }
 
 func (a *APIClient) listQuery(endpoint apiEndpoint, page int) url.Values {
@@ -422,9 +445,11 @@ func (a *APIClient) listQueryForProduct(endpoint apiEndpoint, page int, productI
 	if endpoint.order != "" {
 		query.Set(endpoint.order, apiOrderValue)
 	}
+	if !endpoint.byProduct {
+		query.Set("assignedTo", a.client.Account)
+	}
 	if endpoint.search {
 		query.Set("search", "1")
-		query.Set("assignedTo", a.client.Account)
 		query.Set("total", "0")
 	}
 	if endpoint.byProduct && productID != "" {
@@ -474,7 +499,7 @@ func decodeAPIItems(body []byte, kind domain.ItemType) ([]apiItem, bool) {
 	for _, entry := range list {
 		object, ok := entry.(map[string]any)
 		if !ok {
-			continue
+			return nil, false
 		}
 		item := apiItem{
 			ID:        scalarString(object, "id"),
@@ -602,19 +627,24 @@ func sortedByLastEdited(items []apiItem) bool {
 }
 
 func (a *APIClient) fetchPages(ctx context.Context, kind domain.ItemType, endpoint apiEndpoint, since *time.Time, maxPages int) ([]domain.Item, error) {
-	if endpoint.byProduct && len(endpoint.productIDs) == 0 {
-		return nil, nil
+	var productIDs []string
+	if endpoint.byProduct {
+		ids, sizes, ok := a.fetchProductIDs(ctx)
+		if !ok || sizes[kind] > maxAPIScanItems || len(ids) == 0 {
+			return nil, ErrUnexpectedStructure
+		}
+		productIDs = ids
 	}
-	productIDs := endpoint.productIDs
 	if len(productIDs) == 0 {
 		productIDs = []string{""}
 	}
 	var result []domain.Item
 	seen := make(map[string]struct{})
 	pagesFetched := 0
+	scanned := 0
 	for _, productID := range productIDs {
 		path := endpoint.path
-		for page := 1; page <= maxPages; page++ {
+		for page := 1; ; page++ {
 			pagesFetched++
 			if pagesFetched > maxPages {
 				return nil, fmt.Errorf("%w: api %s", ErrPageLimitExceeded, kind)
@@ -627,8 +657,15 @@ func (a *APIClient) fetchPages(ctx context.Context, kind domain.ItemType, endpoi
 				return nil, fmt.Errorf("fetch zentao api %s page %d: status %d", kind, page, status)
 			}
 			items, ok := decodeAPIItems(body, kind)
-			if !ok {
+			if !ok || (!endpoint.byProduct && !validAPIAssignment(items, a.client.Account, endpoint.path)) || (since != nil && !sortedByLastEdited(items)) {
 				return nil, fmt.Errorf("%w: api %s page %d", ErrUnexpectedStructure, kind, page)
+			}
+			scanned += len(items)
+			if endpoint.byProduct && scanned > maxAPIScanItems {
+				return nil, ErrPageLimitExceeded
+			}
+			if _, present, valid := apiPageTotal(body, page, apiPageLimit, len(items)); (endpoint.paged || present) && !valid {
+				return nil, ErrIncompletePage
 			}
 			oldest := oldestAPIEdit(items)
 			for _, item := range items {
@@ -655,6 +692,9 @@ func (a *APIClient) fetchPages(ctx context.Context, kind domain.ItemType, endpoi
 				}
 				seen[key] = struct{}{}
 				result = append(result, converted[0])
+				if len(result) > maxServiceItems {
+					return nil, ErrSnapshotTooLarge
+				}
 			}
 			if len(items) < apiPageLimit {
 				break

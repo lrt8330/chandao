@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -13,15 +14,14 @@ import (
 )
 
 const (
-	messagePopupWidth  = 380
-	messagePopupHeight = 104
+	messagePopupWidth  = 388
+	messagePopupHeight = 124
 	messagePopupGap    = 8
 	messagePopupMargin = 16
 	maxMessagePopups   = 4
 	// summaryPopupThreshold 单批变化超过该数量时只弹一个摘要卡，
 	// 避免大批次连续开合上千个面板。
 	summaryPopupThreshold = 20
-	summaryPopupHeight    = 128
 )
 
 type messagePopup struct {
@@ -108,50 +108,12 @@ func (m *MessagePopupManager) showSummary(changes []domain.Change, seconds int) 
 	if len(m.active) >= maxMessagePopups {
 		m.close(m.active[0])
 	}
-	newCount, statusCount := summarizeCounts(changes)
-	title := fmt.Sprintf("新增 %d · 状态变化 %d", newCount, statusCount)
-	description := fmt.Sprintf("共 %d 条变化，点击打开工作台查看全部明细。", len(changes))
-
 	duration := time.Duration(seconds) * time.Second
 	panel := &messagePopup{id: "summary", remaining: duration}
-	panel.window = desktop.OpenPanel(m.cx, desktop.PanelOptions{
-		Width: core.Points(messagePopupWidth), Height: core.Points(summaryPopupHeight),
-		Transparent: true, NoActivate: true,
-	}, func(panelCx *core.Scope) core.Node {
-		if duration > 0 {
-			panel.started = time.Now()
-			panel.timer = time.AfterFunc(duration, func() {
-				m.cx.Post(func() { m.close(panel) })
-			})
-			panelCx.Cleanup(func() { panel.stopTimer() })
-		}
-		colors := ui.ColorsOf(panelCx)
-		glass := ui.FinOf(panelCx).Glass()
-		return core.View{
-			TestID: "popup-summary", Role: core.RoleButton,
-			Label: title + ". " + description,
-			Style: core.Style{
-				FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0),
-				Direction: core.Column, AlignItems: core.AlignStart, Gap: 8, Padding: core.All(14),
-				Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(),
-				CornerRadius: ui.RadiusCard, BorderCurve: core.BorderCurveContinuous,
-				Shadows: glass.Shadows,
-			},
-			OnPress: func(core.PressEvent) {
-				m.close(panel)
-				if m.onOpenWorkbench != nil {
-					m.onOpenWorkbench()
-				}
-			},
-			OnMouseEnter: func(core.MouseEvent) { m.hover(panel, true) },
-			OnMouseLeave: func(core.MouseEvent) { m.hover(panel, false) },
-			Children: []core.Node{
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-					popupChip(panelCx, domain.ItemTask),
-					core.Text{Content: title, Style: ui.TypeTitle, StyleFunc: ui.Colored(colors.Text)},
-				}},
-				core.Text{Content: description, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			},
+	panel.window = m.openPanel(panel, summaryNotification(changes), func() {
+		m.close(panel)
+		if m.onOpenWorkbench != nil {
+			m.onOpenWorkbench()
 		}
 	})
 	if panel.window == nil {
@@ -176,24 +138,25 @@ func (m *MessagePopupManager) show(change domain.Change, duration time.Duration)
 	}
 
 	popup := &messagePopup{id: change.Item.Key(), remaining: duration}
-	popup.window = desktop.OpenPanel(m.cx, desktop.PanelOptions{
-		Width: core.Points(messagePopupWidth), Height: core.Points(messagePopupHeight),
-		Transparent: true, NoActivate: true,
-	}, func(panelCx *core.Scope) core.Node {
-		if duration > 0 {
-			popup.started = time.Now()
-			popup.timer = time.AfterFunc(duration, func() {
-				m.cx.Post(func() { m.close(popup) })
-			})
-			panelCx.Cleanup(func() { popup.stopTimer() })
-		}
-		return messagePopupView(panelCx, m, popup, change)
-	})
+	popup.window = m.openPanel(popup, itemNotification(change), func() { m.press(popup, change.Item.Key()) })
 	if popup.window == nil {
 		return
 	}
 	m.active = append(m.active, popup)
 	m.layout()
+}
+
+func (m *MessagePopupManager) openPanel(popup *messagePopup, content notificationContent, open func()) *desktop.Window {
+	return desktop.OpenPanel(m.cx, desktop.PanelOptions{
+		Width: messagePopupWidth, Height: messagePopupHeight, Transparent: true, NoActivate: true,
+	}, func(cx *core.Scope) core.Node {
+		if popup.remaining > 0 {
+			popup.started = time.Now()
+			popup.timer = time.AfterFunc(popup.remaining, func() { m.cx.Post(func() { m.close(popup) }) })
+			cx.Cleanup(popup.stopTimer)
+		}
+		return notificationCard(cx, content, open, func() { m.close(popup) }, func(entered bool) { m.hover(popup, entered) })
+	})
 }
 
 func (m *MessagePopupManager) close(popup *messagePopup) {
@@ -284,58 +247,101 @@ func primaryDisplay(displays []core.DisplayInfo) core.DisplayInfo {
 	return core.DisplayInfo{}
 }
 
-func messagePopupView(cx *core.Scope, manager *MessagePopupManager, popup *messagePopup, change domain.Change) core.Node {
-	cx.SetTheme(workbenchTheme())
-	colors := ui.ColorsOf(cx)
-	title := fmt.Sprintf("新增%s · %s", itemTypeLabel(change.Item.Type), change.Item.ID)
-	if change.Kind == domain.ChangeStatus {
-		title = fmt.Sprintf("%s状态变化 · %s", itemTypeLabel(change.Item.Type), change.Item.ID)
+type notificationContent struct {
+	id, category, number, title, detail, destination string
+	tone                                             chipTone
+	drawing                                          *core.SVG
+}
+
+func itemNotification(change domain.Change) notificationContent {
+	item := change.Item
+	content := notificationContent{
+		id: item.Key(), category: "新增" + itemTypeLabel(item.Type),
+		title: item.Title, tone: itemTone(item.Type), drawing: popupChecklist, destination: "打开事项详情",
 	}
-	description := fmt.Sprintf("%s\n%s · %s", change.Item.Title, change.Item.Project, change.Item.Status)
-	if change.Kind == domain.ChangeStatus {
-		description += fmt.Sprintf("\n状态变化：%s → %s", change.Old, change.New)
+	if item.ID != "" {
+		content.number = "#" + item.ID
 	}
-	return core.View{
-		TestID: "message-popup-" + change.Item.Key(), Role: core.RoleButton,
-		Label: title + ". " + description,
-		Style: core.Style{
-			FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0),
-			Direction: core.Row, AlignItems: core.AlignStart, Gap: 12, Padding: core.All(14),
-			Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(),
-			CornerRadius: 8, BorderCurve: core.BorderCurveContinuous,
-			Shadows: []core.BoxShadow{ui.Shadow(0, 8, 24, 0, core.RGBA(cloudInk, 0.16))},
-		},
-		OnPress:      func(core.PressEvent) { manager.press(popup, change.Item.Key()) },
-		OnMouseEnter: func(core.MouseEvent) { manager.hover(popup, true) },
-		OnMouseLeave: func(core.MouseEvent) { manager.hover(popup, false) },
-		Children: []core.Node{
-			popupChip(cx, change.Item.Type),
-			core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-				core.Text{Content: title, Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-				core.Text{Content: description, MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			}},
-			ui.IconButton{Icon: lucide.X, Label: "关闭消息", Size: 24, TestID: "close-" + change.Item.Key(), OnPress: func() { manager.close(popup) }},
-		},
+	switch item.Type {
+	case domain.ItemStory:
+		content.drawing = popupBook
+	case domain.ItemBug:
+		content.drawing = popupLens
+	}
+	status := item.Status
+	if change.Kind == domain.ChangeStatus {
+		content.category = itemTypeLabel(item.Type) + "状态变化"
+		if change.New != "" {
+			status = change.New
+		}
+		if change.Old != "" && status != "" {
+			status = change.Old + " → " + status
+		}
+	}
+	content.detail = status
+	if item.Project != "" {
+		if content.detail != "" {
+			content.detail += "  ·  "
+		}
+		content.detail += item.Project
+	}
+	return content
+}
+
+func summaryNotification(changes []domain.Change) notificationContent {
+	added, updated := summarizeCounts(changes)
+	return notificationContent{
+		id: "summary", category: "禅道助手 · 更新汇总", title: fmt.Sprintf("共 %d 条变化", len(changes)),
+		detail: fmt.Sprintf("新增 %d  ·  状态变化 %d", added, updated), destination: "打开工作台",
+		tone: itemTone(domain.ItemTask), drawing: popupMail,
 	}
 }
 
-func popupChip(cx *core.Scope, itemType domain.ItemType) core.Node {
-	tone := itemTone(itemType)
-	icon := lucide.ListTodo
-	switch itemType {
-	case domain.ItemStory:
-		icon = lucide.Bookmark
-	case domain.ItemBug:
-		icon = lucide.Bug
+func notificationCard(cx *core.Scope, content notificationContent, open, close func(), hover func(bool)) core.Node {
+	cx.SetTheme(workbenchTheme())
+	colors := ui.ColorsOf(cx)
+	cardID := "message-popup-" + content.id
+	if content.id == "summary" {
+		cardID = "popup-summary"
 	}
+	titleStyle := ui.TypeTitle.Merge(core.Style{FontFamily: "Microsoft YaHei UI", FontSize: 16, LineHeight: 21, FontWeight: ui.Semibold})
+	meta := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Edges{Right: 22}}, Children: []core.Node{
+		core.Text{Content: content.category, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: "Microsoft YaHei UI", Color: core.RGB(content.tone.ink), FontWeight: ui.Semibold})},
+	}}
+	if content.number != "" {
+		meta.Children = append(meta.Children, core.Text{Content: content.number, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Faint)})
+	}
+	body := core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
+		meta,
+		core.Text{Content: content.title, MaxLines: 2, TestID: "popup-title", Style: titleStyle, StyleFunc: ui.Colored(colors.Text)},
+	}}
+	if content.detail != "" {
+		body.Children = append(body.Children, core.View{Style: core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter}, Children: []core.Node{
+			core.Text{Content: content.detail, TestID: "popup-detail", MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: "Microsoft YaHei UI", FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Muted)},
+			core.Icon{SVG: lucide.ChevronRight(), Style: core.Style{FontSize: 13}, StyleFunc: ui.Colored(colors.Muted)},
+		}})
+	}
+	// The close button is a sibling of the card action so dismissing never opens the item.
 	return core.View{
-		Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 7, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, FlexShrink: 0, BorderWidth: 1},
-		StyleFunc: func() core.Style {
-			return core.Style{Background: core.RGB(tone.fill), BorderColor: core.RGB(tone.line)}
+		Style:        core.Style{FlexGrow: 1, Padding: core.All(4)},
+		OnMouseEnter: func(core.MouseEvent) { hover(true) }, OnMouseLeave: func(core.MouseEvent) { hover(false) },
+		Children: []core.Node{
+			core.View{TestID: cardID, Role: core.RoleButton,
+				Label:   strings.TrimSpace(strings.Join([]string{content.category, content.number, content.title, content.detail, content.destination}, " ")),
+				OnPress: func(core.PressEvent) { open() },
+				Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 13,
+					Padding: core.Edges{Left: 10, Right: 12, Top: 8, Bottom: 8}, CornerRadius: 16, BorderCurve: core.BorderCurveContinuous,
+					Background: colors.Surface(), Gradients: []core.Gradient{core.LinearGradient(110, core.RGBA(content.tone.fill, 0.62), core.RGBA(cloudSurface, 0))},
+					BorderWidth: 1, BorderColor: core.RGB(content.tone.line), Shadows: []core.BoxShadow{ui.Shadow(0, 2, 4, 0, core.RGBA(cloudInk, 0.12))},
+				},
+				Children: []core.Node{
+					illustration("popup-art", content.drawing, 80, 92),
+					body,
+				},
+			},
+			core.View{Style: core.Style{Position: core.Absolute, Top: core.Pt(8), Right: core.Pt(8)}, Children: []core.Node{
+				ui.IconButton{Icon: lucide.X, Label: "关闭消息", Size: 24, IconSize: 13, Tint: colors.Muted, TestID: "close-" + content.id, OnPress: close},
+			}},
 		},
-		Children: []core.Node{core.Icon{
-			SVG: icon(), Label: "",
-			Style: core.Style{FontSize: 16}, StyleFunc: func() core.Style { return core.Style{Color: core.RGB(tone.ink)} },
-		}},
 	}
 }

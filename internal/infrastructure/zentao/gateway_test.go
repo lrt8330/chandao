@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,6 +82,9 @@ func (f *fakeZentao) serveAPI(t *testing.T, w http.ResponseWriter, r *http.Reque
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/biz/api.php/v1/"), "/")
 	plural := parts[0]
+	if !f.forceV22API && len(parts) == 2 && plural == "my" {
+		plural = parts[1]
+	}
 	if len(parts) == 3 && r.Method == http.MethodGet { // 动作路由探活：GET 不应写数据
 		if f.noActionRoute || parts[0] != "tasks" || parts[2] != "start" {
 			http.NotFound(w, r)
@@ -157,7 +162,7 @@ func (f *fakeZentao) serveAPI(t *testing.T, w http.ResponseWriter, r *http.Reque
 	}
 	w.Header().Set("Content-Type", "application/json")
 	if plural != "tasks" {
-		fmt.Fprint(w, `{"data":[]}`)
+		fmt.Fprint(w, `{"total":0,"data":[]}`)
 		return
 	}
 	fmt.Fprint(w, fmt.Sprintf(`{"data":{"tasks":[%s]}}`, f.taskJSON()))
@@ -261,7 +266,7 @@ func TestGatewayUsesZentao22AssignedAPIs(t *testing.T) {
 	for _, item := range items {
 		keys = append(keys, item.Key())
 	}
-	want := []string{"task:1", "bug:3", "story:5"}
+	want := []string{"bug:3", "story:5", "task:1"}
 	if strings.Join(keys, ",") != strings.Join(want, ",") {
 		t.Fatalf("item keys = %v, want %v", keys, want)
 	}
@@ -359,18 +364,19 @@ func TestGatewayFallsBackWhenTokenDisabled(t *testing.T) {
 // 列表不接受排序 / 返回别人的指派：都不能用于增量，必须回退网页。
 func TestGatewayFallsBackWhenAPIListsUnusable(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		fake *fakeZentao
+		name     string
+		fake     *fakeZentao
+		wantMode string
 	}{
-		{"lists missing", &fakeZentao{disableLists: true}},
-		{"not sorted", &fakeZentao{ascendingEdit: true}},
-		{"other assignee", &fakeZentao{wrongAccount: true}},
-		{"catalog too large", &fakeZentao{forceV22API: true, hugeCatalog: true}},
+		{"lists missing", &fakeZentao{disableLists: true}, ModeWeb},
+		{"not sorted", &fakeZentao{ascendingEdit: true}, ModeHybrid},
+		{"other assignee", &fakeZentao{wrongAccount: true}, ModeHybrid},
+		{"catalog too large", &fakeZentao{forceV22API: true, hugeCatalog: true}, ModeHybrid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := startAPIGateway(t, tc.fake)
-			if gateway.Mode() != ModeWeb {
-				t.Fatalf("mode = %q, want web", gateway.Mode())
+			if gateway.Mode() != tc.wantMode {
+				t.Fatalf("mode = %q, want %q", gateway.Mode(), tc.wantMode)
 			}
 		})
 	}
@@ -453,5 +459,76 @@ func TestAPIRefreshesExpiredTokenOnce(t *testing.T) {
 	defer mu.Unlock()
 	if tokens != 2 {
 		t.Fatalf("token exchanges = %d, want 2", tokens)
+	}
+}
+
+// A supported category uses its probed route for every read, even when it is
+// the only usable API. A malformed response after login falls back locally.
+func TestGatewayIndependentAssignedRoutes(t *testing.T) {
+	for _, apiKind := range assignedKinds {
+		t.Run(string(apiKind), func(t *testing.T) {
+			ctx := context.Background()
+			fake := &fakeZentao{disableLists: true}
+			base := fake.handler(t)
+			var broken atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/biz/"+apiCandidatePaths(apiKind)[1] {
+					base.ServeHTTP(w, r)
+					return
+				}
+				if broken.Load() {
+					fmt.Fprint(w, `{"total":0,"data":[{"id":1,"title":"wrong user","status":"active","assignedTo":"bob"}]}`)
+					return
+				}
+				if r.URL.Query().Get("assignedTo") != "alice" {
+					t.Error("missing assignedTo filter")
+				}
+				fmt.Fprint(w, `{"total":"1","data":[{"id":31,"title":"API record","status":"active","lastEditedDate":"2026-11-30 08:30:00"}]}`)
+			}))
+			defer server.Close()
+			client, err := New(server.URL+"/biz/", "alice", "secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := OpenGateway(client)
+			if err := g.Login(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if g.Mode() != ModeHybrid || !g.endpoint(apiKind).paged {
+				t.Fatalf("missing partial capability for %s", apiKind)
+			}
+			recent, err := g.FetchRecentItems(ctx, 10)
+			if err != nil || recent.Totals[apiKind] != 1 || len(recent.Items) != 3 {
+				t.Fatalf("recent=%+v err=%v", recent, err)
+			}
+			for _, row := range recent.Items {
+				if (row.Type == apiKind) != (row.ID == "31") {
+					t.Fatalf("wrong route: %+v", row)
+				}
+			}
+			for _, fetch := range []func() ([]domain.Item, error){
+				func() ([]domain.Item, error) { return g.FetchAssignedItems(ctx) },
+				func() ([]domain.Item, error) { return g.FetchAssignedItemsUpdatedSince(ctx, time.Time{}) },
+			} {
+				rows, err := fetch()
+				if err != nil || !slices.ContainsFunc(rows, func(row domain.Item) bool { return row.Key() == string(apiKind)+":31" }) {
+					t.Fatalf("scan=%v err=%v", rows, err)
+				}
+			}
+			page, err := g.FetchAssignedPage(ctx, "", 1, 10)
+			if err != nil || page.Total != 3 || len(page.Items) != 3 {
+				t.Fatalf("combined page=%+v err=%v", page, err)
+			}
+			broken.Store(true)
+			page, err = g.FetchAssignedPage(ctx, apiKind, 1, 10)
+			if err != nil || page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != "9" {
+				t.Fatalf("web fallback=%+v err=%v", page, err)
+			}
+			broken.Store(false)
+			page, err = g.FetchAssignedPage(ctx, apiKind, 1, 10)
+			if err != nil || len(page.Items) != 1 || page.Items[0].ID != "31" {
+				t.Fatalf("API recovery=%+v err=%v", page, err)
+			}
+		})
 	}
 }

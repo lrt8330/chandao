@@ -397,8 +397,8 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					}
 					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter, CornerRadius: 10}, StyleFunc: func() core.Style {
 						return core.Style{
-							Background: colors.Inset(),
-							Gradients:  []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.06))},
+							Background:  colors.Inset(),
+							Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.06))},
 							BorderWidth: 1, BorderColor: core.RGBA(cobaltChipLine, 0.65),
 						}
 					}, Children: []core.Node{
@@ -612,8 +612,8 @@ func loadingState(cx *core.Scope) core.Node {
 		Style:  core.Style{Padding: core.Symmetric(10, 12), Gap: 10, CornerRadius: ui.RadiusControl},
 		StyleFunc: func() core.Style {
 			return core.Style{
-				Background: colors.Inset(),
-				Gradients:  []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.04))},
+				Background:  colors.Inset(),
+				Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.04))},
 				BorderWidth: 1, BorderColor: colors.Border(),
 			}
 		},
@@ -773,6 +773,7 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 	return core.View{
 		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 16, Wrap: core.Wrap},
 		Children: []core.Node{
+			core.Show{When: func() bool { return cx.Env().Window().Width >= 1050 && cx.Env().Window().Height >= 620 }, Then: func(*core.Scope) core.Node { return illustration("workbench-planner", dayPlanner, 117, 57) }},
 			core.View{Style: core.Style{Gap: 5, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
 				monoCap(cx, "禅道助手 · 工作台", colors.Accent),
 				core.Text{

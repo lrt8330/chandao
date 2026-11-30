@@ -88,7 +88,7 @@ func main() {
 				}
 			}
 			if report.Incremental {
-				ok("列表支持按 lastEditedDate 倒序，可用于增量同步")
+				ok("已列出的 API 支持增量扫描，其余类别使用网页")
 			} else {
 				fmt.Println("  ✗ 增量能力不可用；应用会回退网页抓取")
 			}

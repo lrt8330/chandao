@@ -172,7 +172,7 @@ func reportWindowBody(cx *core.Scope, store *notifyhistory.Store, onClose func()
 			// 标题行 + 工具行：范围 tabs、刷新、关闭
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap}, Children: []core.Node{
 				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-					core.Icon{SVG: lucide.ChartLine(), Label: "", Style: core.Style{FontSize: 18}},
+					core.Show{When: func() bool { return cx.Env().Window().Width >= 720 && cx.Env().Window().Height >= 600 }, Then: func(*core.Scope) core.Node { return illustration("report-header-art", reportFolio, 72, 42) }},
 					core.View{Style: core.Style{Gap: 2}, Children: []core.Node{
 						core.Text{Content: "报表", Style: ui.TypeTitle},
 						core.Text{ContentFunc: func() string {

@@ -48,6 +48,17 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 	app.Settle()
 	app.Find("text:示例项目")
 	app.Find("text:进行中")
+
+	app.Find("id:dashboard-planner")
+	app.Resize(420, 760)
+	if app.Exists("id:dashboard-planner") {
+		t.Fatal("narrow dashboard still shows the header illustration")
+	}
+	task := app.Find("id:my-task-count").Bounds()
+	bug := app.Find("id:my-bug-count").Bounds()
+	if bug.Origin.Y < task.Origin.Y+task.Size.Height || bug.Origin.X != task.Origin.X {
+		t.Fatalf("narrow dashboard should put the bug tile below tasks: task=%v bug=%v", task, bug)
+	}
 }
 
 func TestMyDashboardDetailDialogShowsZentaoContent(t *testing.T) {

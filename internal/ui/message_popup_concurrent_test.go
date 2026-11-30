@@ -119,3 +119,29 @@ func TestMessagePopupDisposeStopsQueuedShows(t *testing.T) {
 		t.Fatal("popup shown after Dispose")
 	}
 }
+
+func TestNotificationCardKeepsLongTitleAndCloseActionSeparate(t *testing.T) {
+	item := domain.Item{ID: "108", Type: domain.ItemBug, Title: "很长的事项标题需要换行，仍应给项目名称和状态变化留出空间", Project: "移动客户端"}
+	content := itemNotification(domain.Change{Kind: domain.ChangeStatus, Item: item, Old: "待处理", New: "已解决"})
+	opened, closed := 0, 0
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return notificationCard(cx, content, func() { opened++ }, func() { closed++ }, func(bool) {})
+	}, workbenchTestOptions(nsgotest.Size(messagePopupWidth, messagePopupHeight))...)
+	art := app.Find("id:popup-art").Bounds()
+	title := app.Find("id:popup-title").Bounds()
+	detail := app.Find("id:popup-detail")
+	if title.Size.Height <= 21 || art.Origin.X+art.Size.Width > title.Origin.X || title.Origin.Y+title.Size.Height > detail.Bounds().Origin.Y || detail.Bounds().Origin.Y+detail.Bounds().Size.Height > messagePopupHeight {
+		t.Fatalf("unexpected layout: art=%v title=%v detail=%v", art, title, detail.Bounds())
+	}
+	if detail.Text != "待处理 → 已解决  ·  移动客户端" {
+		t.Fatalf("details: %q", detail.Text)
+	}
+	app.Press("id:close-bug:108")
+	if closed != 1 || opened != 0 {
+		t.Fatalf("dismiss: closed=%d opened=%d", closed, opened)
+	}
+	app.Press("id:message-popup-bug:108")
+	if opened != 1 || closed != 1 {
+		t.Fatalf("open: closed=%d opened=%d", closed, opened)
+	}
+}

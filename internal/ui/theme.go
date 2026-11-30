@@ -11,28 +11,28 @@ import (
 // Light 和 Dark 外观，应用不随系统深色模式变黑。
 // 大数字与代号的字体族在此统一定义，供各视图取用。
 const (
-	cloudCanvas      = 0xF3F6FB
+	cloudCanvas      = 0xEEF2F8
 	cloudSurface     = 0xFFFFFF
-	cloudSoft        = 0xF7FAFE
-	cloudInk         = 0x1F2A3A
-	cloudMuted       = 0x5C6B7D
-	cloudDim         = 0x8B98A8
-	cloudLine        = 0xDCE4F0
-	cloudLineHard    = 0xC5D2E4
-	cobalt           = 0x2563EB
-	cobaltDark       = 0x1D4ED8
-	cobaltSoft       = 0xEDF2FF
-	cobaltChipLine   = 0xC0CEF9
-	cloudSuccess     = 0x2F8F66
+	cloudSoft        = 0xF4F6FA
+	cloudInk         = 0x1C2C47
+	cloudMuted       = 0x495A73
+	cloudDim         = 0x5B6880
+	cloudLine        = 0xD3DCE9
+	cloudLineHard    = 0x99ABC3
+	cobalt           = 0x3558B2
+	cobaltDark       = 0x29478E
+	cobaltSoft       = 0xEAF0FF
+	cobaltChipLine   = 0xAFBFE9
+	cloudSuccess     = 0x216848
 	cloudSuccessSoft = 0xE8F6EF
-	cloudWarning     = 0xB0722F
-	cloudDanger      = 0xC0554A
-	bugInk           = 0xA2483A
-	bugSoftFill      = 0xFBECE6
-	bugSoftLine      = 0xD9AA99
-	storyInk         = 0x1F6B60
-	storySoftFill    = 0xE3F4EF
-	storySoftLine    = 0x97CABE
+	cloudWarning     = 0x875719
+	cloudDanger      = 0xA03E38
+	bugInk           = 0x994536
+	bugSoftFill      = 0xFBEEE7
+	bugSoftLine      = 0xDAB4A6
+	storyInk         = 0x24675C
+	storySoftFill    = 0xE5F3ED
+	storySoftLine    = 0xA2C9BB
 
 	// Serif 是大数字与金额的衬线族；Mono 是 kicker、代号与时间戳的等宽族。
 	Serif = "Georgia, serif"
@@ -69,19 +69,19 @@ func applyWorkbenchPalette(palette *core.Palette) {
 	palette.TextMuted = core.RGB(cloudMuted)
 	palette.Accent = core.RGB(cobalt)
 	palette.AccentHover = core.RGB(cobaltDark)
-	palette.AccentPressed = core.RGB(cobaltDark)
+	palette.AccentPressed = core.RGB(0x20386F)
 	palette.AccentText = core.RGB(cloudSurface)
 	palette.Success = core.RGB(cloudSuccess)
 	palette.Warning = core.RGB(cloudWarning)
 	palette.Danger = core.RGB(cloudDanger)
 	palette.Selection = core.RGBA(cobalt, 0.10)
-	palette.Focus = core.RGBA(cobalt, 0.35)
+	palette.Focus = core.RGBA(cobalt, 0.78)
 	palette.Scrollbar = core.RGB(cloudMuted).Faded(0.24)
 
 	palette.SetColor("inset", core.RGB(cloudSoft))
 	palette.SetColor("raised", core.RGB(cloudSurface))
-	palette.SetColor("field", core.RGB(cloudSoft))
-	palette.SetColor("fieldBorder", core.RGB(cloudLine))
+	palette.SetColor("field", core.RGB(cloudSurface))
+	palette.SetColor("fieldBorder", core.RGB(cloudLineHard))
 	palette.SetColor("line", core.RGB(cloudLine))
 	palette.SetColor("faint", core.RGB(cloudDim))
 	palette.SetColor("accentFill", core.RGB(cobalt))

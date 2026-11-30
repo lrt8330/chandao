@@ -1,12 +1,11 @@
-// 数据通道选择：登录时探测 REST API（换 token、读一页列表、探动作路由），
-// 通过则本次会话读写都走 API；任一项不通过就整体回退网页抓取。探测只做
-// 只读请求，失败不阻断登录。
+// 指派列表按类别和读取方式选择 API 或网页。
 package zentao
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 const (
 	// ModeAPI 表示当前会话通过 REST API 同步。
 	ModeAPI = "api"
-	// ModeHybrid 表示任务走 API，Bug/需求按指派网页分页读取。
+	// ModeHybrid 表示部分读取使用 API，其余使用网页。
 	ModeHybrid = "hybrid"
 	// ModeWeb 表示当前会话回退到网页抓取。
 	ModeWeb = "web"
@@ -37,12 +36,12 @@ type Gateway struct {
 	apiActions map[string]bool
 }
 
-// OpenGateway 构造通道。调用 Login 之前 Mode 为 ModeWeb（尚未探测）。
+// OpenGateway 构造通道。调用 Login 前尚未探测通道。
 func OpenGateway(client *Client) *Gateway {
 	return &Gateway{web: NewService(client), api: newAPIClient(client)}
 }
 
-// Mode 返回本次会话固定的数据通道；探测完成前为空串。
+// Mode 返回本次会话探测到的指派分页通道；探测完成前为空串。
 func (g *Gateway) Mode() string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -56,99 +55,86 @@ func (g *Gateway) Login(ctx context.Context) error {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	endpoints, ok := g.api.probeEndpoints(probeCtx)
-	if !ok {
-		g.mu.Lock()
-		g.mode = ModeWeb
-		g.mu.Unlock()
-		return nil
+	var endpoints map[domain.ItemType]apiEndpoint
+	var actions map[string]bool
+	if err := g.api.exchangeToken(probeCtx); err == nil {
+		endpoints = g.api.probeEndpoints(probeCtx)
+		actions = g.api.probeActions(probeCtx, endpoints)
 	}
-	actions := g.api.probeActions(probeCtx, endpoints)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	mode := ModeWeb
+	if len(endpoints) > 0 {
+		mode = ModeHybrid
+		paged := 0
+		for _, endpoint := range endpoints {
+			if endpoint.paged {
+				paged++
+			}
+		}
+		if paged == len(assignedKinds) {
+			mode = ModeAPI
+		}
+	}
 	g.mu.Lock()
-	g.endpoints = endpoints
-	g.apiActions = actions
-	g.mode = ModeHybrid
+	g.endpoints, g.apiActions, g.mode = endpoints, actions, mode
 	g.mu.Unlock()
 	return nil
 }
 
-func (g *Gateway) ready() (map[domain.ItemType]apiEndpoint, bool) {
+func (g *Gateway) endpoint(kind domain.ItemType) apiEndpoint {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.endpoints, (g.mode == ModeAPI || g.mode == ModeHybrid) && len(g.endpoints) == 3
+	return g.endpoints[kind]
 }
 
-// FetchAssignedItems 优先 API 全量；API 未就绪时用网页。
 func (g *Gateway) FetchAssignedItems(ctx context.Context) ([]domain.Item, error) {
-	endpoints, ok := g.ready()
-	if !ok {
-		return g.web.FetchAssignedItems(ctx)
-	}
-	var items []domain.Item
-	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
-		fetched, err := g.api.fetchPages(ctx, kind, endpoints[kind], nil, apiMaxPages)
-		if err != nil {
-			if errors.Is(err, ErrSnapshotTooLarge) {
-				return nil, application.ErrSnapshotTooLarge
-			}
-			return nil, fmt.Errorf("fetch assigned items: %w", err)
-		}
-		for _, item := range fetched {
-			if domain.Finished(item.Status) {
-				continue
-			}
-			items = append(items, item)
-		}
-	}
-	return items, nil
+	items, err := collectAssigned(ctx, nil, g.fetchAssignedKind)
+	return items, serviceError(err)
 }
 
-// FetchAssignedItemsUpdatedSince 优先 API 增量（含已完结项，供控制器移除索引）。
 func (g *Gateway) FetchAssignedItemsUpdatedSince(ctx context.Context, since time.Time) ([]domain.Item, error) {
-	endpoints, ok := g.ready()
-	if !ok {
-		return g.web.FetchAssignedItemsUpdatedSince(ctx, since)
-	}
-	var items []domain.Item
-	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
-		fetched, err := g.api.fetchPages(ctx, kind, endpoints[kind], &since, incrementalPageBudget)
-		if err != nil {
-			if errors.Is(err, ErrSnapshotTooLarge) {
-				return nil, application.ErrSnapshotTooLarge
-			}
-			if errors.Is(err, ErrPageLimitExceeded) {
-				return nil, application.ErrIncrementalBudgetExceeded
-			}
-			return nil, fmt.Errorf("fetch updated items: %w", err)
+	items, err := collectAssigned(ctx, &since, g.fetchAssignedKind)
+	return items, serviceError(err)
+}
+
+func (g *Gateway) fetchAssignedKind(ctx context.Context, kind domain.ItemType, since *time.Time) ([]domain.Item, error) {
+	if endpoint := g.endpoint(kind); endpoint.path != "" {
+		budget := apiMaxPages
+		if since != nil {
+			budget = incrementalPageBudget
 		}
-		items = append(items, fetched...)
+		rows, err := g.api.fetchPages(ctx, kind, endpoint, since, budget)
+		if err == nil {
+			if since == nil {
+				rows = slices.DeleteFunc(rows, func(item domain.Item) bool { return domain.Finished(item.Status) })
+			}
+			return rows, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, ErrSnapshotTooLarge) {
+			return nil, err
+		}
+		if since != nil && errors.Is(err, ErrPageLimitExceeded) {
+			return nil, application.ErrIncrementalBudgetExceeded
+		}
 	}
-	return items, nil
+	return g.web.fetchAssignedKind(ctx, kind, since)
 }
 
 // FetchRecentItems keeps polling bounded to the newest records per type.
 func (g *Gateway) FetchRecentItems(ctx context.Context, limit int) (application.RecentItems, error) {
 	result := application.RecentItems{Totals: make(map[domain.ItemType]int)}
-	endpoints, apiReady := g.ready()
-	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
-		var items []domain.Item
-		var total int
-		var err error
-		if kind == domain.ItemTask && apiReady {
-			items, total, err = g.api.fetchTaskPage(ctx, 1, limit, apiOrderValue)
-		} else {
-			items, total, err = g.web.fetchAssignedPage(ctx, kind, 1, limit, apiOrderValue)
-		}
-		if err != nil {
-			if kind == domain.ItemTask && apiReady && endpoints[kind].search {
-				items, total, err = g.web.fetchAssignedPage(ctx, kind, 1, limit, apiOrderValue)
-			}
-		}
+	for _, kind := range assignedKinds {
+		page, err := g.readPage(ctx, kind, 1, limit, apiOrderValue)
 		if err != nil {
 			return application.RecentItems{}, fmt.Errorf("fetch recent %s: %w", kind, serviceError(err))
 		}
-		result.Items = append(result.Items, items...)
-		result.Totals[kind] = total
+		result.Items = append(result.Items, page.Items...)
+		result.Totals[kind] = page.Total
 	}
 	return result, nil
 }
@@ -160,14 +146,14 @@ func (g *Gateway) FetchAssignedPage(ctx context.Context, kind domain.ItemType, p
 		return application.ItemPage{}, fmt.Errorf("invalid page request: page=%d size=%d", page, pageSize)
 	}
 	if kind != "" {
-		return g.fetchTypePage(ctx, kind, page, pageSize)
+		return g.readPage(ctx, kind, page, pageSize, "id_desc")
 	}
 	totals, err := g.fetchTotals(ctx)
 	if err != nil {
 		return application.ItemPage{}, err
 	}
 	return pageAcrossTypes(totals, page, pageSize, func(kind domain.ItemType, localPage, size int) (application.ItemPage, error) {
-		return g.fetchTypePage(ctx, kind, localPage, size)
+		return g.readPage(ctx, kind, localPage, size, "id_desc")
 	})
 }
 
@@ -207,15 +193,17 @@ func pageAcrossTypes(totals map[domain.ItemType]int, page, pageSize int, fetch f
 	return application.ItemPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
-func (g *Gateway) fetchTypePage(ctx context.Context, kind domain.ItemType, page, pageSize int) (application.ItemPage, error) {
-	_, apiReady := g.ready()
-	if kind == domain.ItemTask && apiReady {
-		items, total, err := g.api.fetchTaskPage(ctx, page, pageSize, "id_desc")
+func (g *Gateway) readPage(ctx context.Context, kind domain.ItemType, page, pageSize int, order string) (application.ItemPage, error) {
+	if endpoint := g.endpoint(kind); endpoint.paged {
+		items, total, err := g.api.fetchPage(ctx, kind, endpoint, page, pageSize, order)
 		if err == nil {
 			return application.ItemPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 		}
+		if ctx.Err() != nil {
+			return application.ItemPage{}, ctx.Err()
+		}
 	}
-	items, total, err := g.web.fetchAssignedPage(ctx, kind, page, pageSize, "id_desc")
+	items, total, err := g.web.fetchAssignedPage(ctx, kind, page, pageSize, order)
 	if err != nil {
 		return application.ItemPage{}, err
 	}
@@ -225,7 +213,7 @@ func (g *Gateway) fetchTypePage(ctx context.Context, kind domain.ItemType, page,
 func (g *Gateway) fetchTotals(ctx context.Context) (map[domain.ItemType]int, error) {
 	totals := make(map[domain.ItemType]int)
 	for _, kind := range []domain.ItemType{domain.ItemBug, domain.ItemStory, domain.ItemTask} {
-		page, err := g.fetchTypePage(ctx, kind, 1, 1)
+		page, err := g.readPage(ctx, kind, 1, 1, "id_desc")
 		if err != nil {
 			return nil, err
 		}
@@ -304,8 +292,8 @@ func ProbeAPI(ctx context.Context, client *Client) APIReport {
 		return report
 	}
 	report.TokenOK = true
-	endpoints, ok := api.probeEndpoints(ctx)
-	if !ok {
+	endpoints := api.probeEndpoints(ctx)
+	if len(endpoints) == 0 {
 		report.Err = "指派列表端点校验未通过（字段、指派过滤或排序不符合增量要求）"
 		return report
 	}

@@ -39,6 +39,8 @@ type WorkbenchData struct {
 	// SyncMode 是本次登录固定下来的数据通道：api / hybrid / web；空串表示尚未探测。
 	SyncMode string
 	Agent    application.AgentSettings
+	// CLI 是「CLI 自动处理」配置；默认关闭。
+	CLI application.CLISettings
 	// StartupLaunch 开机启动（读取系统实际生效状态）。
 	StartupLaunch bool
 	// AgentRuns 最近的智能体运行记录（时间倒序，至多 20 条）。
@@ -118,6 +120,10 @@ type WorkbenchProps struct {
 	OnDispatchAgent func(item domain.Item, done func(message string))
 	// OnAgentSettings 保存「交给桌面智能体」的配置。
 	OnAgentSettings func(agent application.AgentSettings)
+	// OnCLISettings 保存「CLI 自动处理」的配置。
+	OnCLISettings func(cli application.CLISettings)
+	// OnTestCLI 用草稿配置试跑一次 CLI；done 收到输出或错误说明。
+	OnTestCLI func(cli application.CLISettings, done func(output string, errMessage string))
 	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
 	OnImportAgentResult func(done func(message string))
 	// OnWriteBackComment 把最近一次运行的回报写回对应禅道事项备注。

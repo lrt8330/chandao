@@ -16,6 +16,7 @@ import (
 
 	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentcli"
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
 	"chandao/zentaotray/internal/infrastructure/applock"
 	"chandao/zentaotray/internal/infrastructure/applog"
@@ -888,6 +889,76 @@ func (r *workbenchRuntime) updateSettings(pollSeconds int, notificationsEnabled 
 	}()
 }
 
+// updateCLISettings 保存「CLI 自动处理」配置。
+func (r *workbenchRuntime) updateCLISettings(cli application.CLISettings) {
+	go func() {
+		r.opMu.Lock()
+		defer r.opMu.Unlock()
+
+		controller, generation, _, ok := r.currentController()
+		if !ok {
+			r.postError("请先登录后再保存 CLI 配置。", false)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		defer cancel()
+		if err := controller.UpdateCLISettings(ctx, cli); err != nil {
+			r.cx.Post(func() {
+				if !r.isCurrent(generation) {
+					return
+				}
+				r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+					data.ErrorMessage = "CLI 配置保存失败，请检查可执行文件、模型与超时取值。"
+					return data
+				})
+			})
+			return
+		}
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.CLI = cli
+				return data
+			})
+		})
+	}()
+}
+
+// testCLI 用草稿配置跑一次 CLI 自检，把命令与输出交回界面。
+func (r *workbenchRuntime) testCLI(cli application.CLISettings, done func(string, string)) {
+	if done == nil {
+		return
+	}
+	go func() {
+		defer r.guardPanic("CLI 自检")
+		spec, ok := agentcli.SpecFor(agentcli.Kind(cli.Client))
+		if !ok {
+			r.cx.Post(func() { done("", "请先选择 CLI（workbuddy / zcode / qoder）") })
+			return
+		}
+		timeout := time.Duration(cli.TimeoutMinutes) * time.Minute
+		if timeout <= 0 || timeout > 2*time.Minute {
+			// 自检不需要等满生产超时。
+			timeout = 2 * time.Minute
+		}
+		result, err := (agentcli.Runner{}).Run(r.ctx, spec, agentcli.Options{
+			ExePath: cli.ExePath, Args: cli.Args, Model: cli.Model,
+			Thinking: cli.Thinking, Context: cli.Context, Timeout: timeout,
+		}, "这是一次连通性自检：请只回复 CLI OK，不要执行任何命令。", "")
+		output := result.Command + "\n\n" + strings.TrimSpace(result.Stdout)
+		message := ""
+		if err != nil {
+			message = userMessage(err)
+			if result.Stderr != "" {
+				output += "\n\n[stderr]\n" + strings.TrimSpace(result.Stderr)
+			}
+		}
+		r.cx.Post(func() { done(output, message) })
+	}()
+}
+
 func (r *workbenchRuntime) updateAgentSettings(agent application.AgentSettings) {
 	go func() {
 		r.opMu.Lock()
@@ -1540,6 +1611,7 @@ func applyRefresh(current ui.WorkbenchData, account string, result application.R
 	current.NotificationsEnabled = result.Snapshot.NotificationsEnabled
 	current.PopupSeconds = result.Snapshot.PopupSeconds
 	current.Agent = result.Snapshot.Agent
+	current.CLI = result.Snapshot.CLI
 	return current
 }
 

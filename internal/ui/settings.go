@@ -22,6 +22,7 @@ const (
 	popupErrorText   = "消息弹窗保留时间必须是 0 到 60 之间的整数"
 	baseURLErrorText = "请输入有效的禅道服务地址。"
 	agentErrorText   = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
+	cliErrorText     = "CLI 配置不完整：请选择 CLI，超时 1-240 分钟，重做次数 0-5"
 )
 
 // sendKeyText 空发送键按 enter 展示。
@@ -100,6 +101,14 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	projectNames := core.NewSignalFunc(cx, []string{}, nil)
 	newProjectName := core.NewSignal(cx, "")
 	newProjectPath := core.NewSignal(cx, "")
+	// 未设置过重做次数（0）按默认 2 次展示；0 表示不重做时用户显式填 0 会
+	// 被这里当成默认，因此保存时以输入框为准、只在空白时回落。
+	cliRetriesText := func(times int) string {
+		if times < 0 || times > 5 {
+			return "2"
+		}
+		return strconv.Itoa(times)
+	}
 	// 未设置过超时（0）按默认 30 分钟展示与保存。
 	timeoutText := func(minutes int) string {
 		if minutes <= 0 {
@@ -108,6 +117,43 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		return strconv.Itoa(minutes)
 	}
 	agentTimeout := core.NewSignal(cx, timeoutText(props.data().Agent.TimeoutMinutes))
+	// CLI 自动处理：草稿态与已保存值分开，保存前可以「试运行」验证。
+	cliEnabled := core.NewSignal(cx, props.data().CLI.Enabled)
+	cliClientValue := props.data().CLI.Client
+	if cliClientValue == "" {
+		cliClientValue = "zcode"
+	}
+	cliClient := core.NewSignal(cx, cliClientValue)
+	cliExe := core.NewSignal(cx, props.data().CLI.ExePath)
+	cliModel := core.NewSignal(cx, props.data().CLI.Model)
+	cliThinking := core.NewSignal(cx, props.data().CLI.Thinking)
+	cliContext := core.NewSignal(cx, props.data().CLI.Context)
+	cliTimeout := core.NewSignal(cx, timeoutText(props.data().CLI.TimeoutMinutes))
+	cliRetries := core.NewSignal(cx, cliRetriesText(props.data().CLI.MaxRetries))
+	cliAutoProjects := core.NewSignal(cx, strings.Join(props.data().CLI.AutoProjects, "，"))
+	cliTestOutput := core.NewSignal(cx, "")
+	cliTestError := core.NewSignal(cx, "")
+	cliDraft := func() application.CLISettings {
+		minutes, err := strconv.Atoi(strings.TrimSpace(cliTimeout.Get()))
+		if err != nil || minutes < 1 || minutes > 240 {
+			minutes = 30
+		}
+		retries, err := strconv.Atoi(strings.TrimSpace(cliRetries.Get()))
+		if err != nil || retries < 0 || retries > 5 {
+			retries = 2
+		}
+		return application.CLISettings{
+			Enabled:        cliEnabled.Get(),
+			Client:         strings.ToLower(strings.TrimSpace(cliClient.Get())),
+			ExePath:        strings.TrimSpace(cliExe.Get()),
+			Model:          strings.TrimSpace(cliModel.Get()),
+			Thinking:       strings.TrimSpace(cliThinking.Get()),
+			Context:        strings.TrimSpace(cliContext.Get()),
+			TimeoutMinutes: minutes,
+			MaxRetries:     retries,
+			AutoProjects:   splitProjects(cliAutoProjects.Get()),
+		}
+	}
 	close := func() { open.Set(false) }
 	save := func() {
 		seconds, err := strconv.Atoi(strings.TrimSpace(pollText.Get()))
@@ -147,6 +193,19 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			}
 			if props.OnSettings != nil {
 				props.OnSettings(seconds, notifications.Get(), popupSeconds)
+			}
+			if draft := cliDraft(); true {
+				if draft.Enabled && draft.Client == "" {
+					validationError.Set(cliErrorText)
+					return
+				}
+				if err := draft.Validate(); err != nil {
+					validationError.Set(cliErrorText)
+					return
+				}
+				if props.OnCLISettings != nil {
+					props.OnCLISettings(draft)
+				}
 			}
 			if props.OnAgentSettings != nil {
 				props.OnAgentSettings(application.AgentSettings{
@@ -226,6 +285,15 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		agentMode.Set(modeText(data.Agent.Mode))
 		agentSendKey.Set(sendKeyText(data.Agent.SendKey))
 		agentTimeout.Set(timeoutText(data.Agent.TimeoutMinutes))
+		cliEnabled.Set(data.CLI.Enabled)
+		cliClient.Set(defaultCLIClient(data.CLI.Client))
+		cliExe.Set(data.CLI.ExePath)
+		cliModel.Set(data.CLI.Model)
+		cliThinking.Set(data.CLI.Thinking)
+		cliContext.Set(data.CLI.Context)
+		cliTimeout.Set(timeoutText(data.CLI.TimeoutMinutes))
+		cliRetries.Set(cliRetriesText(data.CLI.MaxRetries))
+		cliAutoProjects.Set(strings.Join(data.CLI.AutoProjects, "，"))
 		seedPaths = make(map[string]string, len(data.Agent.ProjectPaths))
 		for name, path := range data.Agent.ProjectPaths {
 			if name = strings.TrimSpace(name); name != "" {
@@ -473,6 +541,57 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						}},
 					}),
 					settingsGroup(cx, []core.Node{
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
+							ui.Switch{Label: "启用 CLI 自动处理", TestID: "cli-enabled", Checked: cliEnabled.Get, OnChange: cliEnabled.Set},
+							core.Text{Content: "启用 CLI 自动处理（实验）", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						}},
+						core.Text{Content: "发现待办后调用智能体命令行版本：分诊 → 直接修或出方案 → 审核 → 写回禅道。默认关闭；只有下面列出的项目跳过方案审核、全自动执行。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						ui.Tabs[string]{
+							Label: "CLI", Value: cliClient.Get, OnChange: cliClient.Set,
+							Options: []ui.Option[string]{
+								{Value: "workbuddy", Label: "WorkBuddy CLI", TestID: "cli-client-workbuddy"},
+								{Value: "zcode", Label: "ZCode CLI", TestID: "cli-client-zcode"},
+								{Value: "qoder", Label: "Qoder CLI", TestID: "cli-client-qoder"},
+							},
+						},
+						ui.Input{TestID: "cli-exe", Placeholder: "可执行文件，如 zcode（留空则用 PATH 里的同名命令）", Value: cliExe.Get, OnChange: cliExe.Set},
+						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
+							ui.Input{TestID: "cli-model", Placeholder: "模型（留空用 CLI 默认）", Value: cliModel.Get, OnChange: cliModel.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+							ui.Input{TestID: "cli-thinking", Placeholder: "思考级别 low/medium/high", Value: cliThinking.Get, OnChange: cliThinking.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+							ui.Input{TestID: "cli-context", Placeholder: "上下文（留空用默认）", Value: cliContext.Get, OnChange: cliContext.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+						}},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
+							core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
+								ui.Input{TestID: "cli-timeout", Placeholder: "超时 30", Value: cliTimeout.Get, OnChange: cliTimeout.Set},
+							}},
+							core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
+								ui.Input{TestID: "cli-retries", Placeholder: "重做 2", Value: cliRetries.Get, OnChange: cliRetries.Set},
+							}},
+							core.Text{Content: "分钟 / 审核不通过时最多重做次数", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						}},
+						ui.Input{TestID: "cli-auto-projects", Placeholder: "全自动项目，逗号分隔（如 智慧停车云平台，数智通道机）", Value: cliAutoProjects.Get, OnChange: cliAutoProjects.Set},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{
+							ui.Button{Text: "试运行 CLI", TestID: "test-cli", Variant: ui.ButtonOutline, OnPress: func() {
+								cliTestOutput.Set("")
+								cliTestError.Set("正在运行…")
+								if props.OnTestCLI == nil {
+									cliTestError.Set("当前版本不支持 CLI 自检")
+									return
+								}
+								props.OnTestCLI(cliDraft(), func(output, message string) {
+									cliTestOutput.Set(output)
+									cliTestError.Set(message)
+								})
+							}},
+							core.Text{TestID: "cli-test-status", ContentFunc: func() string { return cliTestError.Get() },
+								MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)},
+						}},
+						core.Show{When: func() bool { return strings.TrimSpace(cliTestOutput.Get()) != "" }, Then: func(cx *core.Scope) core.Node {
+							return core.Text{TestID: "cli-test-output", Content: cliTestOutput.Get(), Selectable: core.SelectableOn,
+								Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)}
+						}},
+					}),
+					settingsGroup(cx, []core.Node{
 						core.Text{Content: "项目代码路径", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 						core.Text{Content: "每个禅道项目对应一个本地代码目录；调度时在该目录新建智能体会话。未配置的项目回退到项目根路径下的同名目录。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 						core.Dynamic(func(cx *core.Scope) core.Node {
@@ -585,4 +704,38 @@ func settingsError(cx *core.Scope, message func() string, testID string) core.No
 		},
 		Children: []core.Node{core.Text{ContentFunc: message, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Danger)}},
 	}
+}
+
+// defaultCLIClient 给界面一个默认选中项，不改动已保存的配置。
+func defaultCLIClient(client string) string {
+	if strings.TrimSpace(client) == "" {
+		return "zcode"
+	}
+	return client
+}
+
+// splitProjects 把「项目A，项目B」这类输入拆成项目名列表，中英文逗号、
+// 分号与换行都算分隔符。
+func splitProjects(raw string) []string {
+	fields := strings.FieldsFunc(raw, func(r rune) bool {
+		switch r {
+		case ',', '，', ';', '；', '\n', '\r', ' ':
+			return true
+		}
+		return false
+	})
+	projects := make([]string, 0, len(fields))
+	seen := make(map[string]struct{}, len(fields))
+	for _, field := range fields {
+		name := strings.TrimSpace(field)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		projects = append(projects, name)
+	}
+	return projects
 }

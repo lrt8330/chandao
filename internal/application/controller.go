@@ -130,6 +130,23 @@ func (c *Controller) UpdateAgentSettings(ctx context.Context, agent AgentSetting
 	return nil
 }
 
+// UpdateCLISettings 保存「CLI 自动处理」配置；校验失败不落盘。
+func (c *Controller) UpdateCLISettings(ctx context.Context, cli CLISettings) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	snapshot := c.snapshot
+	snapshot.CLI = cli
+	if err := snapshot.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidSettings, err)
+	}
+	if err := c.store.Save(ctx, snapshot); err != nil {
+		return fmt.Errorf("%w: save cli settings: %w", ErrStateSave, err)
+	}
+	c.snapshot = snapshot
+	return nil
+}
+
 // Start begins an immediate refresh followed by polling until stopped.
 func (c *Controller) Start(ctx context.Context, onResult func(RefreshResult), onError func(error)) {
 	c.start(ctx, true, onResult, onError)

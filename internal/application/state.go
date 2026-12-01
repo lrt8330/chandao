@@ -2,6 +2,7 @@ package application
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"chandao/zentaotray/internal/domain"
@@ -95,6 +96,7 @@ type Snapshot struct {
 	Initialized          bool                    `json:"initialized"`
 	LastReconcile        time.Time               `json:"lastReconcile"`
 	Agent                AgentSettings           `json:"agent"`
+	CLI                  CLISettings             `json:"cli"`
 	PendingNotifications []PendingNotification   `json:"pendingNotifications,omitempty"`
 }
 
@@ -114,7 +116,73 @@ func (s Snapshot) Validate() error {
 	if err := s.Agent.Validate(); err != nil {
 		return err
 	}
+	if err := s.CLI.Validate(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// CLISettings 是「CLI 自动处理」的配置：发现待办后调用桌面智能体的命令行
+// 版本执行、审核，通过后写回禅道。默认关闭，只有 AutoProjects 里的项目才
+// 跳过方案审核全自动跑。
+type CLISettings struct {
+	Enabled bool   `json:"enabled"`
+	Client  string `json:"client"` // "" 未配置 / workbuddy / zcode / qoder
+	ExePath string `json:"exePath"`
+	// Args 覆盖内置参数模板；空表示用 agentcli.Specs() 的默认模板。
+	Args     []string `json:"args,omitempty"`
+	Model    string   `json:"model"`
+	Thinking string   `json:"thinking"`
+	Context  string   `json:"context"`
+	// ReviewModel 是审核那一步用的模型，留空与 Model 相同。
+	ReviewModel    string   `json:"reviewModel,omitempty"`
+	TimeoutMinutes int      `json:"timeoutMinutes"`
+	MaxRetries     int      `json:"maxRetries"`
+	AutoProjects   []string `json:"autoProjects,omitempty"`
+}
+
+// Validate 检查 CLI 配置；未启用且未配置时不校验其余字段。
+func (c CLISettings) Validate() error {
+	switch c.Client {
+	case "", "workbuddy", "zcode", "qoder":
+	default:
+		return fmt.Errorf("CLI 只能是 workbuddy、zcode 或 qoder，收到 %q", c.Client)
+	}
+	if c.TimeoutMinutes < 0 || c.TimeoutMinutes > 240 {
+		return fmt.Errorf("CLI 超时必须是 0 到 240 分钟，收到 %d", c.TimeoutMinutes)
+	}
+	if c.MaxRetries < 0 || c.MaxRetries > 5 {
+		return fmt.Errorf("审核重做次数必须是 0 到 5，收到 %d", c.MaxRetries)
+	}
+	return nil
+}
+
+// Normalized 返回补齐默认值的副本：超时默认 30 分钟、重做默认 2 次。
+func (c CLISettings) Normalized() CLISettings {
+	if c.TimeoutMinutes <= 0 {
+		c.TimeoutMinutes = 30
+	}
+	if c.MaxRetries < 0 {
+		c.MaxRetries = 0
+	}
+	if c.MaxRetries == 0 {
+		c.MaxRetries = 2
+	}
+	return c
+}
+
+// AutoProject 判断某个禅道项目是否允许跳过方案审核、全自动执行。
+func (c CLISettings) AutoProject(project string) bool {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return false
+	}
+	for _, name := range c.AutoProjects {
+		if strings.EqualFold(strings.TrimSpace(name), project) {
+			return true
+		}
+	}
+	return false
 }
 
 // DefaultSnapshot returns the settings for a first run.

@@ -81,6 +81,8 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnRunItemAction:     runtime.runItemAction,
 				OnDispatchAgent:     runtime.dispatchAgent,
 				OnAgentSettings:     runtime.updateAgentSettings,
+				OnCLISettings:       runtime.updateCLISettings,
+				OnTestCLI:           runtime.testCLI,
 				OnAutoStart:         runtime.updateAutoStart,
 				OnImportAgentResult: runtime.importAgentResult,
 				OnWriteBackComment:  runtime.writeBackComment,

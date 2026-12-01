@@ -1,0 +1,360 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"chandao/zentaotray/internal/autoflow"
+	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentcli"
+	"chandao/zentaotray/internal/ui"
+)
+
+// cliFlowState 保存所有自动处理记录与单并发控制。
+type cliFlowState struct {
+	mu      sync.Mutex
+	records map[string]autoflow.Record // itemKey → 最近一条记录
+	running bool
+}
+
+func (s *cliFlowState) snapshot() []autoflow.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	records := make([]autoflow.Record, 0, len(s.records))
+	for _, record := range s.records {
+		records = append(records, record)
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].UpdatedAt.After(records[j].UpdatedAt) })
+	return records
+}
+
+func (s *cliFlowState) get(key string) (autoflow.Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.records[key]
+	return record, ok
+}
+
+func (s *cliFlowState) put(record autoflow.Record) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.records == nil {
+		s.records = make(map[string]autoflow.Record)
+	}
+	s.records[record.ItemKey] = record
+}
+
+func (s *cliFlowState) busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.running
+}
+
+func (s *cliFlowState) setRunning(value bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.running = value
+}
+
+// cliRoot 是自动处理记录目录。
+func (r *workbenchRuntime) cliRoot() string {
+	return filepath.Join(r.dataDir, "auto")
+}
+
+// loadCLIFlows 在启动时把未完成的记录读回内存，界面才有历史可看。
+func (r *workbenchRuntime) loadCLIFlows() {
+	root := r.cliRoot()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		runs, err := os.ReadDir(filepath.Join(root, entry.Name()))
+		if err != nil {
+			continue
+		}
+		for _, run := range runs {
+			if !run.IsDir() {
+				continue
+			}
+			path := filepath.Join(root, entry.Name(), run.Name(), "flow.json")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			var record autoflow.Record
+			if err := json.Unmarshal(data, &record); err != nil || record.ItemKey == "" {
+				continue
+			}
+			// 同一事项只保留最新一条。
+			if existing, ok := r.cliFlows.get(record.ItemKey); ok && existing.UpdatedAt.After(record.UpdatedAt) {
+				continue
+			}
+			r.cliFlows.put(record)
+		}
+	}
+	r.publishCLIFlows()
+}
+
+// publishCLIFlows 把记录推给界面。
+func (r *workbenchRuntime) publishCLIFlows() {
+	records := r.cliFlows.snapshot()
+	views := make([]ui.CLIFlowView, 0, len(records))
+	for _, record := range records {
+		views = append(views, ui.CLIFlowView{
+			ItemKey:    record.ItemKey,
+			Title:      record.Title,
+			Project:    record.Project,
+			Stage:      string(record.Stage),
+			StageLabel: cliStageLabel(record.Stage),
+			Complexity: record.Complexity,
+			Plan:       record.Plan,
+			Result:     record.Result,
+			Review:     record.Review,
+			Attempts:   record.Attempts,
+			Error:      record.Error,
+			UpdatedAt:  record.UpdatedAt,
+		})
+	}
+	r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+		data.CLIFlows = views
+		return data
+	})
+}
+
+func cliStageLabel(stage autoflow.Stage) string {
+	switch stage {
+	case autoflow.StageTriaging:
+		return "分诊中"
+	case autoflow.StagePlanReview:
+		return "待审方案"
+	case autoflow.StageExecuting:
+		return "执行中"
+	case autoflow.StageReviewing:
+		return "审核中"
+	case autoflow.StageDone:
+		return "已完成"
+	case autoflow.StageRejected:
+		return "方案已驳回"
+	case autoflow.StageFailed:
+		return "失败"
+	}
+	return string(stage)
+}
+
+// cliConfig 把保存的 CLISettings 变成一次流程的运行参数。
+func (r *workbenchRuntime) cliConfig(item domain.Item) (autoflow.Config, error) {
+	settings := r.data.Get()
+	cli := settings.CLI
+	if !cli.Enabled {
+		return autoflow.Config{}, errors.New("CLI 自动处理未启用")
+	}
+	spec, ok := agentcli.SpecFor(agentcli.Kind(cli.Client))
+	if !ok {
+		return autoflow.Config{}, errors.New("请先在设置里选择 CLI（workbuddy / zcode / qoder）")
+	}
+	normalized := cli.Normalized()
+	options := agentcli.Options{
+		ExePath: cli.ExePath, Args: cli.Args, Model: cli.Model,
+		Thinking: cli.Thinking, Context: cli.Context,
+		Timeout: time.Duration(normalized.TimeoutMinutes) * time.Minute,
+	}
+	review := options
+	if strings.TrimSpace(cli.ReviewModel) != "" {
+		review.Model = strings.TrimSpace(cli.ReviewModel)
+	}
+	return autoflow.Config{
+		Spec:          spec,
+		Options:       options,
+		ReviewOptions: review,
+		MaxRetries:    normalized.MaxRetries,
+		Auto:          cli.AutoProject(item.Project),
+		Workdir:       r.cliWorkdir(settings, item.Project),
+		Root:          r.cliRoot(),
+	}, nil
+}
+
+// cliWorkdir 找项目的本地代码目录：优先项目对照表，其次项目根路径下的同名目录。
+func (r *workbenchRuntime) cliWorkdir(settings ui.WorkbenchData, project string) string {
+	if path := strings.TrimSpace(settings.Agent.ProjectPaths[project]); path != "" {
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			return path
+		}
+	}
+	root := strings.TrimSpace(settings.Agent.ProjectsDir)
+	if root == "" || strings.TrimSpace(project) == "" {
+		return ""
+	}
+	candidate := filepath.Join(root, project)
+	if info, err := os.Stat(candidate); err == nil && info.IsDir() {
+		return candidate
+	}
+	return ""
+}
+
+// newFlow 组装一条流程，阶段变化时刷新界面。
+func (r *workbenchRuntime) newFlow(config autoflow.Config, gateway autoflow.Gateway) *autoflow.Flow {
+	return &autoflow.Flow{
+		Gateway: gateway, Runner: agentcli.Runner{}, Config: config,
+		OnUpdate: func(record autoflow.Record) {
+			r.cliFlows.put(record)
+			r.cx.Post(func() { r.publishCLIFlows() })
+		},
+	}
+}
+
+// startCLIFlow 手动把一条事项交给 CLI 流程。
+func (r *workbenchRuntime) startCLIFlow(item domain.Item) {
+	go func() {
+		defer r.guardPanic("CLI 自动处理")
+		r.runCLIFlow(item, false)
+	}()
+}
+
+// runCLIFlow 跑一条流程；manual 为 true 表示用户手动触发（不受自动开关限制）。
+func (r *workbenchRuntime) runCLIFlow(item domain.Item, manual bool) {
+	if r.cliFlows.busy() {
+		r.postError("已有 CLI 任务在执行，请等它结束。", false)
+		return
+	}
+	config, err := r.cliConfig(item)
+	if err != nil {
+		r.postError(userMessage(err), false)
+		return
+	}
+	gateway, ok := r.cliGateway()
+	if !ok {
+		r.postError("请先登录禅道账号。", false)
+		return
+	}
+	r.cliFlows.setRunning(true)
+	defer r.cliFlows.setRunning(false)
+
+	flow := r.newFlow(config, gateway)
+	record := flow.Start(r.ctx, item)
+	r.notifyCLIFlowDone(item, record)
+}
+
+// approveCLIFlow 批准待审方案并继续执行。
+func (r *workbenchRuntime) approveCLIFlow(itemKey string) {
+	go func() {
+		defer r.guardPanic("CLI 批准方案")
+		record, ok := r.cliFlows.get(itemKey)
+		if !ok || record.Stage != autoflow.StagePlanReview {
+			return
+		}
+		if r.cliFlows.busy() {
+			r.postError("已有 CLI 任务在执行，请等它结束。", false)
+			return
+		}
+		config, err := r.cliConfig(domain.Item{Type: domain.ItemType(record.ItemType), ID: record.ItemID, Title: record.Title, Project: record.Project})
+		if err != nil {
+			r.postError(userMessage(err), false)
+			return
+		}
+		gateway, ok := r.cliGateway()
+		if !ok {
+			r.postError("请先登录禅道账号。", false)
+			return
+		}
+		r.cliFlows.setRunning(true)
+		defer r.cliFlows.setRunning(false)
+
+		flow := r.newFlow(config, gateway)
+		updated := flow.Approve(r.ctx, record)
+		r.notifyCLIFlowDone(domain.Item{Type: domain.ItemType(record.ItemType), ID: record.ItemID, Title: record.Title, Project: record.Project}, updated)
+	}()
+}
+
+// rejectCLIFlow 驳回方案。
+func (r *workbenchRuntime) rejectCLIFlow(itemKey, reason string) {
+	record, ok := r.cliFlows.get(itemKey)
+	if !ok {
+		return
+	}
+	flow := r.newFlow(autoflow.Config{Root: r.cliRoot()}, nil)
+	rejected := flow.Reject(record, reason)
+	r.notifyCLIFlowDone(domain.Item{Type: domain.ItemType(record.ItemType), ID: record.ItemID}, rejected)
+}
+
+func (r *workbenchRuntime) notifyCLIFlowDone(item domain.Item, record autoflow.Record) {
+	if record.Stage == autoflow.StageFailed {
+		r.postError("CLI 处理「"+item.Title+"」失败："+record.Error, false)
+		return
+	}
+}
+
+// autoDiscoverCLI 定时扫描待办，把候选事项交给 CLI 流程。
+// 只有启用且配置了 CLI 时才动作；正在跑的时候跳过本轮。
+func (r *workbenchRuntime) autoDiscoverCLI() {
+	settings := r.data.Get()
+	if !settings.CLI.Enabled || strings.TrimSpace(settings.CLI.Client) == "" {
+		return
+	}
+	if r.cliFlows.busy() {
+		return
+	}
+	for _, item := range r.cliCandidates(settings) {
+		r.runCLIFlow(item, false)
+		return // 单并发：一轮只起一条
+	}
+}
+
+// cliCandidates 挑出还没处理过的未完成任务/Bug。
+func (r *workbenchRuntime) cliCandidates(settings ui.WorkbenchData) []domain.Item {
+	items := settings.Items
+	if len(settings.AllItems) > 0 {
+		items = settings.AllItems
+	}
+	candidates := make([]domain.Item, 0, len(items))
+	for _, item := range items {
+		if item.Type != domain.ItemTask && item.Type != domain.ItemBug {
+			continue
+		}
+		if domain.Finished(item.Status) {
+			continue
+		}
+		if record, ok := r.cliFlows.get(item.Key()); ok && record.Finished() {
+			continue
+		}
+		candidates = append(candidates, item)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Key() < candidates[j].Key() })
+	return candidates
+}
+
+// currentGateway 取当前会话的禅道网关（自动流程用）。
+func (r *workbenchRuntime) cliGateway() (autoflow.Gateway, bool) {
+	r.controllerMu.Lock()
+	session := r.session
+	r.controllerMu.Unlock()
+	if session == nil || session.gateway == nil {
+		return nil, false
+	}
+	gateway, ok := session.gateway.(autoflow.Gateway)
+	return gateway, ok
+}
+
+// cliLoop 每分钟检查一次是否有可自动处理的事项。
+func (r *workbenchRuntime) cliLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			r.autoDiscoverCLI()
+		}
+	}
+}

@@ -23,6 +23,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	settingsOpen := core.NewSignal(cx, false)
 	notifyHistoryOpen := core.NewSignal(cx, false)
 	agentRunsOpen := core.NewSignal(cx, false)
+	cliFlowsOpen := core.NewSignal(cx, false)
 	logsOpen := core.NewSignal(cx, false)
 	paletteOpen := core.NewSignal(cx, false)
 	openMyDashboard := func() {
@@ -280,8 +281,10 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		},
 		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
-			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, logsOpen, openMyDashboard, toaster),
+			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen, openMyDashboard, toaster),
 			settingsDialog(cx, props, settingsOpen),
+			cliFlowsDialog(cx, func() []CLIFlowView { return props.data().CLIFlows }, cliFlowsOpen,
+				props.OnApproveCLIFlow, props.OnRejectCLIFlow, toaster),
 			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
 				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),
 			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),
@@ -850,7 +853,7 @@ func finishedStatus(status string) bool {
 
 // workbenchHeader 是账户型头部：kicker、账号名主标题、连接与刷新元信息，
 // 右侧保留设置和唯一主操作「立即刷新」。
-func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen, logsOpen *core.Signal[bool], openMyDashboard func(), toaster *ui.Toaster) core.Node {
+func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen *core.Signal[bool], openMyDashboard func(), toaster *ui.Toaster) core.Node {
 	colors := ui.ColorsOf(cx)
 	account := func() string {
 		value := strings.TrimSpace(props.data().Account)
@@ -919,6 +922,12 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 		Text: "智能体", TestID: "open-agent-runs", Variant: ui.ButtonOutline,
 		Icon: lucide.Bot, OnPress: func() { agentRunsOpen.Set(true) },
 	})
+	if props.OnStartCLIFlow != nil {
+		headerActions = append(headerActions, ui.Button{
+			Text: "CLI 流程", TestID: "open-cli-flows", Variant: ui.ButtonOutline,
+			Icon: lucide.Activity, OnPress: func() { cliFlowsOpen.Set(true) },
+		})
+	}
 	settings := ui.Button{
 		Text: "设置", TestID: "open-settings", Variant: ui.ButtonOutline,
 		Icon: lucide.Settings, OnPress: func() { settingsOpen.Set(true) },

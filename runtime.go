@@ -36,7 +36,9 @@ type workbenchRuntime struct {
 	selectedKey *core.Signal[string]
 	// focusedItem 是消息弹窗点击时带过来的事项，供详情在列表里找不到时兜底。
 	focusedItem *core.Signal[domain.Item]
-	showWindow  func()
+	// cliFlows 保存 CLI 自动处理的记录与单并发状态。
+	cliFlows   *cliFlowState
+	showWindow func()
 	// viewSession selects which account's history and report window the
 	// workbench mounts. It is written only from the UI goroutine.
 	viewSession *core.Signal[*accountSession]
@@ -84,6 +86,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		data:        data,
 		selectedKey: selectedKey,
 		focusedItem: core.NewSignal[domain.Item](cx, domain.Item{}),
+		cliFlows:    &cliFlowState{},
 		showWindow:  showWindow,
 		viewSession: core.NewSignal[*accountSession](cx, nil),
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
@@ -96,6 +99,8 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		cancel:      cancel,
 		agent:       agentdispatch.NewService(),
 	}
+	r.loadCLIFlows()
+	go r.cliLoop(ctx)
 	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
 	return r
 }

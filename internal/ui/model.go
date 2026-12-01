@@ -41,6 +41,8 @@ type WorkbenchData struct {
 	Agent    application.AgentSettings
 	// CLI 是「CLI 自动处理」配置；默认关闭。
 	CLI application.CLISettings
+	// CLIFlows 是 CLI 自动处理记录（按更新时间倒序）。
+	CLIFlows []CLIFlowView
 	// StartupLaunch 开机启动（读取系统实际生效状态）。
 	StartupLaunch bool
 	// AgentRuns 最近的智能体运行记录（时间倒序，至多 20 条）。
@@ -76,6 +78,25 @@ type AgentRunEventView struct {
 	Type    string
 	Message string
 }
+
+// CLIFlowView 是一条 CLI 自动处理记录（界面展示用）。
+type CLIFlowView struct {
+	ItemKey    string
+	Title      string
+	Project    string
+	Stage      string
+	StageLabel string
+	Complexity string
+	Plan       string
+	Result     string
+	Review     string
+	Attempts   int
+	Error      string
+	UpdatedAt  time.Time
+}
+
+// AwaitingApproval 表示方案已出、等人工批准。
+func (v CLIFlowView) AwaitingApproval() bool { return v.Stage == "plan_review" }
 
 // LogEntryView 是一条可展示的日志：应用/看护日志行或崩溃报告。
 type LogEntryView struct {
@@ -124,6 +145,12 @@ type WorkbenchProps struct {
 	OnCLISettings func(cli application.CLISettings)
 	// OnTestCLI 用草稿配置试跑一次 CLI；done 收到输出或错误说明。
 	OnTestCLI func(cli application.CLISettings, done func(output string, errMessage string))
+	// OnStartCLIFlow 把一条事项交给 CLI 流程（分诊→执行/出方案→审核→写回）。
+	OnStartCLIFlow func(item domain.Item)
+	// OnApproveCLIFlow 批准待审方案并继续执行；参数是事项 key。
+	OnApproveCLIFlow func(itemKey string)
+	// OnRejectCLIFlow 驳回待审方案。
+	OnRejectCLIFlow func(itemKey string)
 	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
 	OnImportAgentResult func(done func(message string))
 	// OnWriteBackComment 把最近一次运行的回报写回对应禅道事项备注。

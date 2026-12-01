@@ -266,3 +266,21 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
    `zentao_report_result` 只登记运行记录，写回禅道仍需人工在应用内操作。
 7. 写操作语义：只有明确成功才报成功；「结果未知」提示刷新核实，绝不自动重试。
 8. `tmp-seed/` 为本机诊断脚本（已 gitignore），不入库。
+
+### 3.12 CLI 自动处理（实验，`autoflow` + `agentcli`）
+
+发现待办后调用桌面智能体的**命令行版本**闭环处理，默认关闭。
+
+- 开关与配置（设置页「CLI 自动处理」）：CLI（workbuddy / zcode / qoder）、
+  可执行文件、模型、思考级别、上下文、审核模型、超时、审核重做次数、
+  全自动项目白名单；随快照持久化（`Snapshot.CLI`）
+- 参数模板可覆盖：默认 `-p {prompt} --model {model} --thinking {thinking}`，
+  占位符值留空时连同前面的开关一起丢弃，不会给 CLI 传空值
+- 流程（`internal/autoflow`）：分诊（simple/complex）→ 复杂事项出方案停在
+  「待审方案」→ 执行 → 审核（CLI 自审，输出 approved/issues）→ 通过后写回
+  （备注 + 任务完成 / Bug 解决）；审核不过按 `MaxRetries` 带意见重做
+- 自动范围：只有 `AutoProjects` 里的项目跳过方案审核直接执行；其余项目
+  一律等人工在工作台「CLI 流程」对话框里批准
+- 单并发：同一时间只跑一条；每步的提示词与输出落在
+  `<数据目录>/auto/<type>-<id>/<时间戳>/`
+- 「试运行 CLI」用草稿配置跑一次 2 分钟自检，显示真实命令行与输出

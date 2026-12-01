@@ -95,3 +95,37 @@ func TestServiceFetchItemDetailUsesValidatedWebRoute(t *testing.T) {
 		t.Fatal("invalid item id was accepted")
 	}
 }
+
+// 详情正文里不要出现导航链接：「返回」指向的是带应用翻页参数的列表页，
+// 本页锚点（#legendBasicInfo）也只是站内跳转，两者对读者都没有价值。
+func TestParseItemDetailDropsNavigationLinks(t *testing.T) {
+	body := `<div id="mainContent"><div class="detail-main">
+<div class="detail-actions">
+  <a href="/biz/my-story-type=assignedTo-id_desc-2273-10-1.html">返回</a>
+</div>
+<ul class="legend">
+  <li><a href="/biz/story-view-2339.html#legendBasicInfo">基本信息</a></li>
+  <li><a href="/biz/story-view-2339.html#legendLifeTime">需求的一生</a></li>
+</ul>
+<div class="article">
+  <p>正文提到 <a href="/biz/story-view-2243.html">另一条需求</a>，也提到
+  <a href="https://example.com/doc">外部文档</a>。</p>
+</div>
+</div></div>`
+	detail, err := ParseItemDetail([]byte(body), "https://zentao.example/biz/story-view-2339.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	main := detail.Main
+	for _, unwanted := range []string{"返回", "my-story-type=assignedTo", "recPerPage", "基本信息", "需求的一生", "#legendBasicInfo", "#legendLifeTime"} {
+		if strings.Contains(main, unwanted) {
+			t.Fatalf("main should not contain %q:\n%s", unwanted, main)
+		}
+	}
+	// 正文里真正指向别的事项/外部的链接必须保留，且带绝对地址。
+	for _, want := range []string{"另一条需求 (https://zentao.example/biz/story-view-2243.html)", "外部文档 (https://example.com/doc)"} {
+		if !strings.Contains(main, want) {
+			t.Fatalf("main missing %q:/n%s", want, main)
+		}
+	}
+}

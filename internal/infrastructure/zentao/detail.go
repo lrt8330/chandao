@@ -119,11 +119,23 @@ func renderDetailNode(node *html.Node, pageURL string) (string, []string, error)
 		if tag == "a" {
 			text := strings.TrimSpace(renderChildren(current, pageURL, &images))
 			href := absoluteDetailURL(pageURL, attr(current, "href"))
-			if text != "" {
-				builder.WriteString(text)
-				if href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
-					builder.WriteString(" (" + href + ")")
-				}
+			if text == "" {
+				return
+			}
+			// 「返回」这类指回列表页的导航链接整条丢掉：它的地址是禅道按
+			// 会话里最后一次列表页拼的，会带上应用自己的翻页参数
+			// （如 recPerPage=10），对读者没有意义。
+			if listPageHref(href) {
+				return
+			}
+			// 本页锚点（story-view-2339.html#legendBasicInfo）是详情页自己的
+			// 图例导航，文字也只是「基本信息」这类标签，同样不进正文。
+			if samePageHref(pageURL, href) {
+				return
+			}
+			builder.WriteString(text)
+			if href != "" && !strings.HasPrefix(href, "#") && !strings.HasPrefix(strings.ToLower(href), "javascript:") {
+				builder.WriteString(" (" + href + ")")
 			}
 			return
 		}
@@ -345,6 +357,39 @@ func absoluteDetailURL(base, raw string) string {
 	return cleanDetailURL(baseURL.ResolveReference(parsed).String())
 }
 
+// listPageHref 判断链接是否指回「我的地盘」列表页。禅道详情页顶部的「返回」
+// 就是按会话里最后一次列表页拼出来的，企业版是
+// my-story-type=assignedTo-id_desc-2273-10-1.html（带着应用自己的翻页参数），
+// 开源版是 index.php?m=my&f=story&…。
+func listPageHref(href string) bool {
+	if href == "" {
+		return false
+	}
+	target, err := url.Parse(href)
+	if err != nil {
+		return false
+	}
+	if strings.Contains(target.Path, "-type=assignedTo") {
+		return true
+	}
+	query := target.Query()
+	return query.Get("m") == "my" && query.Get("f") != ""
+}
+
+// samePageHref 判断链接是不是当前详情页的锚点（story-view-2339.html#legendBasicInfo）：
+// 这种地址对正文读者没有意义，只保留文字。
+func samePageHref(pageURL, href string) bool {
+	base, err := url.Parse(pageURL)
+	if err != nil {
+		return false
+	}
+	target, err := url.Parse(href)
+	if err != nil {
+		return false
+	}
+	return target.Path == base.Path && target.RawQuery == base.RawQuery && target.Fragment != ""
+}
+
 func skipDetailNode(node *html.Node) bool {
 	if node.Type != html.ElementNode {
 		return false
@@ -405,6 +450,10 @@ func normalizeDetailText(value string) string {
 				cleaned = append(cleaned, "")
 				blank = true
 			}
+			continue
+		}
+		// 导航链接被丢掉后，li 只剩一个空项目符号，不再保留。
+		if line == "-" {
 			continue
 		}
 		cleaned = append(cleaned, line)

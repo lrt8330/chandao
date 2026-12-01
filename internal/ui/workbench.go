@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -83,28 +84,38 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		}
 		return "交给桌面智能体"
 	}
+	serverPaged := props.OnLoadPage != nil
 	filteredItems := core.NewMemoFunc(cx, func() []domain.Item {
 		data := props.data()
 		query, project := browse.query.Get(), browse.project.Get()
 		kind, onlyChanged := filter.Get(), changesOnly.Get()
+		// 按页模式下，项目/搜索必须覆盖全部未完成指派，而不是只看已加载
+		// 的那一页；全量集就绪后本地筛选，翻页也走本地。
+		useAll := serverPaged && (project != "" || query != "") && data.AllLoaded
 		changedKeys := make(map[string]struct{}, len(data.Changes))
 		for _, change := range data.Changes {
 			changedKeys[change.Item.Key()] = struct{}{}
 		}
 		candidates := data.Items
+		if useAll {
+			candidates = data.AllItems
+		}
 		if onlyChanged {
 			// 「仅看本轮变化」还要包含已离开待办的终态事项（done/resolved 等），
-			// 否则变化计数与列表对不上、通知也定位不到。
-			seen := make(map[string]struct{}, len(data.Items))
-			for _, item := range data.Items {
+			// 否则变化计数与列表对不上、通知也定位不到。复制一份再追加，
+			// 避免写到 data.Items 的底层数组。
+			seen := make(map[string]struct{}, len(candidates))
+			for _, item := range candidates {
 				seen[item.Key()] = struct{}{}
 			}
+			merged := append([]domain.Item(nil), candidates...)
 			for _, change := range data.Changes {
 				if _, exists := seen[change.Item.Key()]; exists {
 					continue
 				}
-				candidates = append(candidates, change.Item)
+				merged = append(merged, change.Item)
 			}
+			candidates = merged
 		}
 		var visible []domain.Item
 		for _, item := range candidates {
@@ -119,12 +130,18 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				visible = append(visible, item)
 			}
 		}
+		if useAll {
+			SortItemsForList(visible)
+		}
 		return visible
 	}, slices.Equal)
+	// filterActive 表示当前有项目或搜索条件；useFullSet 表示这次筛选已经
+	// 拿到全量集，可以跨页统计与翻页。
+	filterActive := func() bool { return browse.project.Get() != "" || browse.query.Get() != "" }
+	useFullSet := func() bool { return serverPaged && filterActive() && props.data().AllLoaded }
 	page := core.NewSignal(cx, 1)
 	pageSize := core.NewSignal(cx, 10)
 	var listRef core.Ref
-	serverPaged := props.OnLoadPage != nil
 	loggedIn := core.NewMemoFunc(cx, func() bool { return !props.data().NeedsLogin }, func(a, b bool) bool { return a == b })
 	requestPage := func(pageNumber, size int) {
 		if !serverPaged {
@@ -143,7 +160,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		})
 	}
 	totalItems := func() int {
-		if !serverPaged {
+		if !serverPaged || useFullSet() {
 			return len(filteredItems.Get())
 		}
 		data := props.data()
@@ -159,16 +176,45 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		loggedIn.Get()
 		filter.Get()
 		page.Set(1)
-		if serverPaged && loggedIn.Get() {
+		// 全量筛选已就绪时列表走本地数据，不必再取服务器分页；这里用
+		// Untracked 读取，避免把轮询更新变成新的依赖。
+		allLoaded := core.Untracked(cx, func() bool { return props.data().AllLoaded })
+		if serverPaged && loggedIn.Get() && !allLoaded {
 			core.Untracked(cx, func() bool { requestPage(1, pageSize.Get()); return true })
 		}
 	})
-	if !serverPaged {
-		cx.Effect(func() {
-			changesOnly.Get()
-			browse.query.Get()
-			browse.project.Get()
+	cx.Effect(func() {
+		changesOnly.Get()
+		browse.query.Get()
+		browse.project.Get()
+		page.Set(1)
+	})
+	// 全量集就绪/失效是「切换分页口径」的时刻，只在跳变时处理：
+	// 到位后列表从服务器分页切到本地分页，回到第一页；取消项目/搜索后回到
+	// 按页模式，页码必须与重新请求的页对齐，否则会出现「页码 1 显示第 3 页
+	// 内容」。轮询带来的普通数据更新不该把用户弹回第一页。
+	wasFullSet := false
+	cx.Effect(func() {
+		full := useFullSet()
+		if full && !wasFullSet {
 			page.Set(1)
+		}
+		if wasFullSet && !full && serverPaged && loggedIn.Get() {
+			core.Untracked(cx, func() bool { requestPage(page.Get(), pageSize.Get()); return true })
+		}
+		wasFullSet = full
+	})
+	// 按页模式下，项目/搜索条件一出现就按需拉全量；失败后不自动重试，
+	// 交给用户手动刷新。
+	if serverPaged && props.OnLoadAll != nil {
+		cx.Effect(func() {
+			if !filterActive() || props.data().NeedsLogin {
+				return
+			}
+			if props.data().AllLoaded || props.data().AllLoading || props.data().AllError != "" {
+				return
+			}
+			core.Untracked(cx, func() bool { props.OnLoadAll(); return true })
 		})
 	}
 	cx.Effect(func() {
@@ -176,7 +222,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		page.Set(min(max(page.Get(), 1), totalPages))
 	})
 	pageItems := core.NewMemoFunc(cx, func() []domain.Item {
-		if serverPaged {
+		if serverPaged && !useFullSet() {
 			return filteredItems.Get()
 		}
 		items, _, _ := paginateItems(filteredItems.Get(), page.Get(), pageSize.Get())
@@ -199,6 +245,19 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 					return item
 				}
 			}
+			// 全量筛选集里的事项可能不在当前页：同样要能打开详情。
+			for _, item := range props.data().AllItems {
+				if item.Key() == key {
+					return item
+				}
+			}
+			// 消息弹窗点开的事项可能根本不在列表里（别的页、只在 /my
+			// 工作台、或重启后补弹的待确认提醒），按弹窗带来的事项兜底。
+			if props.FocusItem != nil {
+				if item := props.FocusItem(); item.ID != "" && item.Key() == key {
+					return item
+				}
+			}
 			// 终态事项已从待办移除，但仍在「本轮变化」里：允许按变化快照定位。
 			for _, change := range props.data().Changes {
 				if change.Item.Key() == key {
@@ -209,6 +268,11 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		return domain.Item{}
 	}).Get
 	actions := newItemActionController(cx, props, selectedItem, toaster)
+	// 按页模式才需要按需拉全量；全量快照模式直接统计已加载事项。
+	var requestAll func()
+	if serverPaged && props.OnLoadAll != nil {
+		requestAll = props.OnLoadAll
+	}
 	return core.View{
 		TestID: "workbench",
 		Style: core.Style{
@@ -224,7 +288,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			logsDialog(cx, logsOpen, props.OnLoadLogs, toaster),
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
 			actions.confirmDialog(cx),
-			browse.overview(cx, props.data),
+			browse.overview(cx, props.data, requestAll),
 			core.Show{
 				When: func() bool { return strings.TrimSpace(props.data().ErrorMessage) != "" },
 				Then: func(cx *core.Scope) core.Node {
@@ -236,7 +300,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef)
+					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef, useFullSet)
 				},
 			},
 			TopToasts(toaster, "workbench-toasts"),
@@ -293,7 +357,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref, useFullSet func() bool) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -306,6 +370,9 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		}
 	})
 	emptyMessage := func() string {
+		if useFullSet() {
+			return "没有符合项目/搜索条件的未完成记录"
+		}
 		if loadPage == nil && len(props.data().Items) == 0 || loadPage != nil && totalItems() == 0 {
 			return "暂无指派给我的记录"
 		}
@@ -313,6 +380,13 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 	}
 	initialLoad := func() bool {
 		data := props.data()
+		// 全量集还在路上时先显示加载态；已就绪但筛不出记录要走空状态。
+		if data.AllLoading && len(entries()) == 0 {
+			return true
+		}
+		if useFullSet() {
+			return false
+		}
 		return len(entries()) == 0 && (data.PageLoading || data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0)
 	}
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -320,14 +394,14 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		return core.View{
 			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 			Children: []core.Node{
-				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef),
+				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef, useFullSet),
 				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage),
 			},
 		}
 	})
 }
 
-func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData, listRef *core.Ref) core.Node {
+func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData, listRef *core.Ref, useFullSet func() bool) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{
 		TestID: "list-panel",
@@ -358,7 +432,16 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					scope += " · 搜索：" + q
 				}
 				if loadPage != nil {
-					scope += " · 搜索/项目仅筛选当前页"
+					switch {
+					case data().AllLoading:
+						scope += " · 正在加载全部未完成记录…"
+					case useFullSet():
+						scope += fmt.Sprintf(" · 项目/搜索覆盖全部未完成记录（共 %d 条）", len(data().AllItems))
+					case data().AllError != "":
+						scope += " · 全部记录加载失败，项目/搜索仅筛选当前页"
+					case browse.project.Get() != "" || browse.query.Get() != "":
+						scope += " · 项目/搜索仅筛选当前页"
+					}
 				}
 				return scope
 			}, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
@@ -441,28 +524,35 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					})
 				},
 			},
-			workbenchPagination(cx, totalItems, loadPage, page, pageSize, data),
+			workbenchPagination(cx, totalItems, loadPage, page, pageSize, data, useFullSet),
 		},
 	}
 }
 
-func workbenchPagination(cx *core.Scope, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], data func() WorkbenchData) core.Node {
+func workbenchPagination(cx *core.Scope, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], data func() WorkbenchData, useFullSet func() bool) core.Node {
 	colors := ui.ColorsOf(cx)
+	// busy 区分两种加载：本地分页看全量集，服务器分页看当前页请求。
+	busy := func() bool {
+		if useFullSet() {
+			return data().AllLoading
+		}
+		return data().PageLoading
+	}
 	changePage := func(next int) {
-		if data().PageLoading {
+		if busy() {
 			return
 		}
-		if loadPage != nil {
+		if loadPage != nil && !useFullSet() {
 			loadPage(next, pageSize.Get())
 			return
 		}
 		page.Set(next)
 	}
 	changeSize := func(size int) {
-		if data().PageLoading {
+		if busy() {
 			return
 		}
-		if loadPage != nil {
+		if loadPage != nil && !useFullSet() {
 			pageSize.Set(size)
 			page.Set(1)
 			loadPage(1, size)
@@ -500,7 +590,7 @@ func workbenchPagination(cx *core.Scope, totalItems func() int, loadPage func(in
 				},
 				ui.Pagination{
 					TestID: "item-pagination", Label: "待办列表分页", PreviousLabel: "上一页", NextLabel: "下一页",
-					Page: page.Get, TotalPages: totalPages, VisiblePages: 5, OnChange: changePage, Disabled: func() bool { return data().PageLoading },
+					Page: page.Get, TotalPages: totalPages, VisiblePages: 5, OnChange: changePage, Disabled: busy,
 				},
 			}},
 		},
@@ -510,6 +600,45 @@ func workbenchPagination(cx *core.Scope, totalItems func() int, loadPage func(in
 func paginateItems(items []domain.Item, page, pageSize int) ([]domain.Item, int, int) {
 	totalPages, start, end := pageBounds(len(items), page, pageSize)
 	return items[start:end], totalPages, start
+}
+
+// itemTypeRank 是三类的固定排列顺序：Bug、需求、任务，与按页合并的顺序一致。
+func itemTypeRank(kind domain.ItemType) int {
+	switch kind {
+	case domain.ItemBug:
+		return 0
+	case domain.ItemStory:
+		return 1
+	default:
+		return 2
+	}
+}
+
+// SortItemsForList 把全量筛选结果排成与按页列表一致的顺序：先按类型
+// （Bug、需求、任务），同类型内按编号倒序，新的事项在前。
+func SortItemsForList(items []domain.Item) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if ri, rj := itemTypeRank(items[i].Type), itemTypeRank(items[j].Type); ri != rj {
+			return ri < rj
+		}
+		return compareItemID(items[i].ID, items[j].ID) > 0
+	})
+}
+
+// compareItemID 比较禅道编号：两边都是数字时按数值比，否则按字符串比。
+func compareItemID(a, b string) int {
+	ai, aErr := strconv.ParseUint(a, 10, 64)
+	bi, bErr := strconv.ParseUint(b, 10, 64)
+	if aErr == nil && bErr == nil {
+		switch {
+		case ai > bi:
+			return 1
+		case ai < bi:
+			return -1
+		}
+		return 0
+	}
+	return strings.Compare(a, b)
 }
 
 func pageBounds(total, page, pageSize int) (totalPages, start, end int) {

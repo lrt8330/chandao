@@ -30,6 +30,11 @@ func main() {
 // session and application lifecycle; this scope owns the window and UI signals.
 func App(cx *core.Scope) {
 	startWatchdog(cx.DataDir())
+	// 反馈提示走独立置顶小窗：主窗口内的浮层会被别的程序和应用自己的
+	// 置顶面板盖住。注销放在退出时，避免残留指针。
+	toasts := ui.NewToastWindow(cx)
+	ui.SetFeedbackWindow(toasts)
+	cx.Cleanup(func() { ui.SetFeedbackWindow(nil) })
 	mountWorkbench(cx)
 }
 
@@ -62,11 +67,13 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 			props := ui.WorkbenchProps{
 				DataFunc:            data.Get,
 				SelectedKey:         selectedKey,
+				FocusItem:           runtime.focusedItem.Get,
 				OnLogin:             runtime.login,
 				OnBaseURL:           runtime.setBaseURL,
 				OnEdition:           runtime.setEdition,
 				OnRefresh:           runtime.refresh,
 				OnLoadPage:          runtime.loadPage,
+				OnLoadAll:           runtime.loadAllItems,
 				OnSettings:          runtime.updateSettings,
 				OnOpenURL:           runtime.openURL,
 				OnOpenReport:        runtime.openReport,

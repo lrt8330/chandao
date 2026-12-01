@@ -12,20 +12,26 @@ import (
 
 // WorkbenchData is the presentation snapshot supplied by the application layer.
 type WorkbenchData struct {
-	BaseURL              string
-	Edition              string
-	Account              string
-	NeedsLogin           bool
-	Connected            bool
-	Loading              bool
-	LastSuccess          time.Time
-	ErrorMessage         string
-	Items                []domain.Item
-	Totals               map[domain.ItemType]int
-	Total                int
-	Page                 int
-	PageSize             int
-	PageLoading          bool
+	BaseURL      string
+	Edition      string
+	Account      string
+	NeedsLogin   bool
+	Connected    bool
+	Loading      bool
+	LastSuccess  time.Time
+	ErrorMessage string
+	Items        []domain.Item
+	Totals       map[domain.ItemType]int
+	Total        int
+	Page         int
+	PageSize     int
+	PageLoading  bool
+	// AllItems/AllLoaded/AllLoading/AllError 承载按页模式下的全量筛选集：
+	// 项目概览与搜索必须覆盖全部未完成指派，而不是只覆盖当前已加载页。
+	AllItems             []domain.Item
+	AllLoaded            bool
+	AllLoading           bool
+	AllError             string
 	Changes              []domain.Change
 	PollSeconds          int
 	NotificationsEnabled bool
@@ -79,11 +85,17 @@ type LogEntryView struct {
 
 // WorkbenchProps connects the workbench to application and platform actions.
 type WorkbenchProps struct {
-	Data         WorkbenchData
-	DataFunc     func() WorkbenchData
-	SelectedKey  *core.Signal[string]
-	OnRefresh    func()
-	OnLoadPage   func(kind domain.ItemType, page, pageSize int, done func(items []domain.Item, total int, errMessage string))
+	Data        WorkbenchData
+	DataFunc    func() WorkbenchData
+	SelectedKey *core.Signal[string]
+	// FocusItem 是消息弹窗点击时带过来的事项。它可能不在当前列表页里
+	// （翻到别的页、只在 /my 工作台、或重启后补弹的待确认提醒），
+	// 详情按 SelectedKey 找不到事项时用它兜底。
+	FocusItem  func() domain.Item
+	OnRefresh  func()
+	OnLoadPage func(kind domain.ItemType, page, pageSize int, done func(items []domain.Item, total int, errMessage string))
+	// OnLoadAll 在按页模式下按需拉取全部未完成指派，供项目/搜索跨页筛选。
+	OnLoadAll    func()
 	OnOpenURL    func(string)
 	OnLogin      func(account, password string)
 	OnBaseURL    func(baseURL string, done func(errorMessage string))

@@ -284,6 +284,52 @@ func cloneSnapshot(snapshot application.Snapshot) application.Snapshot {
 	return snapshot
 }
 
+// FetchAllAssigned 是项目/搜索跨页筛选的数据源：它把全量结果并入本地
+// 快照（详情与写操作的状态校验要用），并清掉可能过期的按页缓存。
+func TestControllerFetchAllAssignedMergesSnapshotAndClearsPages(t *testing.T) {
+	recent := testItem("1", domain.ItemTask, "doing")
+	story := testItem("7", domain.ItemStory, "active")
+	bug := testItem("9", domain.ItemBug, "active")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(recent)
+	gateway := &fakeLazyGateway{
+		fakeGateway: &fakeGateway{items: []domain.Item{recent, story, bug}},
+		page:        application.ItemPage{Items: []domain.Item{story}, Total: 1, Page: 1, PageSize: 10},
+	}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := controller.FetchAssignedPage(context.Background(), domain.ItemStory, 1, 10); err != nil {
+		t.Fatal(err)
+	}
+	if gateway.pageCalls != 1 {
+		t.Fatalf("page calls = %d, want 1", gateway.pageCalls)
+	}
+
+	items, err := controller.FetchAllAssigned(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 || gateway.fetchCalls != 1 {
+		t.Fatalf("items = %d, full fetch calls = %d, want 3/1", len(items), gateway.fetchCalls)
+	}
+	cached := controller.CurrentSnapshot().Items
+	for _, item := range []domain.Item{recent, story, bug} {
+		if cached[item.Key()] != item {
+			t.Fatalf("%s was not merged into the snapshot: %#v", item.Key(), cached[item.Key()])
+		}
+	}
+	// 全量结果比按页缓存新：下一次翻页必须重新请求。
+	if _, err := controller.FetchAssignedPage(context.Background(), domain.ItemStory, 1, 10); err != nil {
+		t.Fatal(err)
+	}
+	if gateway.pageCalls != 2 {
+		t.Fatalf("page calls after full fetch = %d, want the stale page cache dropped", gateway.pageCalls)
+	}
+}
+
 func itemMap(items ...domain.Item) map[string]domain.Item {
 	result := make(map[string]domain.Item, len(items))
 	for _, item := range items {

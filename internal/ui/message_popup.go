@@ -36,15 +36,18 @@ type messagePopup struct {
 }
 
 type MessagePopupManager struct {
-	cx              *core.Scope
-	onPress         func(string)
+	cx *core.Scope
+	// onPress 收到被点击弹窗对应的事项本身。事项可能已经不在当前列表页
+	// （翻到别的页、只在 /my 工作台里、或是重启后补弹的待确认提醒），
+	// 只传 key 会让详情无处可查，因此连事项一起交出去。
+	onPress         func(domain.Item)
 	onOpenWorkbench func()
 	onAcknowledge   func([]string)
 	active          []*messagePopup
 	disposed        atomic.Bool
 }
 
-func NewMessagePopupManager(cx *core.Scope, onPress func(string), onOpenWorkbench func()) *MessagePopupManager {
+func NewMessagePopupManager(cx *core.Scope, onPress func(domain.Item), onOpenWorkbench func()) *MessagePopupManager {
 	return &MessagePopupManager{cx: cx, onPress: onPress, onOpenWorkbench: onOpenWorkbench}
 }
 
@@ -149,7 +152,7 @@ func (m *MessagePopupManager) show(change domain.Change, duration time.Duration)
 	}
 
 	popup := &messagePopup{id: change.Item.Key(), keys: []string{change.Item.Key()}, remaining: duration}
-	popup.window = m.openPanel(popup, itemNotification(change), func() { m.press(popup, change.Item.Key()) })
+	popup.window = m.openPanel(popup, itemNotification(change), func() { m.press(popup, change.Item) })
 	if popup.window == nil {
 		return
 	}
@@ -189,7 +192,10 @@ func (m *MessagePopupManager) close(popup *messagePopup) {
 			break
 		}
 	}
-	popup.window.Close()
+	// 面板可能根本没开出来（窗口创建失败），此时定时器仍可能回调到这里。
+	if popup.window != nil {
+		popup.window.Close()
+	}
 	m.layout()
 	if len(popup.keys) > 0 && m.onAcknowledge != nil {
 		m.onAcknowledge(append([]string(nil), popup.keys...))
@@ -206,10 +212,10 @@ func changeKeys(changes []domain.Change) []string {
 	return keys
 }
 
-func (m *MessagePopupManager) press(popup *messagePopup, key string) {
+func (m *MessagePopupManager) press(popup *messagePopup, item domain.Item) {
 	m.close(popup)
 	if m.onPress != nil {
-		m.onPress(key)
+		m.onPress(item)
 	}
 }
 

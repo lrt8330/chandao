@@ -33,6 +33,8 @@ type workbenchRuntime struct {
 	cx          *core.Scope
 	data        *core.Signal[ui.WorkbenchData]
 	selectedKey *core.Signal[string]
+	// focusedItem 是消息弹窗点击时带过来的事项，供详情在列表里找不到时兜底。
+	focusedItem *core.Signal[domain.Item]
 	showWindow  func()
 	// viewSession selects which account's history and report window the
 	// workbench mounts. It is written only from the UI goroutine.
@@ -80,6 +82,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		cx:          cx,
 		data:        data,
 		selectedKey: selectedKey,
+		focusedItem: core.NewSignal[domain.Item](cx, domain.Item{}),
 		showWindow:  showWindow,
 		viewSession: core.NewSignal[*accountSession](cx, nil),
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
@@ -454,6 +457,7 @@ func (r *workbenchRuntime) clearSessionView() {
 		r.popups = nil
 	}
 	r.selectedKey.Set("")
+	r.focusedItem.Set(domain.Item{})
 	r.viewSession.Set(nil)
 }
 
@@ -666,8 +670,11 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 		}
 		r.cx.Batch(func() {
 			r.clearSessionView()
-			r.popups = ui.NewMessagePopupManager(r.cx, func(key string) {
-				r.selectedKey.Set(key)
+			r.popups = ui.NewMessagePopupManager(r.cx, func(item domain.Item) {
+				// 弹窗可能对应别的列表页、/my 工作台或重启后补弹的事项，
+				// 事项随点击一起交给工作台，详情才打得开。
+				r.focusedItem.Set(item)
+				r.selectedKey.Set(item.Key())
 				r.showWindow()
 			}, r.showWindow)
 			r.popups.SetOnAcknowledge(func(keys []string) {
@@ -717,6 +724,14 @@ func (r *workbenchRuntime) refresh() {
 	if r.data.Get().Loading || r.data.Get().NeedsLogin {
 		return
 	}
+	// 手动刷新是「重新取数」的语义：全量筛选集一并作废，仍在筛选时由界面
+	// 重新拉取，避免拿着旧的全量结果继续过滤。
+	r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+		data.AllItems = nil
+		data.AllLoaded = false
+		data.AllError = ""
+		return data
+	})
 	r.setLoading(true)
 	go func() {
 		defer r.guardPanic("刷新")
@@ -796,6 +811,49 @@ func (r *workbenchRuntime) loadPage(kind domain.ItemType, page, pageSize int, do
 				return data
 			})
 			done(result.Items, result.Total, "")
+		})
+	}()
+}
+
+// loadAllItems 按需拉取全部未完成指派，供按页模式下的项目/搜索跨页筛选。
+// 结果缓存在 WorkbenchData 里：手动刷新、切换账号或重新登录时失效。
+func (r *workbenchRuntime) loadAllItems() {
+	data := r.data.Get()
+	if data.NeedsLogin || data.AllLoaded || data.AllLoading {
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		return
+	}
+	r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+		data.AllLoading = true
+		data.AllError = ""
+		return data
+	})
+	go func() {
+		defer r.guardPanic("全量筛选")
+		r.opMu.Lock()
+		items, err := controller.FetchAllAssigned(r.ctx)
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.AllLoading = false
+				if err != nil {
+					r.log.Errorf("全量筛选数据加载失败 类别=%s", err)
+					data.AllError = userMessage(err)
+					return data
+				}
+				// 全量集按列表顺序排列，翻页与按页模式看到的一致。
+				ui.SortItemsForList(items)
+				data.AllItems = items
+				data.AllLoaded = true
+				data.AllError = ""
+				return data
+			})
 		})
 	}()
 }
@@ -1295,8 +1353,53 @@ func (r *workbenchRuntime) applyResult(account string, result application.Refres
 		}
 		next := applyRefresh(data, account, result)
 		next.SyncMode = r.sessionMode()
+		// 全量筛选集已加载时只并入本轮变化，避免每次轮询都重拉全量。
+		if next.AllLoaded && len(result.Changes) > 0 {
+			next.AllItems = mergeAllItems(next.AllItems, result.Changes)
+		}
 		return next
 	})
+}
+
+// mergeAllItems 把一轮变化并入全量筛选集：未完成事项更新或新增，已完结
+// 事项移除。结果重新排成与按页列表一致的顺序。
+func mergeAllItems(items []domain.Item, changes []domain.Change) []domain.Item {
+	if len(changes) == 0 {
+		return items
+	}
+	removed := make(map[string]struct{}, len(changes))
+	upsert := make(map[string]domain.Item, len(changes))
+	for _, change := range changes {
+		key := change.Item.Key()
+		if domain.Finished(change.Item.Status) {
+			removed[key] = struct{}{}
+			delete(upsert, key)
+			continue
+		}
+		upsert[key] = change.Item
+	}
+	out := make([]domain.Item, 0, len(items)+len(upsert))
+	seen := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		key := item.Key()
+		if _, drop := removed[key]; drop {
+			continue
+		}
+		if next, ok := upsert[key]; ok {
+			item = next
+			delete(upsert, key)
+		}
+		seen[key] = struct{}{}
+		out = append(out, item)
+	}
+	for key, item := range upsert {
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		out = append(out, item)
+	}
+	ui.SortItemsForList(out)
+	return out
 }
 
 // AssignedItems 实现 localapi.Backend：从当前快照筛选指派事项。

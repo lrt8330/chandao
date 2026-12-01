@@ -726,6 +726,43 @@ func (c *Controller) FetchAssignedPage(ctx context.Context, kind domain.ItemType
 	return cached, nil
 }
 
+// FetchAllAssigned 拉取全部未完成指派事项，供按页模式下的项目/搜索跨页
+// 筛选使用。结果同时并入本地快照，详情与写操作的状态校验才能命中这些
+// 只在筛选里出现过的事项。
+func (c *Controller) FetchAllAssigned(ctx context.Context) ([]domain.Item, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !c.loggedIn {
+		if err := c.gateway.Login(ctx); err != nil {
+			return nil, fmt.Errorf("login: %w", err)
+		}
+		c.loggedIn = true
+	}
+	items, err := c.fetchAllAssigned(ctx)
+	if err != nil {
+		return nil, err
+	}
+	merged := make(map[string]domain.Item, len(c.snapshot.Items)+len(items))
+	for key, item := range c.snapshot.Items {
+		merged[key] = item
+	}
+	for _, item := range items {
+		merged[item.Key()] = item
+	}
+	if len(merged) > maxSnapshotItems {
+		return nil, ErrSnapshotTooLarge
+	}
+	snapshot := c.snapshot
+	snapshot.Items = merged
+	c.snapshot = snapshot
+	// 全量结果比按页缓存新：清掉旧的页缓存，避免翻页又拿到过期数据。
+	c.clearPageCacheLocked()
+	return append([]domain.Item(nil), items...), nil
+}
+
 // fetchAllAssigned 处理登录、会话过期重试与全量抓取。
 func (c *Controller) fetchAllAssigned(ctx context.Context) ([]domain.Item, error) {
 	items, err := c.gateway.FetchAssignedItems(ctx)

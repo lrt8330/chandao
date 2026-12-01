@@ -45,7 +45,7 @@ func matchesLocalQuery(item domain.Item, query string) bool {
 func (b *localBrowse) controls(cx *core.Scope) core.Node {
 	submit := func(s string) {
 		b.query.Set(strings.ToLower(strings.TrimSpace(s)))
-		showFeedback(b.toaster, ui.ToastSuccess, "筛选已更新", "搜索范围仅限当前已加载页")
+		showFeedback(b.toaster, ui.ToastSuccess, "筛选已更新", "按页模式会先加载全部未完成记录再筛选")
 	}
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
 		ui.Input{Label: "搜索本机待办", TestID: "local-query", Placeholder: "标题、项目、#编号", Value: b.draft.Get, OnChange: b.draft.Set, OnSubmit: submit, ReturnKeyType: core.ReturnKeySearch, Style: core.Style{Width: core.Pt(180), FlexShrink: 1, MaxWidth: core.Pct(100)}},
@@ -55,13 +55,13 @@ func (b *localBrowse) controls(cx *core.Scope) core.Node {
 			return ui.Button{Text: "清除搜索", TestID: "clear-local-query", Variant: ui.ButtonGhost, OnPress: func() {
 				b.draft.Set("")
 				b.query.Set("")
-				showFeedback(b.toaster, ui.ToastSuccess, "已清除搜索", "当前页显示全部已加载记录")
+				showFeedback(b.toaster, ui.ToastSuccess, "已清除搜索", "列表回到分页视图")
 			}}
 		}},
 		core.Show{When: func() bool { return b.project.Get() != "" }, Then: func(*core.Scope) core.Node {
 			return ui.Button{Text: "取消项目限制", TestID: "clear-project", Variant: ui.ButtonGhost, OnPress: func() {
 				b.project.Set("")
-				showFeedback(b.toaster, ui.ToastSuccess, "已取消项目筛选", "当前页显示全部已加载项目")
+				showFeedback(b.toaster, ui.ToastSuccess, "已取消项目筛选", "列表回到分页视图")
 			}}
 		}},
 	}}
@@ -105,12 +105,40 @@ func snapshotScope(data WorkbenchData) string {
 	return "本机快照 · 仅指派给我"
 }
 
-func (b *localBrowse) overview(cx *core.Scope, data func() WorkbenchData) core.Node {
+// overview 渲染项目概览。requestAll 只在按页模式下传入：那时本地只有当前
+// 页，统计与筛选都要按需拉全量；全量快照模式（requestAll == nil）直接用
+// 已加载的全部事项。
+func (b *localBrowse) overview(cx *core.Scope, data func() WorkbenchData, requestAll func()) core.Node {
+	paged := requestAll != nil
 	return core.Show{When: b.projectsOpen.Get, Then: func(cx *core.Scope) core.Node {
-		projects := core.NewMemoFunc(cx, func() []projectSummary { return summarizeProjects(data().Items) }, slices.Equal)
+		// 打开概览就按需拉全量：统计要覆盖全部未完成指派，而不是只覆盖
+		// 当前已加载页，否则选完项目会少掉大半记录。
+		cx.Effect(func() {
+			if !paged || !b.projectsOpen.Get() {
+				return
+			}
+			d := data()
+			if d.NeedsLogin || d.AllLoaded || d.AllLoading || d.AllError != "" {
+				return
+			}
+			core.Untracked(cx, func() bool { requestAll(); return true })
+		})
+		// 全量集就绪前先按已加载页统计，界面用描述行说明口径。
+		projects := core.NewMemoFunc(cx, func() []projectSummary {
+			if d := data(); paged && d.AllLoaded {
+				return summarizeProjects(d.AllItems)
+			}
+			return summarizeProjects(data().Items)
+		}, slices.Equal)
 		selection := ui.NewSelection(cx, false)
 		pick := func(name string) { b.project.Set(name); b.projectsOpen.Set(false) }
-		return ui.Dialog{TestID: "project-overview", Title: "项目概览", DescriptionFunc: func() string { return snapshotScope(data()) + " · 选择项目查看待办" }, Open: b.projectsOpen.Get, OnOpenChange: func(v bool, _ base.Reason) { b.projectsOpen.Set(v) }, Style: dialogChrome(cx), Children: []core.Node{
+		return ui.Dialog{TestID: "project-overview", Title: "项目概览", DescriptionFunc: func() string {
+			d := data()
+			if !paged {
+				return snapshotScope(d) + " · 选择项目查看待办"
+			}
+			return snapshotScope(d) + " · " + projectOverviewScope(d)
+		}, Open: b.projectsOpen.Get, OnOpenChange: func(v bool, _ base.Reason) { b.projectsOpen.Set(v) }, Style: dialogChrome(cx), Children: []core.Node{
 			ui.List{Label: "本地项目", TestID: "local-projects", Count: func() int { return len(projects.Get()) }, Key: func(i int) any { return projects.Get()[i].name }, RowLabel: func(i int) string { return projects.Get()[i].name }, Selection: selection, OnSelectionChange: func(s *ui.Selection) {
 				for _, k := range s.Keys() {
 					if name, ok := k.(string); ok {
@@ -131,4 +159,17 @@ func (b *localBrowse) overview(cx *core.Scope, data func() WorkbenchData) core.N
 				}},
 		}, Footer: []core.Node{ui.Button{Text: "关闭", Variant: ui.ButtonOutline, OnPress: func() { b.projectsOpen.Set(false) }}}}
 	}}
+}
+
+// projectOverviewScope 说明概览统计用的是哪一份数据。
+func projectOverviewScope(data WorkbenchData) string {
+	switch {
+	case data.AllLoaded:
+		return fmt.Sprintf("全部未完成指派 %d 条", len(data.AllItems))
+	case data.AllLoading:
+		return "正在加载全部未完成指派…"
+	case data.AllError != "":
+		return "全部记录加载失败，暂按当前页统计"
+	}
+	return "暂按当前页统计"
 }

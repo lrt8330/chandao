@@ -15,19 +15,42 @@ GET api.php/v1/tasks?search=1&assignedTo=<账号>&page=N&limit=M&order=id_desc
 ```
 
 在该 22.7 实例中，Bug/需求分页使用网页指派列表，因为对应的 API 必须按产品查询，且
-`assignedTo` 参数不会过滤产品内数据：
+`assignedTo` 参数不会过滤产品内数据。企业版必须走**伪静态路径**：
+
+```
+GET my-{task|bug|story}-type=assignedTo-{id_desc|lastEditedDate_desc}-{recTotal}-{recPerPage}-{pageID}.html
+```
+
+开源版/标准版走 query 形式（参数含义相同）：
 
 ```
 GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_desc|lastEditedDate_desc}&recTotal=0&recPerPage=M&pageID=N
 ```
 
+- 企业版**不能**用 query 形式（`my-story-type=assignedTo.html?orderBy=…&recPerPage=100`）：
+  服务端会丢掉 `recPerPage` 退回自己的 20 行/页，而页面 metadata 写的也是 20，
+  解析层按请求的 100 判定整页就会报 `expected 100 rows, got 20`，整轮全量抓取失败
+  （2026-12-01 实机复现并修正：需求列表 2273 条、100 行/页 → 23 页）。伪静态路径里的
+  `recTotal` 用缓存值即可，未知时填 0 与填真实总数返回的行完全一致
 - 后台每轮只取三类最近 10 条（`lastEditedDate_desc`）和 `recTotal`
 - 前台翻页时才取对应页；混合列表按 Bug、需求、任务顺序合并，只请求与
   当前页相交的类型页
 - 已浏览页面缓存在内存中；后台发现变化或总数变化时清缓存
 - `recTotal` 是指派记录总数，包含已解决/已关闭事项；禅道网页端无法轻量
   排除 `resolved/done/cancel`，因此界面明确显示「指派记录」
+- 分页判定优先用页面自己的 `data-page`/`data-rec-total`/`data-rec-per-page`：
+  伪静态 URL 里没有 query，请求越界时服务端还会把页码夹到最后一页（实测请求第
+  32 页返回第 23 页），只看 query 会永远判不出「已抓完」而一直翻到上限
+- 全量抓取按 `recPerPage=100` 翻页；若某类列表页仍不按请求渲染整页，解析器报出的
+  实际行数会被当作服务端页大小，从头按该步长重翻（少于 10 行视为页面异常，直接报错）
 - 任一类抓取或解析失败，整轮刷新失败并保留上一基线
+
+### 项目维度：只能本地过滤
+
+「我的地盘」列表页没有项目/产品条件可加：只有 `type=assignedTo`（指派给我）和
+`type=reviewBy`（待我评审）两个浏览方式，附加 `?productID=` 等参数被服务端忽略
+（2026-12-01 实测：加与不加返回完全相同的 100 行）。需求列表的「项目」列实际是
+**所属产品**，因此项目概览与项目筛选都基于全量结果在本地聚合。
 
 ### 策略与预算（application/controller.go、zentao/gateway.go）
 
@@ -37,14 +60,19 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 | 日常后台轮询 | 每类最近 10 条 + 总数 | 3 个列表请求 |
 | 混合列表第 N 页 | 取三类总数，再取相交类型页 | 3 + 至多 6 个请求 |
 | 单类型筛选 | 只取该类型当前页 | 1 个请求 |
+| 项目/搜索筛选（按页模式） | 首次拉全量未完成指派，之后本地筛选、翻页 | 首次 = 每类 `ceil(recTotal/100)` 个请求（本实例需求 2273 条 → 23 个），之后 0 |
 | 重复访问已缓存页 | 直接返回内存缓存 | 0 个请求 |
 
 无变化且总数不变时每 10 轮写盘一次；普通失败退避 1 分钟，资源限额失败
 退避 5 分钟。轮询间隔默认 60 秒，可调 30–300 秒。本地缓存仍设 2 万条
 上限，但正常使用只保存最近变化和用户实际浏览过的页面。
 
-搜索和项目概览在按页模式下只筛选当前已加载页，界面会明确标注；它们不会
-触发后台全量拉取。
+搜索和项目概览需要跨页口径：按页模式下本地只有当前页，所以选中项目或
+输入搜索词时按需调用 `Controller.FetchAllAssigned`（等价于一次全量抓取，
+只含未完成事项，通常几页请求），结果缓存到 `WorkbenchData.AllItems` 后
+在本地筛选与分页；项目概览打开时同样先拉全量再统计。缓存由轮询变化增量
+维护（新增/状态变化更新、完结移除），手动刷新、切换账号或重新登录时作废。
+全量拉取失败则回退为「仅筛选当前页」，状态行明确说明，不自动重试。
 
 ### 解析
 
@@ -127,8 +155,10 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
 ```
 
 `zentao/detail.go` 提取 `.detail-main` 正文、`.detail-side` 字段和
-`zui-create-historyPanel` 中的历史/附件配置。导出文本包含标题、编号、项目、
-状态、更新时间、禅道链接、正文、字段、历史、图片 URL 和附件下载 URL。
+`zui-create-historyPanel` 中的历史/附件配置。**导出文本只取标题 + `.detail-main`
+正文**（含「任务描述 / 研发需求描述 / 验收标准」等分段）：编号、项目、状态、
+侧栏字段、历史与附件清单对 AI 没有增量信息，不再导出，避免把正文淹没。
+详情弹窗里的字段、历史、图片和附件仍照常展示。
 
 图片相对地址会基于详情页转为绝对地址；附件统一使用
 `index.php?m=file&f=download&fileID=<id>`，并移除 `zentaosid` 等会话参数，
@@ -151,8 +181,8 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
   变化。SQL 日志实测列表数据查询均为 `LIMIT 10 OFFSET ...`，没有全表翻页。
 - 安装版实机：状态栏「API + 网页」，混合第 1 页显示 10 条，第 2 页显示
   第 11–18 条；任务筛选显示共 16 条，切换每页 20 条后显示第 1–16 条。
-- 完整导出实机：独立窗口显示正文、字段、历史、图片 URL 和附件下载 URL；
-  复制后剪贴板包含全部内容，且不含 `zentaosid`。
+- 完整导出实机：独立窗口只显示标题与正文；复制后剪贴板为「# 标题 + 正文」，
+  不含字段、历史、附件清单，也不含 `zentaosid`。
 - API 请求使用独立 HTTP 会话，不污染网页登录 Cookie。
 - 22.7 的动作端点返回 200 但不执行动作，因此动作探测只认 405；写操作按动作
   回退网页表单。测试 Bug `312124`、`312125` 解决成功，测试任务 `9` 暂停成功。

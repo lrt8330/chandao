@@ -42,7 +42,9 @@ func TestManualZCodeInvokeNewTask(t *testing.T) {
 	} else {
 		t.Fatalf("聚焦侧栏失败：%v", err)
 	}
-	pressNewTaskWin()
+	if !pressNewTaskWin(hwnd) {
+		t.Fatalf("Ctrl+N 未发出：窗口不在前台")
+	}
 	time.Sleep(1500 * time.Millisecond)
 	if name, err := uia.FocusFirstEdit(hwnd); err == nil {
 		t.Logf("已聚焦输入框：%s", name)

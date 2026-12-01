@@ -114,6 +114,13 @@ type fakePlatform struct {
 	enterIneffective    bool
 	blockPaste          chan struct{}
 	findDelay           time.Duration
+	// notForeground 模拟「窗口不在前台」：按键注入必须因此失败，而不是
+	// 把按键发给别的前台窗口。
+	notForeground bool
+	// selectedAll 记录 Ctrl+A 的发送次数。
+	selectedAll int
+	// emptyComposer 让 readComposer 报告输入框为空。
+	emptyComposer bool
 }
 
 func (f *fakePlatform) install(s *Service) {
@@ -139,40 +146,66 @@ func (f *fakePlatform) install(s *Service) {
 		return true
 	}
 	s.clickWindowAt = func(uintptr, float64, float64) bool { return true }
+	s.foreground = func(uintptr) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return !f.notForeground
+	}
+	s.selectAll = func(uintptr) bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.notForeground {
+			return false
+		}
+		f.selectedAll++
+		return true
+	}
 	s.setClipboard = func(text string) (func(), bool) {
 		f.mu.Lock()
 		f.clipboard = text
 		f.mu.Unlock()
 		return func() {}, true
 	}
-	s.paste = func() bool {
+	s.paste = func(uintptr) bool {
 		if f.blockPaste != nil {
 			<-f.blockPaste
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.notForeground {
+			return false
+		}
 		f.pasted = true
 		return true
 	}
-	s.pressEnter = func() bool {
+	s.pressEnter = func(uintptr) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.notForeground {
+			return false
+		}
 		f.entered++
 		if !f.enterIneffective {
 			f.sent = true
 		}
 		return true
 	}
-	s.pressCtrlEnter = func() bool {
+	s.pressCtrlEnter = func(uintptr) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.notForeground {
+			return false
+		}
 		f.ctrlEntered++
 		f.sent = true
 		return true
 	}
-	s.pressNewTask = func() bool {
+	s.pressNewTask = func(uintptr) bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.notForeground {
+			return false
+		}
 		f.newTask++
 		return true
 	}
@@ -207,6 +240,9 @@ func (f *fakePlatform) install(s *Service) {
 	s.readComposer = func(uintptr) (string, bool) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if f.emptyComposer {
+			return "", true
+		}
 		if f.sent {
 			return "", true
 		}
@@ -356,6 +392,67 @@ func TestDispatchRejectsConcurrentRuns(t *testing.T) {
 	case <-finished:
 	case <-time.After(3 * time.Second):
 		t.Fatal("后台结果跟踪没有收尾")
+	}
+}
+
+// TestDispatchSkipsSelectAllWhenComposerEmpty 输入框本来就空时不该发 Ctrl+A：
+// 空输入框没有全选的必要，而按键一旦落到别的窗口就会全选用户的文字。
+func TestDispatchSkipsSelectAllWhenComposerEmpty(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	fake.mu.Lock()
+	fake.emptyComposer = true
+	fake.mu.Unlock()
+	if _, message, err := dispatchRequest(svc, root, 80*time.Millisecond, nil); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	} else if !strings.Contains(message, "粘贴") {
+		t.Fatalf("message = %q", message)
+	}
+	fake.mu.Lock()
+	selectedAll := fake.selectedAll
+	fake.mu.Unlock()
+	if selectedAll != 0 {
+		t.Fatalf("空输入框仍发送了 %d 次 Ctrl+A", selectedAll)
+	}
+}
+
+// TestDispatchSendsSelectAllWhenDraftExists 输入框有旧草稿时才全选，避免新旧
+// 提示词拼接。
+func TestDispatchSendsSelectAllWhenDraftExists(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	if _, _, err := dispatchRequest(svc, root, 80*time.Millisecond, nil); err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.selectedAll != 1 {
+		t.Fatalf("Ctrl+A 次数 = %d，期望 1", fake.selectedAll)
+	}
+}
+
+// TestDispatchStopsInjectingWhenWindowLosesForeground 窗口不在前台时不得发
+// 任何按键：粘贴要失败并降级到剪贴板，而不是把 Ctrl+V 发给别人。
+func TestDispatchStopsInjectingWhenWindowLosesForeground(t *testing.T) {
+	svc, fake, root := dispatchFixture(t)
+	fake.mu.Lock()
+	fake.notForeground = true
+	fake.mu.Unlock()
+	_, message, err := dispatchRequest(svc, root, 80*time.Millisecond, nil)
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	if !strings.Contains(message, "剪贴板") && !strings.Contains(message, "手动粘贴") {
+		t.Fatalf("非前台时应降级提示手动粘贴，message = %q", message)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.pasted {
+		t.Fatal("窗口不在前台时仍然执行了粘贴")
+	}
+	if fake.selectedAll != 0 {
+		t.Fatalf("窗口不在前台时仍然发送了 %d 次 Ctrl+A", fake.selectedAll)
+	}
+	if fake.entered != 0 || fake.ctrlEntered != 0 || fake.sendButton != 0 {
+		t.Fatalf("窗口不在前台时仍然尝试发送：enter=%d ctrlEnter=%d button=%d", fake.entered, fake.ctrlEntered, fake.sendButton)
 	}
 }
 

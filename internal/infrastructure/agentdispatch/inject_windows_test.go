@@ -53,6 +53,17 @@ func TestInputStructLayout(t *testing.T) {
 	}
 }
 
+// TestSendKeyComboRequiresForeground 无效句柄/窗口不在前台时必须直接放弃，
+// 连 SendInput 都不调用——这正是「按键落到别人窗口」的防线。
+func TestSendKeyComboRequiresForeground(t *testing.T) {
+	if foregroundIs(0) {
+		t.Fatal("句柄 0 不可能是前台窗口")
+	}
+	if sendKeyCombo(0, vkA, vkControl) {
+		t.Fatal("目标窗口无效时不应发送按键")
+	}
+}
+
 // TestVirtualDesktopNormalized 覆盖副屏在主屏左侧（负坐标）的换算：
 // 虚拟桌面左上角必须映射到 0，右下角必须映射到 65535，且不能出现负数
 // 或溢出后的巨值。

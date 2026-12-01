@@ -163,19 +163,23 @@ type Service struct {
 	readClipboard func() (string, bool)
 
 	// 注入接缝：测试时替换；生产实现见 inject_windows.go。
-	launchApp      func(spec launchSpec) error
-	findWindow     func(titleKeyword string, wait time.Duration) (uintptr, bool)
-	focusWindow    func(hwnd uintptr) bool
-	clickWindowAt  func(hwnd uintptr, rx, ry float64) bool
-	setClipboard   func(text string) (restore func(), ok bool)
-	paste          func() bool
-	pressEnter     func() bool
-	pressCtrlEnter func() bool
+	launchApp     func(spec launchSpec) error
+	findWindow    func(titleKeyword string, wait time.Duration) (uintptr, bool)
+	focusWindow   func(hwnd uintptr) bool
+	clickWindowAt func(hwnd uintptr, rx, ry float64) bool
+	// foreground 判断 hwnd 是否前台窗口：键盘事件只发给前台窗口，发键前
+	// 必须复核，否则按键会落到别人窗口里。
+	foreground   func(hwnd uintptr) bool
+	setClipboard func(text string) (restore func(), ok bool)
+	// 以下按键注入都带 hwnd：实现侧先校验前台再投递，测试替身据此断言。
+	paste          func(hwnd uintptr) bool
+	pressEnter     func(hwnd uintptr) bool
+	pressCtrlEnter func(hwnd uintptr) bool
 	// selectAll 在输入框聚焦后全选已有文字；粘贴会覆盖旧草稿。
-	selectAll func() bool
+	selectAll func(hwnd uintptr) bool
 	// prepareSession 在 Qoder 侧栏按工作目录新建会话；其他客户端为 nil。
 	prepareSession func(hwnd uintptr, workdir string) (workspace string, err error)
-	pressNewTask   func() bool
+	pressNewTask   func(hwnd uintptr) bool
 	// newTaskInProject 在指定项目行内点「新建任务」；ZCode 4 多项目时用它
 	// 保证新会话归属目标项目（Ctrl+N 会落到当前活动项目）。
 	newTaskInProject func(hwnd uintptr, projectName string) (string, error)
@@ -402,8 +406,11 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 				}
 			}
 			if s.pressNewTask != nil {
-				s.pressNewTask()
-				_ = run.Event(time.Now(), "new-task", "已发送 Ctrl+N 新建会话")
+				if !s.pressNewTask(hwnd) {
+					_ = run.Event(time.Now(), "new-task", "Ctrl+N 未发出：窗口不在前台")
+				} else {
+					_ = run.Event(time.Now(), "new-task", "已发送 Ctrl+N 新建会话")
+				}
 			}
 			if !focusedSidebar {
 				_ = run.Event(time.Now(), "new-task", "未能聚焦侧栏，Ctrl+N 可能未生效")
@@ -435,11 +442,23 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 				_ = run.Event(time.Now(), "composer", "已聚焦首个可编辑控件："+name)
 			}
 		}
-		// 复用任务页时输入框可能残留旧草稿：全选后粘贴覆盖，避免新旧
-		// 提示词拼在一起。
-		if composerFocused && s.selectAll != nil {
-			s.selectAll()
-			sleepFor(s.pace.selectAll)
+		// UIA 报告「已聚焦」只说明找到了控件并调用了 SetFocus，不代表键盘
+		// 焦点真的落在输入框上。继续发键前复核前台窗口，否则 Ctrl+A/Ctrl+V
+		// 会落到当时真正的前台窗口。
+		if composerFocused && s.foreground != nil && !s.foreground(hwnd) {
+			composerFocused = false
+			_ = run.Event(time.Now(), "composer-unfocused", "输入框已定位但窗口不在前台，停止注入按键")
+		}
+		// 复用任务页时输入框可能残留旧草稿：先全选再粘贴覆盖，避免新旧
+		// 提示词拼在一起。只在输入框确有内容时才发 Ctrl+A——空输入框没有
+		// 全选的必要，而误发到别的窗口会全选用户的文字。
+		if composerFocused && s.selectAll != nil && s.readComposer != nil {
+			if text, ok := s.readComposer(hwnd); ok && strings.TrimSpace(text) != "" {
+				if !s.selectAll(hwnd) {
+					_ = run.Event(time.Now(), "select-all-skipped", "窗口不在前台，跳过全选")
+				}
+				sleepFor(s.pace.selectAll)
+			}
 		}
 	} else {
 		sleepFor(s.pace.focus)
@@ -459,7 +478,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 	if !ok {
 		return "剪贴板不可用，prompt 已保存在 " + run.Dir(), false
 	}
-	pasted := s.paste()
+	pasted := s.paste(hwnd)
 	// ZCode：粘贴后读回输入框校验；为空则重试一次，仍为空按失败降级，
 	// 不能乐观报成功（提示词留在剪贴板等人工粘贴）。
 	if pasted && settings.Client == ClientZCode && s.readComposer != nil && s.focusComposer != nil {
@@ -468,7 +487,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 			_ = run.Event(time.Now(), "composer-retry", "粘贴未落进输入框，重试一次")
 			s.focusComposer(hwnd)
 			sleepFor(s.pace.retry)
-			pasted = s.paste()
+			pasted = s.paste(hwnd)
 			sleepFor(s.pace.retry)
 			if final, ok := s.readComposer(hwnd); !ok || strings.TrimSpace(final) == "" {
 				_ = s.copyOnly(prompt)
@@ -523,9 +542,9 @@ func (s *Service) sendPrompt(hwnd uintptr, settings Settings, prompt string, run
 	}
 	var attempts []attempt
 	if settings.SendKey == "ctrl+enter" {
-		attempts = append(attempts, attempt{"Ctrl+Enter", s.pressCtrlEnter})
+		attempts = append(attempts, attempt{"Ctrl+Enter", func() bool { return s.pressCtrlEnter(hwnd) }})
 	} else {
-		attempts = append(attempts, attempt{"Enter", s.pressEnter})
+		attempts = append(attempts, attempt{"Enter", func() bool { return s.pressEnter(hwnd) }})
 	}
 	button := s.invokeElement
 	if settings.Client != ClientZCode {
@@ -541,9 +560,9 @@ func (s *Service) sendPrompt(hwnd uintptr, settings Settings, prompt string, run
 		}})
 	}
 	if settings.SendKey != "ctrl+enter" {
-		attempts = append(attempts, attempt{"Ctrl+Enter", s.pressCtrlEnter})
+		attempts = append(attempts, attempt{"Ctrl+Enter", func() bool { return s.pressCtrlEnter(hwnd) }})
 	} else {
-		attempts = append(attempts, attempt{"Enter", s.pressEnter})
+		attempts = append(attempts, attempt{"Enter", func() bool { return s.pressEnter(hwnd) }})
 	}
 	for _, candidate := range attempts {
 		if candidate.send == nil || !candidate.send() {

@@ -30,7 +30,7 @@ func TestManualQoderWindowInjection(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	text := "禅道注入标记-ABC123"
 	if mode == "type" {
-		if !typeTextWin(text) {
+		if !typeTextWin(hwnd, text) {
 			t.Fatal("Unicode 键入失败")
 		}
 		return
@@ -40,7 +40,7 @@ func TestManualQoderWindowInjection(t *testing.T) {
 		t.Fatal("写剪贴板失败")
 	}
 	defer restore()
-	if !pasteClipboardWin() {
+	if !pasteClipboardWin(hwnd) {
 		t.Fatal("Ctrl+V 发送失败")
 	}
 	time.Sleep(800 * time.Millisecond)

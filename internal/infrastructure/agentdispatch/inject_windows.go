@@ -22,6 +22,7 @@ func (s *Service) installPlatform() {
 	s.launchApp = launchAppExec
 	s.findWindow = findWindowByTitle
 	s.focusWindow = focusWindowWin
+	s.foreground = foregroundIs
 	s.clickWindowAt = clickWindowAtWin
 	s.setClipboard = setClipboardWin
 	s.paste = pasteClipboardWin
@@ -73,7 +74,6 @@ var (
 	procGetWindowRect        = user32.NewProc("GetWindowRect")
 
 	procAttachThreadInput = user32.NewProc("AttachThreadInput")
-	procKeybdEvent        = user32.NewProc("keybd_event")
 	procSendInput         = user32.NewProc("SendInput")
 	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
 	procCreateToolhelp    = kernel32.NewProc("CreateToolhelp32Snapshot")
@@ -408,7 +408,11 @@ type winMouseInput struct {
 
 // typeTextWin 用 SendInput 的 KEYEVENTF_UNICODE 直接把文本作为键盘输入
 // 注入（绕过剪贴板与输入法）。文本较长时仍很快（每字符两个事件）。
-func typeTextWin(text string) bool {
+// 与组合键一样，必须先确认目标窗口在前台。
+func typeTextWin(hwnd uintptr, text string) bool {
+	if !ensureForeground(hwnd) {
+		return false
+	}
 	runes := []rune(text)
 	inputs := make([]winInput, 0, len(runes)*2)
 	for _, r := range runes {
@@ -431,44 +435,84 @@ func typeTextWin(text string) bool {
 	return int(sent) == len(inputs)
 }
 
-func pasteClipboardWin() bool {
-	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkV), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkV), 0, uintptr(keyeventfKeyup), 0)
-	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
+// foregroundIs 判断 hwnd 是否当前前台窗口。键盘事件没有目标窗口参数，
+// 只会进前台线程的输入队列，所以每次按键前都必须确认这一点。
+func foregroundIs(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	current, _, _ := procGetForegroundWindow.Call()
+	return current == hwnd
+}
+
+// ensureForeground 确认 hwnd 是前台窗口；不是就尝试切一次再确认。
+func ensureForeground(hwnd uintptr) bool {
+	if foregroundIs(hwnd) {
+		return true
+	}
+	if !focusWindowWin(hwnd) {
+		return false
+	}
+	return foregroundIs(hwnd)
+}
+
+func keyInput(vk uint16, flags uint32) winInput {
+	return winInput{typ: inputKeyboard, ki: keyboardInput{wVk: vk, dwFlags: flags}}
+}
+
+// releaseModifiers 补发修饰键抬起：投递不完整时防止 Ctrl 逻辑上一直按住
+// （那样用户之后正常按 A 就变成了 Ctrl+A）。
+func releaseModifiers(mods []uint16) {
+	if len(mods) == 0 {
+		return
+	}
+	inputs := make([]winInput, 0, len(mods))
+	for index := len(mods) - 1; index >= 0; index-- {
+		inputs = append(inputs, keyInput(mods[index], keyeventfKeyup))
+	}
+	procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(winInput{})))
+}
+
+// sendKeyCombo 在目标窗口确实是前台窗口时，把「修饰键按下 → 键按下/抬起
+// → 修饰键抬起」作为一次 SendInput 批量投递。
+//
+// 为什么必须这样：
+//  1. 不校验前台就发键，按键会落到当时的前台窗口（别的应用、托盘面板、
+//     输入法候选框），Ctrl+A 会全选别人的文字，Ctrl+N 会在编辑器里新建文件；
+//  2. 修饰键与主键分多次调用时，中途进程退出或被钩子吞掉 keyup，Ctrl 会
+//     一直处于按下状态，用户之后的普通按键就变成 Ctrl+组合键。
+func sendKeyCombo(hwnd uintptr, vk uint16, mods ...uint16) bool {
+	if !ensureForeground(hwnd) {
+		return false
+	}
+	inputs := make([]winInput, 0, len(mods)*2+2)
+	for _, mod := range mods {
+		inputs = append(inputs, keyInput(mod, 0))
+	}
+	inputs = append(inputs, keyInput(vk, 0), keyInput(vk, keyeventfKeyup))
+	for index := len(mods) - 1; index >= 0; index-- {
+		inputs = append(inputs, keyInput(mods[index], keyeventfKeyup))
+	}
+	sent, _, _ := procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(winInput{})))
+	if int(sent) != len(inputs) {
+		releaseModifiers(mods)
+		return false
+	}
 	return true
 }
 
-func pressEnterWin() bool {
-	procKeybdEvent.Call(uintptr(vkReturn), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkReturn), 0, uintptr(keyeventfKeyup), 0)
-	return true
-}
+// pasteClipboardWin 在目标窗口前台时发送 Ctrl+V。
+func pasteClipboardWin(hwnd uintptr) bool { return sendKeyCombo(hwnd, vkV, vkControl) }
 
-// pressSelectAllWin 发送 Ctrl+A（输入框聚焦后全选旧草稿）。
-func pressSelectAllWin() bool {
-	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkA), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkA), 0, uintptr(keyeventfKeyup), 0)
-	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
-	return true
-}
+// pressEnterWin 在目标窗口前台时发送 Enter。
+func pressEnterWin(hwnd uintptr) bool { return sendKeyCombo(hwnd, vkReturn) }
+
+// pressSelectAllWin 在目标窗口前台时发送 Ctrl+A（输入框聚焦后全选旧草稿）。
+func pressSelectAllWin(hwnd uintptr) bool { return sendKeyCombo(hwnd, vkA, vkControl) }
 
 // pressNewTaskWin 发送 Ctrl+N：ZCode 新建会话（工作区已由
 // --open-workspace 切换）。
-func pressNewTaskWin() bool {
-	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkN), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkN), 0, uintptr(keyeventfKeyup), 0)
-	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
-	return true
-}
+func pressNewTaskWin(hwnd uintptr) bool { return sendKeyCombo(hwnd, vkN, vkControl) }
 
 // pressCtrlEnterWin 发送 Ctrl+Enter（部分客户端以此发送）。
-func pressCtrlEnterWin() bool {
-	procKeybdEvent.Call(uintptr(vkControl), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkReturn), 0, 0, 0)
-	procKeybdEvent.Call(uintptr(vkReturn), 0, uintptr(keyeventfKeyup), 0)
-	procKeybdEvent.Call(uintptr(vkControl), 0, uintptr(keyeventfKeyup), 0)
-	return true
-}
+func pressCtrlEnterWin(hwnd uintptr) bool { return sendKeyCombo(hwnd, vkReturn, vkControl) }

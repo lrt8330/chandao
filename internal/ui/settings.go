@@ -368,7 +368,19 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 							Invalid: func() bool { return popupError.Get() != "" },
 							Style:   core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)},
 						},
-						core.Text{Content: "0 表示一直保留；鼠标悬停可暂停自动消失", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{Content: "0 表示一直保留（不自动消失，需手动关闭）；鼠标悬停可暂停倒计时", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{
+							// 填 0 时把后果说在前面：否则用户会以为弹窗坏了，或者
+							// 以为填 0 等于关掉弹窗。
+							When: func() bool { return popupIsSticky(popupText.Get()) },
+							Then: func(cx *core.Scope) core.Node {
+								return core.Text{
+									TestID:  "popup-sticky-hint",
+									Content: "当前填的是 0：消息弹窗不会自动消失，会一直留在屏幕上直到点关闭。",
+									Style:   ui.TypeCaption, StyleFunc: ui.Colored(colors.Warn),
+								}
+							},
+						},
 						core.Show{
 							When: func() bool { return popupError.Get() != "" },
 							Then: func(cx *core.Scope) core.Node {
@@ -541,6 +553,13 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			},
 		},
 	}
+}
+
+// popupIsSticky 判断输入框里的值是否表示「弹窗不自动消失」（0 秒）。
+// 只用于界面提示，真正的校验仍走 0–60 的区间检查。
+func popupIsSticky(raw string) bool {
+	seconds, err := strconv.Atoi(strings.TrimSpace(raw))
+	return err == nil && seconds == 0
 }
 
 // settingsGroup 是对话框里的浅底列表组：字段、辅文和错误按 iOS 设置的

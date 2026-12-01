@@ -289,6 +289,19 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						},
 						core.Text{Content: "切换地址后会退出当前登录，凭据按服务器分别保存", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 						core.Show{
+							// 明文 HTTP 无法防止局域网嗅探：明确提示，而不是默默接受。
+							When: func() bool {
+								return strings.HasPrefix(strings.ToLower(strings.TrimSpace(baseURLText.Get())), "http://")
+							},
+							Then: func(cx *core.Scope) core.Node {
+								return core.Text{
+									TestID:  "base-url-insecure-hint",
+									Content: "当前使用明文 HTTP：登录凭据与事项内容在局域网内可能被嗅探，建议改用 https:// 地址。",
+									Style:   ui.TypeCaption, StyleFunc: ui.Colored(colors.Warn),
+								}
+							},
+						},
+						core.Show{
 							When: func() bool { return baseURLError.Get() != "" },
 							Then: func(cx *core.Scope) core.Node {
 								return settingsError(cx, baseURLError.Get, "base-url-error")
@@ -447,67 +460,67 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 							},
 						}},
 					}),
-						settingsGroup(cx, []core.Node{
-							core.Text{Content: "项目代码路径", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-							core.Text{Content: "每个禅道项目对应一个本地代码目录；调度时在该目录新建智能体会话。未配置的项目回退到项目根路径下的同名目录。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-							core.Dynamic(func(cx *core.Scope) core.Node {
-								names := projectNames.Get()
-								rows := make([]core.Node, 0, len(names)+2)
-								for _, name := range names {
-									sig := ensurePathSignal(name)
-									rows = append(rows, core.View{
-										Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-										Children: []core.Node{
-											core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
-												core.Text{Content: name, MaxLines: 1, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Text)},
-											}},
-											ui.Input{TestID: "project-path-" + name, Placeholder: "如 E:/work/" + name, Value: sig.Get, OnChange: sig.Set,
-												Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-										},
-									})
-								}
-								if len(names) == 0 {
-									rows = append(rows, core.Text{Content: "当前列表里还没有项目；可在下面手动新增一条映射。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
-								}
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "项目代码路径", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						core.Text{Content: "每个禅道项目对应一个本地代码目录；调度时在该目录新建智能体会话。未配置的项目回退到项目根路径下的同名目录。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							names := projectNames.Get()
+							rows := make([]core.Node, 0, len(names)+2)
+							for _, name := range names {
+								sig := ensurePathSignal(name)
 								rows = append(rows, core.View{
 									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 									Children: []core.Node{
-										ui.Input{TestID: "new-project-name", Placeholder: "禅道项目名", Value: newProjectName.Get, OnChange: newProjectName.Set,
-											Style: core.Style{Width: core.Pt(150), FlexShrink: 0}},
-										ui.Input{TestID: "new-project-path", Placeholder: "本地代码目录", Value: newProjectPath.Get, OnChange: newProjectPath.Set,
-											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-										ui.Button{Text: "添加映射", TestID: "add-project-path", Variant: ui.ButtonOutline, OnPress: func() {
-											name := strings.TrimSpace(newProjectName.Get())
-											if name == "" {
-												return
-											}
-											path := strings.TrimSpace(newProjectPath.Get())
-											if sig, ok := pathSignals[name]; ok {
-												sig.Set(path)
-											} else {
-												pendingPaths[name] = path
-												list := append([]string(nil), projectNames.Get()...)
-												if !slices.Contains(list, name) {
-													list = append(list, name)
-													sort.Strings(list)
-												}
-												projectNames.Set(list)
-											}
-											newProjectName.Set("")
-											newProjectPath.Set("")
+										core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
+											core.Text{Content: name, MaxLines: 1, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Text)},
 										}},
+										ui.Input{TestID: "project-path-" + name, Placeholder: "如 E:/work/" + name, Value: sig.Get, OnChange: sig.Set,
+											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
 									},
 								})
-								return core.View{Style: core.Style{Gap: 8}, Children: rows}
-							}),
-						}),
-						settingsGroup(cx, []core.Node{
-							core.View{
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+							}
+							if len(names) == 0 {
+								rows = append(rows, core.Text{Content: "当前列表里还没有项目；可在下面手动新增一条映射。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+							}
+							rows = append(rows, core.View{
+								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
 								Children: []core.Node{
-									ui.Switch{
-										TestID: "notifications-enabled", Label: "消息弹窗", Checked: notifications.Get, OnChange: notifications.Set,
-									},
+									ui.Input{TestID: "new-project-name", Placeholder: "禅道项目名", Value: newProjectName.Get, OnChange: newProjectName.Set,
+										Style: core.Style{Width: core.Pt(150), FlexShrink: 0}},
+									ui.Input{TestID: "new-project-path", Placeholder: "本地代码目录", Value: newProjectPath.Get, OnChange: newProjectPath.Set,
+										Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+									ui.Button{Text: "添加映射", TestID: "add-project-path", Variant: ui.ButtonOutline, OnPress: func() {
+										name := strings.TrimSpace(newProjectName.Get())
+										if name == "" {
+											return
+										}
+										path := strings.TrimSpace(newProjectPath.Get())
+										if sig, ok := pathSignals[name]; ok {
+											sig.Set(path)
+										} else {
+											pendingPaths[name] = path
+											list := append([]string(nil), projectNames.Get()...)
+											if !slices.Contains(list, name) {
+												list = append(list, name)
+												sort.Strings(list)
+											}
+											projectNames.Set(list)
+										}
+										newProjectName.Set("")
+										newProjectPath.Set("")
+									}},
+								},
+							})
+							return core.View{Style: core.Style{Gap: 8}, Children: rows}
+						}),
+					}),
+					settingsGroup(cx, []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+							Children: []core.Node{
+								ui.Switch{
+									TestID: "notifications-enabled", Label: "消息弹窗", Checked: notifications.Get, OnChange: notifications.Set,
+								},
 								core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
 									core.Text{Content: "消息弹窗", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 									core.Text{Content: "有新增或状态变化时在屏幕右下角提醒我", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},

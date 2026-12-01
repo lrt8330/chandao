@@ -233,6 +233,9 @@ func dispatchFixture(t *testing.T) (*Service, *fakePlatform, string) {
 	svc := NewService()
 	svc.pollInterval = 10 * time.Millisecond
 	svc.workspaceSettle = 0
+	// 注入流程的等待只为「给真实界面留时间」，测试里全部置零，避免机器
+	// 负载高时把 5 秒的结果超时耗光。
+	svc.pace = pacing{}
 	fake := &fakePlatform{window: 42}
 	fake.install(svc)
 	root := t.TempDir()
@@ -334,9 +337,10 @@ func TestDispatchRejectsConcurrentRuns(t *testing.T) {
 	svc, fake, root := dispatchFixture(t)
 	release := make(chan struct{})
 	fake.blockPaste = release
+	finished := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := dispatchRequest(svc, root, time.Second, nil)
+		_, _, err := dispatchRequest(svc, root, 100*time.Millisecond, func(string, string) { finished <- struct{}{} })
 		done <- err
 	}()
 	time.Sleep(30 * time.Millisecond)
@@ -346,6 +350,12 @@ func TestDispatchRejectsConcurrentRuns(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Fatalf("first dispatch: %v", err)
+	}
+	// 等后台结果跟踪收尾：它会在超时后写 status.json，不等就会撞上 TempDir 清理。
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台结果跟踪没有收尾")
 	}
 }
 

@@ -16,9 +16,12 @@ var (
 	ErrIncrementalBudgetExceeded = errors.New("incremental sync exceeded page budget")
 	ErrSnapshotTooLarge          = errors.New("snapshot exceeds item limit")
 	ErrStateLoad                 = errors.New("load application state")
-	ErrInvalidSettings           = errors.New("invalid settings")
-	ErrItemChanged               = errors.New("item no longer exists or its status changed")
-	ErrPageUnsupported           = errors.New("gateway does not support on-demand pages")
+	// ErrStateSave 标记本地状态写入失败，界面据此提示检查数据目录权限。
+	// 用哨兵错误而不是比对错误文本：文案随时会改，判定不该跟着改。
+	ErrStateSave       = errors.New("save application state")
+	ErrInvalidSettings = errors.New("invalid settings")
+	ErrItemChanged     = errors.New("item no longer exists or its status changed")
+	ErrPageUnsupported = errors.New("gateway does not support on-demand pages")
 )
 
 // RefreshResult is the snapshot and changes produced by a successful refresh.
@@ -100,7 +103,7 @@ func (c *Controller) UpdateSettings(ctx context.Context, pollSeconds int, notifi
 		return fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
 	if err := c.store.Save(ctx, snapshot); err != nil {
-		return fmt.Errorf("save settings: %w", err)
+		return fmt.Errorf("%w: save settings: %w", ErrStateSave, err)
 	}
 	c.snapshot = snapshot
 	select {
@@ -121,7 +124,7 @@ func (c *Controller) UpdateAgentSettings(ctx context.Context, agent AgentSetting
 		return fmt.Errorf("%w: %w", ErrInvalidSettings, err)
 	}
 	if err := c.store.Save(ctx, snapshot); err != nil {
-		return fmt.Errorf("save settings: %w", err)
+		return fmt.Errorf("%w: save settings: %w", ErrStateSave, err)
 	}
 	c.snapshot = snapshot
 	return nil
@@ -336,7 +339,7 @@ func (c *Controller) AcknowledgeNotifications(ctx context.Context, keys []string
 		return fmt.Errorf("%w: %v", ErrInvalidSettings, err)
 	}
 	if err := c.store.Save(ctx, next); err != nil {
-		return fmt.Errorf("save acknowledged notifications: %w", err)
+		return fmt.Errorf("%w: save acknowledged notifications: %w", ErrStateSave, err)
 	}
 	c.snapshot = next
 	return nil
@@ -359,7 +362,7 @@ func (c *Controller) QueueNotifications(ctx context.Context, changes []domain.Ch
 		return fmt.Errorf("%w: %v", ErrInvalidSettings, err)
 	}
 	if err := c.store.Save(ctx, next); err != nil {
-		return fmt.Errorf("save pending notifications: %w", err)
+		return fmt.Errorf("%w: save pending notifications: %w", ErrStateSave, err)
 	}
 	c.snapshot = next
 	return nil
@@ -546,7 +549,7 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 	if shouldPersist {
 		if err := c.store.Save(ctx, snapshot); err != nil {
 			c.refreshMu.Unlock()
-			return RefreshResult{}, fmt.Errorf("save snapshot: %w", err)
+			return RefreshResult{}, fmt.Errorf("%w: save snapshot: %w", ErrStateSave, err)
 		}
 	}
 	c.snapshot = snapshot
@@ -634,7 +637,7 @@ func (c *Controller) refreshRecentLocked(ctx context.Context, gateway RecentGate
 	if len(changes) > 0 || totalsChanged || c.reconciles%persistEveryIncremental == 0 {
 		if err := c.store.Save(ctx, snapshot); err != nil {
 			c.refreshMu.Unlock()
-			return RefreshResult{}, fmt.Errorf("save snapshot: %w", err)
+			return RefreshResult{}, fmt.Errorf("%w: save snapshot: %w", ErrStateSave, err)
 		}
 	}
 	c.snapshot = snapshot
@@ -799,7 +802,12 @@ func (c *Controller) fetchItemDetailLocked(ctx context.Context, itemType domain.
 }
 
 // RunItemAction 对一条事项执行生命周期操作（开始/完成/解决/关闭等）。
-// 会话过期时重新登录并重试一次；成功后由调用方触发刷新以反映最新状态。
+//
+// 只有 ErrSessionExpired 会重登录并重试一次：禅道在会话失效时返回登录页
+// 且不会执行操作，因此这次重试不会造成重复提交。其余错误——尤其是
+// ErrActionOutcomeUnknown（请求已发出但结果无法判定）——一律直接返回，
+// 由界面提示用户刷新核实，绝不自动重试。
+// 成功后由调用方触发刷新以反映最新状态。
 func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action string) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()

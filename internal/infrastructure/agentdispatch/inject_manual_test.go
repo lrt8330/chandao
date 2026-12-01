@@ -23,7 +23,7 @@ func TestManualQoderWindowInjection(t *testing.T) {
 	if !focusWindowWin(hwnd) {
 		t.Fatal("聚焦失败")
 	}
-	time.Sleep(focusSettle)
+	time.Sleep(defaultPacing().focus)
 	if !clickWindowAtWin(hwnd, defaultClickX, defaultClickY) {
 		t.Fatal("点击输入框区域失败")
 	}

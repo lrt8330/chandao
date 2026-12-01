@@ -35,12 +35,50 @@ const (
 	// 输入框通常在底部居中）。置为负数可禁用点击。
 	defaultClickX = 0.50
 	defaultClickY = 0.85
-
-	// focusSettle 等待窗口内部完成初始化并把焦点交给输入框。
-	focusSettle = 1500 * time.Millisecond
-	// zcodeNewTaskSettle 等待 Ctrl+N 新会话视图渲染完成（输入框自动聚焦）。
-	zcodeNewTaskSettle = 1200 * time.Millisecond
 )
+
+// pacing 汇总注入流程里各阶段的等待时长。这些都是「给界面留时间」的经验
+// 值，生产用 defaultPacing()；测试整体置零，让调度立即完成——否则固定
+// sleep 会让测试在并行跑、机器繁忙时超时抖动。
+type pacing struct {
+	// session 是 Qoder 新建会话后等界面渲染的时长。
+	session time.Duration
+	// newTask 是 Ctrl+N 后等新会话输入框渲染的时长。
+	newTask time.Duration
+	// focus 是窗口聚焦后等焦点落到输入框的时长。
+	focus time.Duration
+	// selectAll 是全选旧草稿后、粘贴前的间隔。
+	selectAll time.Duration
+	// verify 是粘贴后读回输入框前的等待。
+	verify time.Duration
+	// retry 是粘贴失败重试前后的间隔。
+	retry time.Duration
+	// poll 是聚焦/读回这类轮询的间隔。
+	poll time.Duration
+	// clipboard 是粘贴后延迟恢复剪贴板的时长：webview 异步读取剪贴板，
+	// 立刻恢复会让粘贴落空。
+	clipboard time.Duration
+}
+
+func defaultPacing() pacing {
+	return pacing{
+		session:   900 * time.Millisecond,
+		newTask:   1200 * time.Millisecond,
+		focus:     1500 * time.Millisecond,
+		selectAll: 150 * time.Millisecond,
+		verify:    600 * time.Millisecond,
+		retry:     300 * time.Millisecond,
+		poll:      250 * time.Millisecond,
+		clipboard: 900 * time.Millisecond,
+	}
+}
+
+// sleepFor 是带零值判断的等待：pacing 置零时立即返回。
+func sleepFor(d time.Duration) {
+	if d > 0 {
+		time.Sleep(d)
+	}
+}
 
 // Settings 是调度所需的全部配置；来自应用设置。
 type Settings struct {
@@ -116,6 +154,8 @@ type Service struct {
 	pollInterval time.Duration
 	// workspaceSettle 是切换工作区后等待界面稳定的时间；测试设为 0。
 	workspaceSettle time.Duration
+	// pace 是注入各阶段的等待时长；测试整体置零。
+	pace pacing
 
 	// processRunning 检查客户端进程是否已在运行；存在则不重复启动。
 	processRunning func(exePath string) bool
@@ -151,7 +191,7 @@ type Service struct {
 }
 
 func NewService() *Service {
-	s := &Service{pollInterval: 3 * time.Second, workspaceSettle: 1500 * time.Millisecond}
+	s := &Service{pollInterval: 3 * time.Second, workspaceSettle: 1500 * time.Millisecond, pace: defaultPacing()}
 	s.installPlatform()
 	return s
 }
@@ -189,7 +229,7 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 		return nil, "", err
 	}
 	// 附件先落盘（失败降级为仅清单），提示词里指向本地目录。
-	attachmentsDir, savedFiles, attachErr := SaveAttachments(run, req.Detail, req.FetchAttachment)
+	attachmentsDir, savedFiles, attachErr := SaveAttachments(req.Ctx, run, req.Detail, req.FetchAttachment)
 	if attachErr != nil {
 		_ = run.Event(time.Now(), "attachments", "附件下载全部失败: "+attachErr.Error())
 	}
@@ -322,7 +362,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		}
 		workspace = name
 		_ = run.Event(time.Now(), "session", "已在 Qoder 工作区 "+name+" 新建会话")
-		time.Sleep(900 * time.Millisecond)
+		sleepFor(s.pace.session)
 	}
 
 	if settings.Client == ClientZCode {
@@ -357,7 +397,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 						}
 					}
 					if !focusedSidebar {
-						time.Sleep(250 * time.Millisecond)
+						sleepFor(s.pace.poll)
 					}
 				}
 			}
@@ -369,14 +409,14 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 				_ = run.Event(time.Now(), "new-task", "未能聚焦侧栏，Ctrl+N 可能未生效")
 			}
 		}
-		time.Sleep(zcodeNewTaskSettle)
+		sleepFor(s.pace.newTask)
 		// 等新会话输入框就绪后再聚焦（能读到编辑控件说明已渲染）。
 		if s.readComposer != nil {
 			for attempt := 0; attempt < 20; attempt++ {
 				if _, ok := s.readComposer(hwnd); ok {
 					break
 				}
-				time.Sleep(250 * time.Millisecond)
+				sleepFor(s.pace.poll)
 			}
 		}
 		composerFocused := false
@@ -399,10 +439,10 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 		// 提示词拼在一起。
 		if composerFocused && s.selectAll != nil {
 			s.selectAll()
-			time.Sleep(150 * time.Millisecond)
+			sleepFor(s.pace.selectAll)
 		}
 	} else {
-		time.Sleep(focusSettle)
+		sleepFor(s.pace.focus)
 		// Qoder 的新任务页会把焦点交给输入框；再点一次可能落到模型/分支
 		// 工具栏上把焦点带走，所以新建会话后直接粘贴。
 		if workspace == "" {
@@ -423,13 +463,13 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 	// ZCode：粘贴后读回输入框校验；为空则重试一次，仍为空按失败降级，
 	// 不能乐观报成功（提示词留在剪贴板等人工粘贴）。
 	if pasted && settings.Client == ClientZCode && s.readComposer != nil && s.focusComposer != nil {
-		time.Sleep(600 * time.Millisecond)
+		sleepFor(s.pace.verify)
 		if text, ok := s.readComposer(hwnd); !ok || strings.TrimSpace(text) == "" {
 			_ = run.Event(time.Now(), "composer-retry", "粘贴未落进输入框，重试一次")
 			s.focusComposer(hwnd)
-			time.Sleep(300 * time.Millisecond)
+			sleepFor(s.pace.retry)
 			pasted = s.paste()
-			time.Sleep(500 * time.Millisecond)
+			sleepFor(s.pace.retry)
 			if final, ok := s.readComposer(hwnd); !ok || strings.TrimSpace(final) == "" {
 				_ = s.copyOnly(prompt)
 				return "ZCode 新会话已打开，但未能确认输入框收到内容；prompt 已复制到剪贴板，请手动粘贴。", false
@@ -444,7 +484,7 @@ func (s *Service) inject(settings Settings, run *Run, prompt, workdir string) (s
 	if pasted {
 		// webview 异步读取剪贴板：立刻恢复旧内容会抢在读取之前，导致粘贴
 		// 落空。延迟恢复；降级路径（copyOnly）则完全不恢复。
-		time.AfterFunc(900*time.Millisecond, restore)
+		time.AfterFunc(s.pace.clipboard, restore)
 	} else {
 		restore()
 	}
@@ -533,7 +573,7 @@ func (s *Service) composerCleared(hwnd uintptr, prompt string) bool {
 		return strings.TrimSpace(text) == "" || !strings.Contains(text, marker)
 	}
 	for attempt := 0; attempt < 4; attempt++ {
-		time.Sleep(250 * time.Millisecond)
+		sleepFor(s.pace.poll)
 		text, ok := s.readComposer(hwnd)
 		if ok {
 			if cleared(text) {
@@ -549,7 +589,7 @@ func (s *Service) composerCleared(hwnd uintptr, prompt string) bool {
 				continue
 			}
 		}
-		time.Sleep(150 * time.Millisecond)
+		sleepFor(s.pace.retry)
 		if text, ok := s.readComposer(hwnd); ok && cleared(text) {
 			return true
 		}

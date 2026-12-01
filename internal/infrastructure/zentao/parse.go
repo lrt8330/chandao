@@ -718,7 +718,7 @@ func (spec assignedSpec) unfinished(status string) (bool, error) {
 	case "done", "cancel", "canceled", "cancelled", "closed", "resolved":
 		return false, nil
 	default:
-		return false, errors.New("unknown raw status code")
+		return false, fmt.Errorf("%w: unknown raw status code %q", ErrParse, status)
 	}
 }
 

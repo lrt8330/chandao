@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"chandao/zentaotray/internal/infrastructure/appdir"
 	"chandao/zentaotray/internal/ui"
 )
 
@@ -93,7 +94,10 @@ func logStampValid(stamp string) bool {
 }
 
 func crashEntries(limit int) []ui.LogEntryView {
-	dir := filepath.Join(os.Getenv("LOCALAPPDATA"), "dev.chandao.zentaotray", "Logs", "crashes")
+	dir := appdir.CrashDir()
+	if dir == "" {
+		return nil
+	}
 	items, err := os.ReadDir(dir)
 	if err != nil {
 		return nil

@@ -1,9 +1,9 @@
 package application_test
 
 import (
-	"reflect"
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"chandao/zentaotray/internal/application"

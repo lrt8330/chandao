@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"chandao/zentaotray/internal/infrastructure/appdir"
 )
 
 const (
@@ -93,8 +95,8 @@ func runWatchdog(pid int, dataDir string) {
 		watchdogLog(dataDir, "读取进程 %d 退出码失败: %v", pid, err)
 		return
 	}
-	crashDir := filepath.Join(os.Getenv("LOCALAPPDATA"), "dev.chandao.zentaotray", "Logs", "crashes")
-	if !panicReportAfter(crashDir, started) {
+	crashDir := appdir.CrashDir()
+	if crashDir == "" || !panicReportAfter(crashDir, started) {
 		watchdogLog(dataDir, "进程退出 code=%d，未见 panic 报告，不重启", exitCode)
 		return
 	}

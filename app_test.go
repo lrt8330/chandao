@@ -296,6 +296,12 @@ func TestNewWorkbenchRuntimeInitializesResolvedBaseURL(t *testing.T) {
 	})
 }
 
+// configuredZentaoBaseURL 是测试专用的无参入口：只看环境变量与默认值，
+// 不读数据目录。生产代码始终显式传入 dataDir。
+func configuredZentaoBaseURL() string {
+	return resolveZentaoBaseURL("")
+}
+
 func TestConfiguredZentaoBaseURL(t *testing.T) {
 	t.Setenv("ZENTAO_BASE_URL", "  http://127.0.0.1:8080/biz/  ")
 	if got := configuredZentaoBaseURL(); got != "http://127.0.0.1:8080/biz/" {
@@ -381,8 +387,9 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "application session", err: fmt.Errorf("fetch: %w", application.ErrSessionExpired), want: sessionMessage},
 		{name: "zentao session", err: fmt.Errorf("fetch: %w", zentao.ErrSessionExpired), want: sessionMessage},
 		{name: "state load", err: fmt.Errorf("load: %w", application.ErrStateLoad), want: stateLoadMessage},
-		{name: "state save", err: errors.New("save snapshot: private filesystem detail"), want: stateSaveMessage},
-		{name: "settings save", err: errors.New("save settings: private filesystem detail"), want: stateSaveMessage},
+		{name: "state save", err: fmt.Errorf("%w: save snapshot: private filesystem detail", application.ErrStateSave), want: stateSaveMessage},
+		{name: "settings save", err: fmt.Errorf("%w: save settings: private filesystem detail", application.ErrStateSave), want: stateSaveMessage},
+		{name: "parse prefix", err: fmt.Errorf("%w: parse assigned task page 1: bad html", zentao.ErrParse), want: parseMessage},
 		{name: "invalid settings", err: fmt.Errorf("update: %w", application.ErrInvalidSettings), want: settingsMessage},
 		{name: "invalid edition", err: fmt.Errorf("update: %w", zentao.ErrInvalidEdition), want: invalidEditionMessage},
 		{name: "edition detection", err: fmt.Errorf("login: %w", zentao.ErrEditionDetectionFailed), want: editionDetectionMessage},

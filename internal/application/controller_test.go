@@ -1118,6 +1118,25 @@ func TestControllerRunsItemActionWithSessionRetry(t *testing.T) {
 	}
 }
 
+// TestControllerDoesNotRetryNonSessionActionFailure 除会话过期外的失败一律
+// 不重试：写操作可能已被服务端执行（结果未知），重试会造成重复提交。
+func TestControllerDoesNotRetryNonSessionActionFailure(t *testing.T) {
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(testItem("108", domain.ItemTask, ""))
+	gateway := &fakeGateway{actionErrs: []error{errors.New("submit zentao action form")}}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, nil)
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "108", Type: domain.ItemTask}, "start"); err == nil {
+		t.Fatal("RunItemAction() error = nil, want failure")
+	}
+	if gateway.actionCalls != 1 {
+		t.Errorf("action calls = %d, want 1 (no retry)", gateway.actionCalls)
+	}
+}
+
 // TestControllerRunsItemActionWithoutLogin 首次调用前会先登录。
 func TestControllerRunsItemActionWithoutLogin(t *testing.T) {
 	snapshot := application.DefaultSnapshot()

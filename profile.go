@@ -75,10 +75,6 @@ func resolveZentaoBaseURL(dataDir string) string {
 	return loadSavedZentaoBaseURL(dataDir)
 }
 
-func configuredZentaoBaseURL() string {
-	return resolveZentaoBaseURL("")
-}
-
 func normalizeZentaoEdition(raw string) (string, error) {
 	edition := strings.TrimSpace(raw)
 	switch edition {

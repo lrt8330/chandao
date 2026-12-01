@@ -21,7 +21,8 @@ const (
 // SaveAttachments 把 detail 里的附件逐个下载到 run 目录的 attachments/
 // 子目录（文件名 <序号>-<安全名>）。单个失败不中断，全部失败返回错误。
 // 返回成功保存的相对目录与文件清单。
-func SaveAttachments(run *Run, detail domain.ItemDetail, fetch func(ctx context.Context, rawURL string) ([]byte, error)) (string, []string, error) {
+// parent 是应用级 ctx：应用退出时附件下载随之取消，不会在后台拖到 10×30 秒。
+func SaveAttachments(parent context.Context, run *Run, detail domain.ItemDetail, fetch func(ctx context.Context, rawURL string) ([]byte, error)) (string, []string, error) {
 	if fetch == nil || len(detail.Attachments) == 0 {
 		return "", nil, nil
 	}
@@ -39,7 +40,7 @@ func SaveAttachments(run *Run, detail domain.ItemDetail, fetch func(ctx context.
 		if strings.TrimSpace(att.URL) == "" {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 		data, err := fetch(ctx, att.URL)
 		cancel()
 		if err != nil {

@@ -138,7 +138,7 @@ Windows 下为 `%APPDATA%\dev.chandao.zentaotray\`（NSGo `cx.DataDir()`）：
 | `runs/<type>-<id>/<时间戳>/` | 智能体运行记录：`prompt.md`、`events.jsonl`、`status.json`、`result.md`、`attachments/` |
 | `logs/app.log`（及 `.1`） | 应用日志，2 MiB 轮转一代 |
 | `localapi.json` | MCP 子进程发现文件，GUI 退出时删除 |
-| `app.lock` / `show.signal` | 单实例锁与二次启动聚焦信号 |
+| `app.lock` / `show.signal` | 单实例锁的持有者 PID（仅供排障）与二次启动聚焦信号 |
 | `autostart.optout` | 用户明确关闭过开机启动的标记 |
 
 ## 代码结构

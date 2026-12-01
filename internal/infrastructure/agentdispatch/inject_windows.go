@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -73,7 +74,6 @@ var (
 
 	procAttachThreadInput = user32.NewProc("AttachThreadInput")
 	procKeybdEvent        = user32.NewProc("keybd_event")
-	procMouseEvent        = user32.NewProc("mouse_event")
 	procSendInput         = user32.NewProc("SendInput")
 	procGetSystemMetrics  = user32.NewProc("GetSystemMetrics")
 	procCreateToolhelp    = kernel32.NewProc("CreateToolhelp32Snapshot")
@@ -107,10 +107,17 @@ const (
 	vkMenu         = 0x12
 	keyeventfKeyup = 0x0002
 
-	mouseeventfMove     = 0x0001
-	mouseeventfLeftdown = 0x0002
-	mouseeventfLeftup   = 0x0004
-	mouseeventfAbsolute = 0x8000
+	mouseeventfMove        = 0x0001
+	mouseeventfLeftdown    = 0x0002
+	mouseeventfLeftup      = 0x0004
+	mouseeventfAbsolute    = 0x8000
+	mouseeventfVirtualDesk = 0x4000
+
+	// GetSystemMetrics 的虚拟桌面指标：左上角可为负（副屏在主屏左侧）。
+	smXVirtualScreen  = 76
+	smYVirtualScreen  = 77
+	smCXVirtualScreen = 78
+	smCYVirtualScreen = 79
 )
 
 type rect struct {
@@ -157,8 +164,12 @@ func processRunningWin(exePath string) bool {
 	}
 }
 
-// clickWindowAtWin 把窗口内相对位置 (rx, ry) 映射为屏幕绝对坐标后点击，
+// clickWindowAtWin 把窗口内相对位置 (rx, ry) 映射为虚拟桌面坐标后点击，
 // 用于把键盘焦点交给 Electron 客户端的输入框。
+//
+// 必须按「虚拟桌面」而不是主屏换算：副屏挂在主屏左侧/上方时窗口坐标是负
+// 值，用主屏宽高归一化会把点击送到别的屏幕。MOUSEEVENTF_VIRTUALDESK 让
+// 0..65535 覆盖整个虚拟桌面。
 func clickWindowAtWin(hwnd uintptr, rx, ry float64) bool {
 	var r rect
 	if !callBool(procGetWindowRect, hwnd, uintptr(unsafe.Pointer(&r))) {
@@ -168,20 +179,34 @@ func clickWindowAtWin(hwnd uintptr, rx, ry float64) bool {
 	if width <= 0 || height <= 0 {
 		return false
 	}
-	screenW, _, _ := procGetSystemMetrics.Call(0)
-	screenH, _, _ := procGetSystemMetrics.Call(1)
-	if screenW <= 1 || screenH <= 1 {
+	vLeft, _, _ := procGetSystemMetrics.Call(smXVirtualScreen)
+	vTop, _, _ := procGetSystemMetrics.Call(smYVirtualScreen)
+	vWidth, _, _ := procGetSystemMetrics.Call(smCXVirtualScreen)
+	vHeight, _, _ := procGetSystemMetrics.Call(smCYVirtualScreen)
+	left, top := int32(vLeft), int32(vTop)
+	spanX, spanY := int32(vWidth), int32(vHeight)
+	if spanX <= 1 || spanY <= 1 {
 		return false
 	}
 	x := r.Left + int32(float64(width)*rx)
 	y := r.Top + int32(float64(height)*ry)
-	nx := uintptr(x) * 65535 / (screenW - 1)
-	ny := uintptr(y) * 65535 / (screenH - 1)
-	procMouseEvent.Call(uintptr(mouseeventfAbsolute|mouseeventfMove), nx, ny, 0, 0)
-	time.Sleep(60 * time.Millisecond)
-	procMouseEvent.Call(uintptr(mouseeventfAbsolute|mouseeventfLeftdown), 0, 0, 0, 0)
-	procMouseEvent.Call(uintptr(mouseeventfAbsolute|mouseeventfLeftup), 0, 0, 0, 0)
-	return true
+	nx, ny := virtualDesktopNormalized(x, y, left, top, spanX, spanY)
+	flags := uint32(mouseeventfAbsolute | mouseeventfVirtualDesk)
+	inputs := []winMouseInput{
+		{typ: inputMouse, mi: mouseInput{dx: nx, dy: ny, dwFlags: flags | mouseeventfMove}},
+		{typ: inputMouse, mi: mouseInput{dx: nx, dy: ny, dwFlags: flags | mouseeventfLeftdown}},
+		{typ: inputMouse, mi: mouseInput{dx: nx, dy: ny, dwFlags: flags | mouseeventfLeftup}},
+	}
+	sent, _, _ := procSendInput.Call(uintptr(len(inputs)), uintptr(unsafe.Pointer(&inputs[0])), uintptr(unsafe.Sizeof(winMouseInput{})))
+	return int(sent) == len(inputs)
+}
+
+// virtualDesktopNormalized 把虚拟桌面绝对坐标换算成 SendInput 的 0..65535。
+// 副屏在主屏左侧时 left/x 为负，全程用 int64 计算，避免负值经 uintptr 转换
+// 变成天文数字把点击送错位置。
+func virtualDesktopNormalized(x, y, left, top, spanX, spanY int32) (int32, int32) {
+	return int32(int64(x-left) * 65535 / int64(spanX-1)),
+		int32(int64(y-top) * 65535 / int64(spanY-1))
 }
 
 func callBool(proc *syscall.LazyProc, args ...uintptr) bool {
@@ -206,22 +231,40 @@ func findWindowByTitle(titleKeyword string, wait time.Duration) (uintptr, bool) 
 	}
 }
 
-func scanWindowByTitle(keyword string) uintptr {
-	var found uintptr
-	callback := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		if found != 0 {
+// 窗口枚举回调只注册一次并复用。syscall.NewCallback 每次调用都会占用
+// Go 运行时回调表里的一个槽位（上限 cb_max=2000，进程内永不回收），而
+// findWindowByTitle 每 300ms 轮询一次——按次新建的话，十几次调度就会把槽位
+// 用光，随后进程以不可恢复的 fatal error（too many callback functions）
+// 直接退出。因此改为包级回调 + 共享扫描状态。
+var (
+	windowScanMu      sync.Mutex
+	windowScanKeyword string
+	windowScanFound   uintptr
+	windowScanProc    = syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+		if windowScanFound != 0 {
 			return 1
 		}
 		if !callBool(procIsWindowVisible, hwnd) {
 			return 1
 		}
-		title := windowTitle(hwnd)
-		if strings.Contains(strings.ToLower(title), keyword) {
-			found = hwnd
+		if strings.Contains(strings.ToLower(windowTitle(hwnd)), windowScanKeyword) {
+			windowScanFound = hwnd
 		}
 		return 1
 	})
-	procEnumWindows.Call(callback, 0)
+)
+
+// scanWindowByTitle 枚举可见顶层窗口，返回标题包含 keyword 的第一个句柄。
+// 调用被 windowScanMu 串行化，共享状态只在该锁内读写。
+func scanWindowByTitle(keyword string) uintptr {
+	windowScanMu.Lock()
+	defer windowScanMu.Unlock()
+	windowScanKeyword = keyword
+	windowScanFound = 0
+	procEnumWindows.Call(windowScanProc, 0)
+	found := windowScanFound
+	windowScanFound = 0
+	windowScanKeyword = ""
 	return found
 }
 
@@ -327,6 +370,7 @@ func writeClipboardWin(text string) bool {
 const (
 	keyeventfUnicode   = 0x0004
 	keyeventfUnicodeUp = 0x0008
+	inputMouse         = 0
 	inputKeyboard      = 1
 )
 
@@ -341,6 +385,25 @@ type winInput struct {
 	typ uint32
 	_   [4]byte
 	ki  keyboardInput
+	// INPUT 是 type + 联合体，联合体大小取最大成员 MOUSEINPUT(32)，
+	// 因此 64 位下 INPUT 固定 40 字节。SendInput 要求 cbSize 精确等于它，
+	// 传 32 会直接返回 0（事件被丢弃），这里补齐到 40。
+	_ [8]byte
+}
+
+// mouseInput 对应 MOUSEINPUT（32 字节）；winMouseInput 是带 union 对齐的 INPUT。
+type mouseInput struct {
+	dx, dy    int32
+	mouseData uint32
+	dwFlags   uint32
+	time      uint32
+	extra     uintptr
+}
+
+type winMouseInput struct {
+	typ uint32
+	_   [4]byte
+	mi  mouseInput
 }
 
 // typeTextWin 用 SendInput 的 KEYEVENTF_UNICODE 直接把文本作为键盘输入

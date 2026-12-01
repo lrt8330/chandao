@@ -6,27 +6,17 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/appdir"
 	"chandao/zentaotray/internal/infrastructure/localapi"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// AppDirName 与 nsgo.yaml 的应用 ID 一致：MCP 子进程按同一路径找到
-// 本机 API 发现文件。
-const AppDirName = "dev.chandao.zentaotray"
-
 // DataDir 返回 GUI 进程使用的数据目录（Windows 下为 AppData\Roaming）。
 func DataDir() (string, error) {
-	base, err := os.UserConfigDir()
-	if err != nil {
-		return "", fmt.Errorf("定位数据目录失败: %w", err)
-	}
-	return filepath.Join(base, AppDirName), nil
+	return appdir.DataDir()
 }
 
 // New 构造带三个工具的 MCP 服务端。

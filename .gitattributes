@@ -1,0 +1,20 @@
+# 统一行尾：仓库按 LF 存储，检出时不转换。
+# Windows 上编辑器若写入 CRLF，git 会在提交时归一化，避免 gofmt -l 对整仓报错。
+* text=auto eol=lf
+
+*.go text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.svg text eol=lf
+*.txt text eol=lf
+
+# 二进制资源不做任何转换
+*.png binary
+*.ico binary
+*.jpg binary
+*.gif binary
+*.zip binary
+*.exe binary
+*.db binary

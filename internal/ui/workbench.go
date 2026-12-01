@@ -378,7 +378,7 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 						return entry.name
 					}
 					return entry.item.Title
-					}, EstimatedSize: 56, Gap: 6,
+				}, EstimatedSize: 56, Gap: 6,
 				Empty: core.Dynamic(func(cx *core.Scope) core.Node {
 					if loading() {
 						return loadingState(cx)
@@ -560,7 +560,7 @@ func projectGroupHeader(cx *core.Scope, entry listEntry) core.Node {
 		TestID: "project-group-" + entry.name,
 		Style: core.Style{
 			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
-			Padding: core.Edges{Top: core.Points(10), Bottom: core.Points(4), Left: core.Points(2)},
+			Padding:  core.Edges{Top: core.Points(10), Bottom: core.Points(4), Left: core.Points(2)},
 			MinWidth: core.Pt(0),
 		},
 		StyleFunc: func() core.Style {
@@ -594,7 +594,6 @@ func projectAccent(name string) core.Color {
 	_, _ = h.Write([]byte(strings.ToLower(strings.TrimSpace(name))))
 	return projectAccents[int(h.Sum32())%len(projectAccents)]
 }
-
 
 // statusBadge 是行内状态胶囊：语义色由状态映射（进行中钴蓝、活跃 Bug
 // 红、待处理琥珀、完结绿），文本保持禅道原词。

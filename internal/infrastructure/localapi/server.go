@@ -6,6 +6,7 @@ package localapi
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,10 +116,24 @@ type reportRequest struct {
 	Result     string `json:"result"`
 }
 
+// maxBodyBytes 限制请求体大小：本机 API 只接收结构化小请求，超大请求体
+// 没有正当用途，直接拒掉避免内存被灌满。
+const maxBodyBytes = 1 << 20
+
 func (s *Server) authorized(r *http.Request) bool {
 	header := r.Header.Get("Authorization")
 	token := strings.TrimPrefix(header, "Bearer ")
-	return token != "" && token == s.token
+	if token == "" {
+		return false
+	}
+	// 常量时间比较，避免按字节提前返回泄露 token 前缀。
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.token)) == 1
+}
+
+// decodeBody 在限长后解析 JSON 请求体。
+func decodeBody(w http.ResponseWriter, r *http.Request, target any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	return json.NewDecoder(r.Body).Decode(target)
 }
 
 func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
@@ -127,7 +142,7 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req itemsRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -147,7 +162,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req itemRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
@@ -172,7 +187,7 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req reportRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeBody(w, r, &req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}

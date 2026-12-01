@@ -111,11 +111,11 @@ func (s *Service) fetchAssignedPage(ctx context.Context, kind domain.ItemType, p
 	pageURL := s.client.BaseURL + s.client.assignedPagePathOrdered(string(kind), orderBy, page, pageSize)
 	items, err := parseUpdatedPage(body, pageURL, string(kind))
 	if err != nil && !errors.Is(err, ErrPaginationRequired) {
-		return nil, 0, fmt.Errorf("parse assigned %s page %d: %w", kind, page, serviceError(err))
+		return nil, 0, parseContext(serviceError(err), "parse assigned %s page %d", kind, page)
 	}
 	total, err := AssignedPageTotal(body)
 	if err != nil {
-		return nil, 0, fmt.Errorf("parse assigned %s total: %w", kind, serviceError(err))
+		return nil, 0, parseContext(serviceError(err), "parse assigned %s total", kind)
 	}
 	return items, total, nil
 }
@@ -264,7 +264,7 @@ func (s *Service) fetchPages(
 		pageURL := s.client.BaseURL + s.client.assignedPagePath(objectType, pageID, serviceRecPerPage)
 		items, err := parse(body, pageURL)
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
-			return nil, fmt.Errorf("parse assigned %s page %d: %w", objectType, pageID, serviceError(err))
+			return nil, parseContext(serviceError(err), "parse assigned %s page %d", objectType, pageID)
 		}
 		all = append(all, items...)
 		if len(all) > maxServiceItems {

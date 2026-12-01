@@ -1,50 +1,48 @@
-// Package applock 提供单实例锁：锁文件记录持有进程 PID，二次启动检测到
-// 存活实例即放弃（界面层负责把已有窗口带到前台）。
+// Package applock 提供单实例锁。
+//
+// 判定「是否已有实例在运行」由操作系统级独占锁负责（Windows: LockFileEx，
+// 其他平台: O_EXCL 文件锁）：锁随进程退出自动释放，不存在「先判断、再创建」
+// 之间的竞态，也不会因为 PID 被复用而误判。锁文件里的 PID 只用于诊断。
 package applock
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 )
 
-// Acquire 尝试获取 dir/app.lock。返回：
-//   - acquired=true：获得锁（release 由调用方在退出时调用，删除锁文件）
-//   - acquired=false：已有存活实例持有锁（锁文件保留）
-//
-// 检测到过期锁（持有进程已不存在）时自动清理并重试一次。
+// lockFileName 是数据目录下的锁文件名。
+const lockFileName = "app.lock"
+
+// Acquire 尝试获取 dir 下的单实例锁。返回：
+//   - acquired=true：获得锁，release 由调用方在退出时调用；
+//   - acquired=false：已有存活实例持有锁。
 func Acquire(dir string) (release func(), acquired bool, err error) {
-	path := filepath.Join(dir, "app.lock")
-	for attempt := 0; attempt < 2; attempt++ {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err == nil {
-			pid := os.Getpid()
-			_, _ = file.WriteString(fmt.Sprintf("%d\n", pid))
-			_ = file.Close()
-			var once sync.Once
-			return func() {
-				once.Do(func() { _ = os.Remove(path) })
-			}, true, nil
-		}
-		if !errors.Is(err, os.ErrExist) {
-			return nil, false, fmt.Errorf("create lock %s: %w", path, err)
-		}
-		// 锁文件已存在：读取 PID，判断持有者是否存活。
-		data, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return nil, false, fmt.Errorf("read lock %s: %w", path, readErr)
-		}
-		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(data)))
-		if parseErr != nil || !processAlive(pid) {
-			// 过期锁：清理后重试一次。
-			_ = os.Remove(path)
-			continue
-		}
-		return nil, false, nil
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, false, err
 	}
-	return nil, false, nil
+	return acquireOS(dir)
+}
+
+// lockPath 返回锁文件路径。
+func lockPath(dir string) string {
+	return filepath.Join(dir, lockFileName)
+}
+
+// writeOwner 把当前进程号写进已持锁的文件，供排障时确认持有者。
+// 写入失败不影响持锁语义。
+func writeOwner(file *os.File) {
+	if err := file.Truncate(0); err != nil {
+		return
+	}
+	if _, err := file.WriteAt([]byte(strconv.Itoa(os.Getpid())+"\n"), 0); err != nil {
+		return
+	}
+}
+
+// releaseOnce 把「解锁 + 关文件」包装成幂等的 release。
+func releaseOnce(unlock func()) func() {
+	var once sync.Once
+	return func() { once.Do(unlock) }
 }

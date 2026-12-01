@@ -6,6 +6,7 @@ package agentdispatch
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -56,17 +57,22 @@ func startCallbackServer(run *Run) *callbackServer {
 	return cs
 }
 
+// maxEventBytes 限制回传请求体：事件只携带文本结论，超限视为异常请求。
+const maxEventBytes = 4 << 20
+
 func (cs *callbackServer) handleEvent(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	var event callbackEvent
+	r.Body = http.MaxBytesReader(w, r.Body, maxEventBytes)
 	if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
 		return
 	}
-	if event.Token != cs.token || event.RunID != cs.runID {
+	// 常量时间比较 token，避免逐字节提前返回泄露前缀。
+	if subtle.ConstantTimeCompare([]byte(event.Token), []byte(cs.token)) != 1 || event.RunID != cs.runID {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

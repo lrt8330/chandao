@@ -182,7 +182,7 @@ GUI 需使用同一用户的数据目录，否则读不到 `localapi.json`。
 ```
 server.txt                         当前禅道服务地址
 localapi.json                      MCP 子进程发现文件（GUI 退出删除）
-app.lock / show.signal             单实例锁与二次启动聚焦信号
+app.lock / show.signal             单实例锁持有者 PID（诊断）/ 二次启动聚焦信号
 autostart.optout                   用户关闭过开机启动的标记
 logs/app.log(.1)                   应用日志（2 MiB 轮转一代）
 profiles/<实例地址哈希>/<账号哈希>/state.json     快照与设置
@@ -192,7 +192,9 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 
 - 应用日志：`数据目录/logs/app.log`（2 MiB 轮转一代，互斥写入）；记录
   启动/登录/刷新/调度/写回等关键节点与错误类别
-- 单实例锁：`数据目录/app.lock`（PID + 存活检测，过期自动清理）；
+- 单实例锁：Windows 用命名互斥体（`Local\dev.chandao.zentaotray.lock.<目录哈希>`）
+  判定，进程退出即由内核释放，没有过期锁要清理、也没有 PID 复用误判；
+  `数据目录/app.lock` 只写持有者 PID 供排障，不参与判定。
   二次启动只留下聚焦信号（show.signal）让已有窗口到前台，不重复打开
   （真机验证：进程数保持 1、signal 被旧实例消费删除）
 

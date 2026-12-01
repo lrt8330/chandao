@@ -56,8 +56,10 @@ type workbenchRuntime struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	// opMu serializes login, manual refresh, and settings writes. controllerMu
-	// separately protects the pointer used by quit and callback generations.
+	// opMu 串行化会改变会话状态的路径：登录、刷新、事项操作、设置与地址
+	// 切换。纯读取（图片下载、/my 概览、/my-work 列表）不参与该锁——它们
+	// 直接走网关、只按会话身份判定结果归属，否则一个 30 秒超时的写请求会把
+	// 图片和看板全部排住。controllerMu 单独保护 quit 与回调代际用的指针。
 	opMu         sync.Mutex
 	controllerMu sync.Mutex
 	session      *accountSession
@@ -133,8 +135,6 @@ func (r *workbenchRuntime) loadDashboardPage(kind domain.ItemType, page, pageSiz
 		return
 	}
 	go func() {
-		r.opMu.Lock()
-		defer r.opMu.Unlock()
 		if r.viewSession.Get() != session {
 			return
 		}
@@ -175,15 +175,12 @@ func (r *workbenchRuntime) loadDashboard(done func(domain.MyDashboard, string)) 
 		return
 	}
 	go func() {
-		r.opMu.Lock()
 		if r.viewSession.Get() != session {
-			r.opMu.Unlock()
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		dashboard, err := gateway.FetchMyDashboard(ctx)
 		cancel()
-		r.opMu.Unlock()
 		r.cx.Post(func() {
 			if r.viewSession.Get() != session {
 				return
@@ -286,15 +283,12 @@ func (r *workbenchRuntime) loadImage(rawURL string, done func([]byte, string)) {
 		return
 	}
 	go func() {
-		r.opMu.Lock()
 		if r.viewSession.Get() != session {
-			r.opMu.Unlock()
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		data, err := session.gateway.DownloadAttachment(ctx, rawURL, 8<<20)
 		cancel()
-		r.opMu.Unlock()
 		r.cx.Post(func() {
 			if r.viewSession.Get() != session {
 				return
@@ -356,6 +350,9 @@ func (r *workbenchRuntime) start() {
 	}
 	r.cx.OnQuit(func(context.Context) { r.stop() })
 	r.log.Infof("应用启动 base=%s", r.baseURL)
+	if strings.HasPrefix(strings.ToLower(r.baseURL), "http://") {
+		r.log.Infof("警告：禅道地址是明文 HTTP，登录凭据与事项内容在局域网内可能被嗅探，建议改用 HTTPS")
+	}
 	if api, err := localapi.Start(r.dataDir, r); err != nil {
 		r.log.Errorf("本机 API 启动失败 %s", err)
 	} else {
@@ -994,7 +991,7 @@ func (r *workbenchRuntime) agentRunDetail(dir string, done func(detail ui.AgentR
 	}()
 }
 
-// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
+// dispatchAgent 取回完整详情后把任务注入桌面智能体客户端窗口。
 func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message string)) {
 	if r.agent == nil {
 		done("智能体调度服务未初始化，请重启应用后再试。")
@@ -1530,7 +1527,7 @@ func userMessage(err error) string {
 	if errors.Is(err, application.ErrSnapshotTooLarge) || errors.Is(err, zentao.ErrSnapshotTooLarge) {
 		return snapshotTooLargeMessage
 	}
-	if isStateSaveFailure(err) {
+	if errors.Is(err, application.ErrStateSave) {
 		return stateSaveMessage
 	}
 	if isParseFailure(err) {
@@ -1539,13 +1536,13 @@ func userMessage(err error) string {
 	return networkMessage
 }
 
-func isStateSaveFailure(err error) bool {
-	message := err.Error()
-	return strings.Contains(message, "save snapshot:") || strings.Contains(message, "save settings:")
-}
-
+// isParseFailure 判定解析类失败。判定依据是哨兵错误而不是错误文本：
+// 文案随时会改，判定不该跟着改。
 func isParseFailure(err error) bool {
-	if errors.Is(err, zentao.ErrUnexpectedStructure) ||
+	if errors.Is(err, zentao.ErrParse) {
+		return true
+	}
+	return errors.Is(err, zentao.ErrUnexpectedStructure) ||
 		errors.Is(err, zentao.ErrIncompletePage) ||
 		errors.Is(err, zentao.ErrInvalidDetailURL) ||
 		errors.Is(err, zentao.ErrDuplicateItemID) ||
@@ -1553,11 +1550,5 @@ func isParseFailure(err error) bool {
 		errors.Is(err, zentao.ErrConflictingDuplicate) ||
 		errors.Is(err, zentao.ErrPageLimitExceeded) ||
 		errors.Is(err, zentao.ErrActionFormNotFound) ||
-		errors.Is(err, zentao.ErrActionFormTarget) {
-		return true
-	}
-	message := err.Error()
-	return strings.Contains(message, "parse assigned ") ||
-		strings.Contains(message, "invalid zentao login response") ||
-		strings.Contains(message, "unknown raw status code")
+		errors.Is(err, zentao.ErrActionFormTarget)
 }

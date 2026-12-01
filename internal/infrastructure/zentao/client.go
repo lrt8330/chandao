@@ -42,6 +42,9 @@ var (
 	ErrInvalidPagination      = errors.New("zentao pageID and recPerPage must be positive")
 	ErrInvalidEdition         = errors.New("invalid zentao edition")
 	ErrEditionDetectionFailed = errors.New("zentao edition detection failed")
+	// ErrParse 标记「页面结构与预期不符」这类解析失败，界面据此提示数据
+	// 解析异常而不是网络异常。
+	ErrParse = errors.New("zentao page parse failed")
 
 	loginPathPattern = regexp.MustCompile(`(?i)user-login(?:-[a-z0-9+/]+={0,2})?\.html`)
 	recTotalPattern  = regexp.MustCompile(`(?i)data-rec-total=['"](\d+)`)

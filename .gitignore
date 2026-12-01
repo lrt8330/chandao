@@ -43,3 +43,6 @@ Desktop.ini
 /testdata/live/
 # 本机诊断脚本（含实机抓取路径，不入库）
 tmp-seed/
+
+# 智能体工作区数据（会话记忆、任务清单等本机状态，不入库）
+/.workbuddy-ai/

@@ -292,6 +292,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
 			actions.confirmDialog(cx),
 			browse.overview(cx, props.data, requestAll),
+			WindowFrameGlow(cx),
 			core.Show{
 				When: func() bool { return strings.TrimSpace(props.data().ErrorMessage) != "" },
 				Then: func(cx *core.Scope) core.Node {

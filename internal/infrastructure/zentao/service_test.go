@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -87,7 +88,7 @@ func TestServiceLoginDetectsEditionOnce(t *testing.T) {
 
 func TestServiceFetchAssignedPageUsesEnterpriseURL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		want := "/biz/my-task-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=10&pageID=1"
+		want := "/biz/my-task-type=assignedTo-id_desc-0-10-1.html"
 		if r.URL.RequestURI() != want {
 			t.Errorf("request = %q, want %q", r.URL.RequestURI(), want)
 		}
@@ -242,6 +243,81 @@ func TestServiceRejectsIncompletePageWithConstantRecTotal(t *testing.T) {
 	}
 	if got := requests.Load(); got != 1 {
 		t.Errorf("requests = %d, want 1 because page 1 is incomplete", got)
+	}
+}
+
+// 需求列表在服务端只渲染 20 行（recPerPage=100 不生效，任务/Bug 正常）：
+// 全量抓取必须按实测行数重翻，否则会按 100 行一格跳过第 21-100 行。
+func TestServiceRepagesWithServerPageSizeWhenFewerRowsRendered(t *testing.T) {
+	const total = 120
+	const serverPageSize = 20
+	var mu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		query := r.URL.Query()
+		pageID, err := strconv.Atoi(query.Get("pageID"))
+		if err != nil || pageID <= 0 {
+			t.Errorf("pageID = %q", query.Get("pageID"))
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		if query.Get("f") == "story" {
+			requests = append(requests, query.Get("recPerPage")+"@"+query.Get("pageID"))
+		}
+		mu.Unlock()
+		switch {
+		case isServiceAssignedRequest(r, "story"):
+			// 服务端固定每页 20 行，recPerPage 要 100 也不给。
+			first := (pageID-1)*serverPageSize + 1
+			items := make([]serviceTestItem, 0, serverPageSize)
+			for id := first; id < first+serverPageSize && id <= total; id++ {
+				items = append(items, serviceTestItem{ID: strconv.Itoa(id), Title: "需求" + strconv.Itoa(id), Status: "active"})
+			}
+			fmt.Fprint(w, serviceAssignedPage("story", total, items...))
+			return
+		case isServiceAssignedRequest(r, "task"):
+			fmt.Fprint(w, serviceAssignedPage("task", 0))
+			return
+		case isServiceAssignedRequest(r, "bug"):
+			fmt.Fprint(w, serviceAssignedPage("bug", 0))
+			return
+		}
+		t.Errorf("unexpected request: %s", r.URL.String())
+		http.NotFound(w, r)
+	}))
+
+	defer server.Close()
+
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	items, err := NewService(client).FetchAssignedItems(context.Background())
+	if err != nil {
+		t.Fatalf("FetchAssignedItems: %v", err)
+	}
+	if len(items) != total {
+		t.Fatalf("collected %d items, want %d", len(items), total)
+	}
+	seen := make(map[string]bool, len(items))
+	for _, item := range items {
+		seen[item.ID] = true
+	}
+	for id := 1; id <= total; id++ {
+		if !seen[strconv.Itoa(id)] {
+			t.Fatalf("story %d missing: rows 21-100 would be skipped by a 100-row stride", id)
+		}
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"100@1"}
+	for pageID := 1; pageID <= total/serverPageSize; pageID++ {
+		want = append(want, fmt.Sprintf("%d@%d", serverPageSize, pageID))
+	}
+	if !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requests = %v, want %v", requests, want)
 	}
 }
 
@@ -524,8 +600,12 @@ func TestRefreshFallsBackWhenStoryIncrementExceedsBudget(t *testing.T) {
 	}
 }
 
+// isEnterpriseAssignedRequest 匹配企业版伪静态指派列表路径
+// （/biz/my-task-type=assignedTo-id_desc-0-100-1.html）。企业版必须走这个
+// 形态：query 形态会让服务端丢掉 recPerPage。
 func isEnterpriseAssignedRequest(r *http.Request, method string) bool {
-	return r.URL.Path == "/biz/my-"+method+"-type=assignedTo.html" && r.URL.Query().Get("orderBy") != ""
+	return strings.HasPrefix(r.URL.Path, "/biz/my-"+method+"-type=assignedTo-") &&
+		strings.HasSuffix(r.URL.Path, ".html")
 }
 
 func isServiceAssignedRequest(r *http.Request, method string) bool {

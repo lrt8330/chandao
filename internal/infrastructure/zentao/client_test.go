@@ -82,7 +82,7 @@ func TestAssignedPagePathsByEdition(t *testing.T) {
 		}{
 			{edition: EditionAuto, want: "index.php?m=my&f=" + objectType + "&browseType=assignedTo&param=0&orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
 			{edition: EditionStandard, want: "index.php?m=my&f=" + objectType + "&browseType=assignedTo&param=0&orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
-			{edition: EditionEnterprise, want: "my-" + objectType + "-type=assignedTo.html?orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
+			{edition: EditionEnterprise, want: "my-" + objectType + "-type=assignedTo-lastEditedDate_desc-0-25-3.html"},
 		} {
 			t.Run(objectType+"/"+tt.edition, func(t *testing.T) {
 				client.Edition = tt.edition
@@ -104,12 +104,12 @@ func TestFetchAssignedPagesUseEnterpriseRoutes(t *testing.T) {
 		fetch    func(context.Context, *Client) ([]byte, error)
 		wantPath string
 	}{
-		{name: "tasks", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedTasks(ctx) }, wantPath: "/biz/my-task-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
-		{name: "bugs", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedBugs(ctx) }, wantPath: "/biz/my-bug-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
-		{name: "stories", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedStories(ctx) }, wantPath: "/biz/my-story-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
+		{name: "tasks", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedTasks(ctx) }, wantPath: "/biz/my-task-type=assignedTo-id_desc-0-100-1.html"},
+		{name: "bugs", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedBugs(ctx) }, wantPath: "/biz/my-bug-type=assignedTo-id_desc-0-100-1.html"},
+		{name: "stories", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedStories(ctx) }, wantPath: "/biz/my-story-type=assignedTo-id_desc-0-100-1.html"},
 		{name: "ordered page", fetch: func(ctx context.Context, c *Client) ([]byte, error) {
 			return c.FetchAssignedPage(ctx, "task", 2, 20, "openedDate_desc")
-		}, wantPath: "/biz/my-task-type=assignedTo.html?orderBy=openedDate_desc&recTotal=0&recPerPage=20&pageID=2"},
+		}, wantPath: "/biz/my-task-type=assignedTo-openedDate_desc-0-20-2.html"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,7 +138,7 @@ func TestFetchAssignedPagesUseEnterpriseRoutes(t *testing.T) {
 func TestDetectEdition(t *testing.T) {
 	emptyTasks := readAssignedFixture(t, "assigned_tasks_empty_enterprise.html")
 	loginPage := readAssignedFixture(t, "login.html")
-	enterprisePath := "/biz/my-task-type=assignedTo.html?orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"
+	enterprisePath := "/biz/my-task-type=assignedTo-id_desc-0-100-1.html"
 	standardPath := "/biz/index.php?m=my&f=task&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"
 	tests := []struct {
 		name             string

@@ -28,6 +28,22 @@ var (
 	dtableDataPattern = regexp.MustCompile(`"data"\s*:\s*\[`)
 )
 
+// IncompletePageError 说明服务端没有渲染出请求的整页行数。原因有两种，处理
+// 方式相反，所以把行数带出来交给调用方判断：页面被截断要报错，而服务端按
+// 自己的页大小渲染（禅道需求列表实测 recTotal≥100 时也只给 20 行）则应该
+// 用实际行数当页大小重翻。
+type IncompletePageError struct {
+	Page     int
+	Expected int
+	Got      int
+}
+
+func (e *IncompletePageError) Error() string {
+	return fmt.Sprintf("%s: page %d expected %d rows, got %d", ErrIncompletePage, e.Page, e.Expected, e.Got)
+}
+
+func (e *IncompletePageError) Unwrap() error { return ErrIncompletePage }
+
 // ParseAssignedTasks extracts unfinished tasks from an assigned-to page.
 func ParseAssignedTasks(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
@@ -186,8 +202,10 @@ func HasMorePages(body []byte) (bool, error) {
 type paginationMetadata struct {
 	total      int
 	perPage    int
+	page       int
 	hasTotal   bool
 	hasPerPage bool
+	hasPage    bool
 }
 
 func readPaginationMetadata(doc *html.Node) (paginationMetadata, error) {
@@ -208,6 +226,8 @@ func readPaginationMetadata(doc *html.Node) (paginationMetadata, error) {
 				record("total", attribute.Val)
 			case "data-rec-per-page":
 				record("perPage", attribute.Val)
+			case "data-page":
+				record("page", attribute.Val)
 			case "zui-create-dtable":
 				recordDtablePagination(attribute.Val, record)
 			case "id", "name", "class":
@@ -248,6 +268,9 @@ func readPaginationMetadata(doc *html.Node) (paginationMetadata, error) {
 		case "perPage", "data-rec-per-page":
 			metadata.perPage = value
 			metadata.hasPerPage = true
+		case "page":
+			metadata.page = value
+			metadata.hasPage = true
 		}
 	}
 	if metadata.hasTotal != metadata.hasPerPage {
@@ -401,7 +424,7 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 			complete = len(rows) >= remaining
 		}
 		if len(rows) < expected {
-			return nil, fmt.Errorf("%w: page %d expected %d rows, got %d", ErrIncompletePage, pageID, expected, len(rows))
+			return nil, &IncompletePageError{Page: pageID, Expected: expected, Got: len(rows)}
 		}
 		if !complete {
 			collected := pageOffset*perPage + len(rows)
@@ -574,7 +597,7 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 			complete = len(records) >= remaining
 		}
 		if len(records) < expected {
-			return nil, fmt.Errorf("%w: page %d expected %d rows, got %d", ErrIncompletePage, pageID, expected, len(records))
+			return nil, &IncompletePageError{Page: pageID, Expected: expected, Got: len(records)}
 		}
 		if !complete {
 			collected := pageOffset*perPage + len(records)
@@ -617,7 +640,12 @@ func readPagePagination(pageURL *url.URL, metadata paginationMetadata) (int, int
 		return 0, 0, fmt.Errorf("%w: malformed pagination query: %v", ErrInvalidPagination, err)
 	}
 	pageID := 1
-	if values, exists := query["pageID"]; exists {
+	if metadata.hasPage && metadata.page > 0 {
+		// 页面自己记的页码优先：伪静态列表页的 pageID 不在 query 里，
+		// 而且请求越界时服务端会把页码夹到最后一页，只有页面上的
+		// data-page 才能反映「这一页实际是第几页」，否则永远判定不出抓完。
+		pageID = metadata.page
+	} else if values, exists := query["pageID"]; exists {
 		pageID, err = positivePaginationValue("pageID", values)
 		if err != nil {
 			return 0, 0, err

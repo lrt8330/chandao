@@ -380,10 +380,13 @@ func (c *Client) assignedPagePath(objectType string, pageID, recPerPage int) str
 
 func (c *Client) assignedPagePathForEdition(edition, objectType, orderBy string, pageID, recPerPage int) string {
 	if edition == EditionEnterprise {
-		if total := c.cachedRecTotal(objectType); pageID > 1 && total > 0 {
-			return fmt.Sprintf("my-%s-type=assignedTo-%s-%d-%d-%d.html", objectType, orderBy, total, recPerPage, pageID)
-		}
-		return fmt.Sprintf("my-%s-type=assignedTo.html?orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)
+		// 企业版必须走伪静态路径。换成 query 形态
+		// （my-task-type=assignedTo.html?orderBy=…&recPerPage=100）时，服务端会
+		// 丢掉 recPerPage 退回自己的 20 行/页（实测：需求列表 2273 条、
+		// recPerPage=100 只渲染 20 行、页面 metadata 写的是 20），解析层再按
+		// 100 判定整页就会报「expected 100 rows, got 20」。伪静态路径里的
+		// recTotal 用缓存值即可，未知时填 0 与填真实总数返回的行完全一致。
+		return fmt.Sprintf("my-%s-type=assignedTo-%s-%d-%d-%d.html", objectType, orderBy, c.cachedRecTotal(objectType), recPerPage, pageID)
 	}
 	return fmt.Sprintf("index.php?m=my&f=%s&browseType=assignedTo&param=0&orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)
 }

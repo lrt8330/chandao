@@ -17,6 +17,9 @@ import (
 
 const (
 	serviceRecPerPage = 100
+	// minAdaptiveRecPerPage 是「按服务端实际页大小重翻」的下限：行数比它还少
+	// 说明列表页本身就不正常，按 1 行一页翻只会烧掉请求预算。
+	minAdaptiveRecPerPage = 10
 	// maxServicePages / maxServiceItems 限制单次全量同步的内存与请求预算。
 	maxServicePages = 200
 	maxServiceItems = 20000
@@ -255,14 +258,35 @@ func (s *Service) fetchPages(
 	fetch func(context.Context, int, int) ([]byte, error),
 	parse assignedPageParser,
 ) ([]domain.Item, error) {
+	return s.fetchPagesSized(ctx, objectType, fetch, parse, serviceRecPerPage, true)
+}
+
+// fetchPagesSized 按 perPage 翻页。服务端不一定按请求的 recPerPage 渲染整页：
+// 禅道需求列表在 recTotal≥100 时也只渲染 20 行（任务、Bug 正常给 100）。这时
+// 沿用请求的 100 当步长会按 100 行一格翻页，把第 21-100 行整段跳过；改成用
+// 实测行数当页大小从头重翻，步长才和服务端的实际分页一致。
+//
+// allowAdapt 只允许换一次页大小：换过之后仍然短页，说明是真的截断，照常报错，
+// 避免 100→20→15→12 这样一路试探。
+func (s *Service) fetchPagesSized(
+	ctx context.Context,
+	objectType string,
+	fetch func(context.Context, int, int) ([]byte, error),
+	parse assignedPageParser,
+	perPage int,
+	allowAdapt bool,
+) ([]domain.Item, error) {
 	var all []domain.Item
 	for pageID := 1; pageID <= maxServicePages; pageID++ {
-		body, err := fetch(ctx, pageID, serviceRecPerPage)
+		body, err := fetch(ctx, pageID, perPage)
 		if err != nil {
 			return nil, fmt.Errorf("fetch assigned %s page %d: %w", objectType, pageID, serviceError(err))
 		}
-		pageURL := s.client.BaseURL + s.client.assignedPagePath(objectType, pageID, serviceRecPerPage)
+		pageURL := s.client.BaseURL + s.client.assignedPagePath(objectType, pageID, perPage)
 		items, err := parse(body, pageURL)
+		if retry, ok := adaptivePageSize(err, perPage, allowAdapt); ok {
+			return s.fetchPagesSized(ctx, objectType, fetch, parse, retry, false)
+		}
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
 			return nil, parseContext(serviceError(err), "parse assigned %s page %d", objectType, pageID)
 		}
@@ -278,6 +302,23 @@ func (s *Service) fetchPages(
 		}
 	}
 	return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, objectType)
+}
+
+// adaptivePageSize 判断「整页没渲染满」是不是服务端换了页大小：只有请求的
+// 就是整页（Expected == perPage）且实际行数够多时，才认为这是服务端自己的
+// 页大小，值得按它重翻；被截断的残页（行数太少或本来就该短）继续报错。
+func adaptivePageSize(err error, perPage int, allow bool) (int, bool) {
+	if !allow {
+		return 0, false
+	}
+	var incomplete *IncompletePageError
+	if !errors.As(err, &incomplete) {
+		return 0, false
+	}
+	if incomplete.Expected != perPage || incomplete.Got < minAdaptiveRecPerPage || incomplete.Got >= perPage {
+		return 0, false
+	}
+	return incomplete.Got, true
 }
 
 func serviceError(err error) error {

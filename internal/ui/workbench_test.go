@@ -681,8 +681,9 @@ func TestWorkbenchSettingsOpensAndCloses(t *testing.T) {
 	if dialog.Props.Role != core.RoleDialog {
 		t.Fatalf("settings role = %v, want dialog", dialog.Props.Role)
 	}
-	if dialog.Style.Background != core.RGB(cloudSurface) || dialog.Style.BorderColor != core.RGB(cloudLine) {
-		t.Fatalf("settings background/border = %x/%x, want %x/%x", dialog.Style.Background, dialog.Style.BorderColor, cloudSurface, cloudLine)
+	// 对话框外壳统一用香槟金描边（dialogChrome），白底不变。
+	if dialog.Style.Background != core.RGB(cloudSurface) || dialog.Style.BorderColor != core.RGB(champagneLine) {
+		t.Fatalf("settings background/border = %x/%x, want %x/%x", dialog.Style.Background, dialog.Style.BorderColor, cloudSurface, champagneLine)
 	}
 	if got := app.Find("id:poll-seconds").Text; got != "60" {
 		t.Fatalf("poll seconds = %q, want 60", got)

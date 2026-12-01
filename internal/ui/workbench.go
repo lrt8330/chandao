@@ -1058,11 +1058,12 @@ func cardLift() core.BoxShadow {
 func dialogChrome(cx *core.Scope) core.Style {
 	colors := ui.ColorsOf(cx)
 	return core.Style{
-		Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(),
+		Background: colors.Surface(), BorderWidth: 1, BorderColor: core.RGB(champagneLine),
 		CornerRadius: 14, BorderCurve: core.BorderCurveContinuous,
+		// 阴影收薄：原来 0.22/72 的深阴影在边缘会糊成一条很重的黑边。
 		Shadows: []core.BoxShadow{
-			ui.Shadow(0, 2, 8, 0, core.RGBA(cloudInk, 0.08)),
-			ui.Shadow(0, 28, 72, -12, core.RGBA(cloudInk, 0.22)),
+			ui.Shadow(0, 2, 10, 0, core.RGBA(cloudInk, 0.06)),
+			ui.Shadow(0, 20, 52, -10, core.RGBA(cloudInk, 0.13)),
 		},
 	}
 }

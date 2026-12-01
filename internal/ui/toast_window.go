@@ -203,9 +203,9 @@ func feedbackCard(cx *core.Scope, view toastView, close func(), hover func(bool)
 		Children: []core.Node{
 			core.View{
 				Style: core.Style{
-					FlexGrow: 1, Padding: core.All(1.2), CornerRadius: 15.2,
+					FlexGrow: 1, Padding: core.All(1), CornerRadius: 15,
 					Gradients: []core.Gradient{core.LinearGradient(135,
-						core.RGB(0xE4CE9C), core.RGB(0xFFFFFF), core.RGB(0xB9CDF3), core.RGB(0xE4CE9C))},
+						core.RGB(champagneLine), core.RGB(0xFFFFFF), core.RGB(0xB9CDF3), core.RGB(champagneLine))},
 					Shadows: []core.BoxShadow{ui.Shadow(0, 2, 7, 0, core.RGBA(cloudInk, 0.09))},
 				},
 				Children: []core.Node{card},

@@ -35,6 +35,8 @@ const (
 	storyInk         = 0x24675C
 	storySoftFill    = 0xE5F3ED
 	storySoftLine    = 0xA2C9BB
+	// champagneLine 是「尊贵」描边用的香槟金：比纯金灰一点，压在白卡上不刺眼。
+	champagneLine = 0xDCC49A
 
 	// Serif 是大数字与金额的衬线族；Mono 是 kicker、代号与时间戳的等宽族。
 	Serif = "Georgia, serif"

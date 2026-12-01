@@ -10,8 +10,8 @@ import (
 )
 
 const (
-	toastWindowWidth  = 348
-	toastWindowHeight = 96
+	toastWindowWidth  = 356
+	toastWindowHeight = 104
 	toastWindowMargin = 28
 	// toastVisibleFor 与窗口内提示的 3 秒保持一致。
 	toastVisibleFor = 3 * time.Second
@@ -67,13 +67,20 @@ func (w *ToastWindow) Show(kind ui.ToastType, title, detail string) bool {
 }
 
 func (w *ToastWindow) open() *desktop.Window {
+	// 流光：一条高光沿卡片横向扫过，4.2 秒一轮。用 AnimatedValue 交给平台
+	// 驱动，不触发重排；系统开了「减少动态效果」时保持静止。
+	shimmer := core.NewAnimatedValue(w.cx, -140)
+	if !ui.ReduceMotion(w.cx) {
+		w.cx.StartAnimation(core.Loop(
+			core.Timing(shimmer, 440, core.TimingConfig{Duration: 4200 * time.Millisecond}), 0), nil)
+	}
 	return desktop.OpenPanel(w.cx, desktop.PanelOptions{
 		Width: toastWindowWidth, Height: toastWindowHeight, Transparent: true, NoActivate: true,
 	}, func(cx *core.Scope) core.Node {
 		// 置顶：别的程序和本应用的置顶面板都在它下面。
 		desktop.SetWindowLevel(cx, desktop.WindowLevelFloating)
 		return core.Dynamic(func(dynCx *core.Scope) core.Node {
-			return feedbackCard(dynCx, w.data.Get(), w.hide, w.hovering)
+			return feedbackCard(dynCx, w.data.Get(), w.hide, w.hovering, shimmer)
 		})
 	})
 }
@@ -150,7 +157,7 @@ var feedbackWindow *ToastWindow
 // SetFeedbackWindow 注册桌面级置顶提示窗口；传 nil 注销。
 func SetFeedbackWindow(w *ToastWindow) { feedbackWindow = w }
 
-func feedbackCard(cx *core.Scope, view toastView, close func(), hover func(bool)) core.Node {
+func feedbackCard(cx *core.Scope, view toastView, close func(), hover func(bool), shimmer *core.AnimatedValue) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	fill, ink, drawing := toastTone(view.Kind)
@@ -161,25 +168,47 @@ func feedbackCard(cx *core.Scope, view toastView, close func(), hover func(bool)
 	if view.Detail != "" {
 		body = append(body, core.Text{Content: view.Detail, MaxLines: 1, TestID: "toast-detail", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
 	}
+	content := core.View{
+		Style: core.Style{FlexGrow: 1, Direction: core.Row, AlignItems: core.AlignCenter, Gap: 11,
+			Padding: core.Edges{Left: 13, Right: 9, Top: 10, Bottom: 10}},
+		Children: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), FlexShrink: 0,
+				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 14, Background: core.RGB(fill)},
+				Children: []core.Node{core.Icon{SVG: drawing, Style: core.Style{FontSize: 17}, StyleFunc: ui.Colored(func() core.Color { return core.RGB(ink) })}}},
+			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 2}, Children: body},
+			ui.IconButton{Icon: lucide.X, Label: "关闭提示", Size: 22, IconSize: 12, Tint: colors.Muted, TestID: "close-toast", OnPress: close},
+		},
+	}
+	// 卡片本体：圆角内裁切，一条斜向高光在里面扫过，形成「流光」。
+	card := core.View{
+		TestID: "feedback-toast", Role: core.RoleButton, Label: view.Title + " " + view.Detail,
+		OnPress: func(core.PressEvent) { close() },
+		Style: core.Style{FlexGrow: 1, CornerRadius: 14, Background: colors.Surface(),
+			Overflow: core.Hidden, Cursor: core.CursorPointer},
+		Children: []core.Node{
+			core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{
+				Position: core.Absolute, Top: core.Pt(0), Bottom: core.Pt(0), Width: core.Pt(64),
+				// 香槟金的高光带：纯白在白色卡片上几乎看不见，用金色才有「流光」。
+				Gradients: []core.Gradient{core.LinearGradient(90,
+					core.RGBA(0xE4CE9C, 0), core.RGBA(0xE4CE9C, 0.55), core.RGBA(0xF3E6C8, 0.35), core.RGBA(0xE4CE9C, 0))},
+				Animated: &core.AnimatedStyle{TranslateX: shimmer},
+			}},
+			content,
+		},
+	}
+	// 外圈：香槟金 ↔ 云白的渐变描边，1.2pt 厚，衬出「尊贵」的金属质感。
 	return core.View{
-		Style:        core.Style{FlexGrow: 1, Padding: core.All(4)},
+		Style:        core.Style{FlexGrow: 1, Padding: core.All(10)},
 		OnMouseEnter: func(core.MouseEvent) { hover(true) }, OnMouseLeave: func(core.MouseEvent) { hover(false) },
 		Children: []core.Node{
-			core.View{TestID: "feedback-toast", Role: core.RoleButton,
-				Label: view.Title + " " + view.Detail, OnPress: func(core.PressEvent) { close() },
-				Style: core.Style{FlexGrow: 1, Direction: core.Row, AlignItems: core.AlignCenter, Gap: 11,
-					Padding: core.Edges{Left: 13, Right: 9, Top: 10, Bottom: 10}, CornerRadius: 14, BorderCurve: core.BorderCurveContinuous,
-					Background: colors.Surface(), BorderWidth: 1, BorderColor: core.RGB(cloudLine),
-					Shadows: []core.BoxShadow{ui.Shadow(0, 6, 14, 0, core.RGBA(cloudInk, 0.18))},
-					Cursor:  core.CursorPointer, Hover: &core.Style{BorderColor: core.RGBA(cobalt, 0.5)},
+			core.View{
+				Style: core.Style{
+					FlexGrow: 1, Padding: core.All(1.2), CornerRadius: 15.2,
+					Gradients: []core.Gradient{core.LinearGradient(135,
+						core.RGB(0xE4CE9C), core.RGB(0xFFFFFF), core.RGB(0xB9CDF3), core.RGB(0xE4CE9C))},
+					Shadows: []core.BoxShadow{ui.Shadow(0, 2, 7, 0, core.RGBA(cloudInk, 0.09))},
 				},
-				Children: []core.Node{
-					core.View{Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), FlexShrink: 0,
-						AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, CornerRadius: 14, Background: core.RGB(fill)},
-						Children: []core.Node{core.Icon{SVG: drawing, Style: core.Style{FontSize: 17}, StyleFunc: ui.Colored(func() core.Color { return core.RGB(ink) })}}},
-					core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 2}, Children: body},
-					ui.IconButton{Icon: lucide.X, Label: "关闭提示", Size: 22, IconSize: 12, Tint: colors.Muted, TestID: "close-toast", OnPress: close},
-				},
+				Children: []core.Node{card},
 			},
 		},
 	}

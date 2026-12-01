@@ -77,7 +77,9 @@ func TestBuildPromptKeepsTitleBodyAndLink(t *testing.T) {
 	item := domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "登录超时", Status: "doing", UpdatedAt: "2026-11-29 09:00:00", URL: "http://x/task-view-108.html"}
 	detail := domain.ItemDetail{Main: "描述正文", Side: "负责人 张三", History: []string{"11-01 创建"}, Attachments: []domain.DetailAttachment{{Name: "log.txt", Size: "1KB", URL: "http://x/log.txt"}}}
 	prompt := BuildPrompt(item, detail, "D:/runs/result.md", CallbackInfo{}, "")
-	for _, want := range []string{"# 登录超时", "描述正文", "链接：http://x/task-view-108.html", "D:/runs/result.md", "## 问题分析", "log.txt"} {
+	for _, want := range []string{"# 登录超时", "描述正文", "链接：http://x/task-view-108.html", "D:/runs/result.md", "log.txt",
+		// 回报格式必须原样给出，剪贴板导入与「建议的禅道操作」解析靠这些标题。
+		"## 问题分析", "## 已完成", "## 验证结果", "## 完成程度", "## 建议的禅道操作"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}

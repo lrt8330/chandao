@@ -45,7 +45,14 @@ func BuildPrompt(item domain.Item, detail domain.ItemDetail, resultPath string, 
 	}
 
 	b.WriteString("## 回报要求\n\n")
-	b.WriteString("1. 最终回复以「## 问题分析」开头，依次给出：问题分析（复述问题 + 根因）、已完成（改动文件与要点）、验证结果（命令与输出摘要）、完成程度（完全解决 / 部分解决 / 无法解决）、建议的禅道操作。\n")
+	// 回报格式直接写全：工作规范不再随提示词发送，而剪贴板导入与「建议的
+	// 禅道操作」解析都依赖下面这些小节的标题，必须一字不差。
+	b.WriteString("1. 最终回复以「## 问题分析」开头，按下面的小节完整输出（禅道助手按标题解析，标题须一字不差）：\n\n")
+	b.WriteString("   ## 问题分析\n   <复述的问题 + 根因>\n\n")
+	b.WriteString("   ## 已完成\n   - <改动文件与要点>\n\n")
+	b.WriteString("   ## 验证结果\n   - <命令与输出摘要>\n\n")
+	b.WriteString("   ## 完成程度\n   - 完全解决 / 部分解决（说明剩余部分）/ 无法解决（说明阻塞）\n\n")
+	b.WriteString("   ## 建议的禅道操作\n   - <如：任务可标记为完成；Bug 可标记为已解决，解决方案=已修复>\n\n")
 	fmt.Fprintf(&b, "2. 同时把同样的结论写入文件：%s\n", resultPath)
 	if callback.URL != "" {
 		fmt.Fprintf(&b, "3. 优先用回传接口上报（只在本机可达，curl 示例一行）：\n")

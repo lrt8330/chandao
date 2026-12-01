@@ -9,24 +9,35 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestFormatItemExportIncludesAllContentAndURLs(t *testing.T) {
+// 导出只给标题和正文：侧栏字段、历史、附件与链接都不进剪贴板。
+func TestFormatItemExportKeepsOnlyTitleAndBody(t *testing.T) {
 	item := domain.Item{ID: "7", Type: domain.ItemBug, Title: "登录异常", Project: "Web", Status: "active", UpdatedAt: "2026-11-29T10:00:00+08:00", URL: "https://zentao.example/biz/bug-view-7.html"}
 	detail := domain.ItemDetail{
-		Main:        "复现步骤\n打开页面后白屏",
+		Main:        "任务描述\n1、复现步骤：打开页面后白屏\n\n验收标准\n暂无",
 		Side:        "严重程度\n高",
 		History:     []string{"2026-11-29 10:00 已激活"},
 		Images:      []string{"https://zentao.example/biz/data/upload/diagram.png"},
 		Attachments: []domain.DetailAttachment{{Name: "日志.txt", Size: "12B", URL: "https://zentao.example/biz/index.php?m=file&f=download&fileID=9"}},
 	}
-	text := formatItemExport(item, detail)
-	for _, want := range []string{"# 登录异常", "编号: #7", "复现步骤", "严重程度", "2026-11-29 10:00 已激活", "diagram.png", "日志.txt (12B)", "fileID=9"} {
-		if !strings.Contains(text, want) {
-			t.Errorf("export text missing %q:\n%s", want, text)
+	want := "# 登录异常\n\n任务描述\n1、复现步骤：打开页面后白屏\n\n验收标准\n暂无"
+	if got := formatItemExport(item, detail); got != want {
+		t.Fatalf("export text = %q, want %q", got, want)
+	}
+	for _, unwanted := range []string{"编号", "状态:", "严重程度", "已激活", "日志.txt", "fileID=9", "禅道链接"} {
+		if strings.Contains(formatItemExport(item, detail), unwanted) {
+			t.Errorf("export text should not contain %q", unwanted)
 		}
 	}
 }
 
-func TestItemExportWindowCopiesCompleteText(t *testing.T) {
+func TestFormatItemExportWithoutBodyKeepsTitle(t *testing.T) {
+	item := domain.Item{ID: "7", Type: domain.ItemTask, Title: "只有标题"}
+	if got := formatItemExport(item, domain.ItemDetail{}); got != "# 只有标题" {
+		t.Fatalf("export text = %q", got)
+	}
+}
+
+func TestItemExportWindowCopiesTitleAndBody(t *testing.T) {
 	item := domain.Item{ID: "7", Type: domain.ItemTask, Title: "导出测试", Project: "Web", Status: "wait"}
 	detail := domain.ItemDetail{Main: "完整正文", Images: []string{"https://zentao.example/image.png"}}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
@@ -36,10 +47,13 @@ func TestItemExportWindowCopiesCompleteText(t *testing.T) {
 	app.Find("id:item-export-content")
 	app.Press("id:copy-item-export")
 	if app.Clipboard != formatItemExport(item, detail) {
-		t.Fatalf("clipboard = %q, want complete export", app.Clipboard)
+		t.Fatalf("clipboard = %q, want title and body only", app.Clipboard)
+	}
+	if app.Clipboard != "# 导出测试\n\n完整正文" {
+		t.Fatalf("clipboard = %q, want title and body only", app.Clipboard)
 	}
 	app.Find("text:复制成功")
-	app.Find("text:完整导出内容已复制到剪贴板")
+	app.Find("text:标题与正文已复制到剪贴板")
 }
 
 func TestWorkbenchExportButtonRequestsSelectedItem(t *testing.T) {

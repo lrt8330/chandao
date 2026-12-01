@@ -113,7 +113,7 @@ func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData],
 				current := data.Get()
 				if current.Loading {
 					return core.View{TestID: "item-export-loading", Style: core.Style{Padding: core.All(24), AlignItems: core.AlignCenter}, Children: []core.Node{
-						core.Text{Content: "正在读取完整详情、图片和附件…", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{Content: "正在读取事项正文…", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 					}}
 				}
 				if current.Error != "" {
@@ -142,15 +142,15 @@ func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData],
 				}
 			}),
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
-				core.Text{Content: "正文、字段、历史、图片 URL 和附件下载 URL 均可复制", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				core.Text{Content: "只导出标题与正文，可直接粘贴给 AI", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 				ui.Button{
-					Text: "复制全部内容", TestID: "copy-item-export", Variant: ui.ButtonPrimary, Icon: lucide.Copy,
+					Text: "复制标题与正文", TestID: "copy-item-export", Variant: ui.ButtonPrimary, Icon: lucide.Copy,
 					Disabled: func() bool { current := data.Get(); return current.Loading || current.Error != "" },
 					OnPress: func() {
 						current := data.Get()
 						if !current.Loading && current.Error == "" {
 							cx.SetClipboard(formatItemExport(current.Item, current.Detail))
-							showFeedback(toaster, ui.ToastSuccess, "复制成功", "完整导出内容已复制到剪贴板")
+							showFeedback(toaster, ui.ToastSuccess, "复制成功", "标题与正文已复制到剪贴板")
 						}
 					},
 				},
@@ -160,43 +160,17 @@ func itemExportWindowBody(cx *core.Scope, data *core.Signal[itemExportViewData],
 	}
 }
 
+// formatItemExport 只导出标题与正文。导出窗口的用途是把这条事项讲清楚交给
+// AI：类型/编号/状态、侧栏字段、历史、附件链接对模型没有增量信息，反而把
+// 正文淹没，因此不导出。
 func formatItemExport(item domain.Item, detail domain.ItemDetail) string {
-	var sections []string
-	sections = append(sections, fmt.Sprintf("# %s", item.Title))
-	metadata := []string{
-		"类型: " + itemTypeLabel(item.Type),
-		"编号: #" + item.ID,
-		"项目: " + projectName(item.Project),
-		"状态: " + item.Status,
-		"更新时间: " + formatUpdatedAt(item.UpdatedAt),
+	title := strings.TrimSpace(item.Title)
+	body := strings.TrimSpace(detail.Main)
+	switch {
+	case title == "":
+		return body
+	case body == "":
+		return "# " + title
 	}
-	if item.URL != "" {
-		metadata = append(metadata, "禅道链接: "+item.URL)
-	}
-	sections = append(sections, strings.Join(metadata, "\n"))
-	appendSection := func(title, content string) {
-		if strings.TrimSpace(content) != "" {
-			sections = append(sections, "## "+title+"\n"+strings.TrimSpace(content))
-		}
-	}
-	appendSection("正文", detail.Main)
-	appendSection("字段", detail.Side)
-	if len(detail.History) > 0 {
-		appendSection("历史记录", strings.Join(detail.History, "\n\n"))
-	}
-	if len(detail.Images) > 0 {
-		appendSection("图片", "- "+strings.Join(detail.Images, "\n- "))
-	}
-	if len(detail.Attachments) > 0 {
-		lines := make([]string, 0, len(detail.Attachments))
-		for _, attachment := range detail.Attachments {
-			line := "- " + attachment.Name
-			if attachment.Size != "" {
-				line += " (" + attachment.Size + ")"
-			}
-			lines = append(lines, line+": "+attachment.URL)
-		}
-		appendSection("附件", strings.Join(lines, "\n"))
-	}
-	return strings.Join(sections, "\n\n")
+	return "# " + title + "\n\n" + body
 }

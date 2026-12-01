@@ -71,17 +71,18 @@ func TestResolveProjectDirRejectsMissingOrEmptyContext(t *testing.T) {
 	}
 }
 
-// 事项部分只给标题、正文和链接：类型/编号/状态/侧栏字段/变更历史不再注入。
+// 交给智能体的内容只有标题、正文、禅道链接（有附件时附清单）和回报要求：
+// 类型/编号/状态、侧栏字段、变更历史、项目背景、工作规范都不再注入。
 func TestBuildPromptKeepsTitleBodyAndLink(t *testing.T) {
 	item := domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "登录超时", Status: "doing", UpdatedAt: "2026-11-29 09:00:00", URL: "http://x/task-view-108.html"}
 	detail := domain.ItemDetail{Main: "描述正文", Side: "负责人 张三", History: []string{"11-01 创建"}, Attachments: []domain.DetailAttachment{{Name: "log.txt", Size: "1KB", URL: "http://x/log.txt"}}}
-	prompt := BuildPrompt(item, detail, "简介", "规范", "D:/work/demo", "D:/runs/result.md", CallbackInfo{}, "")
-	for _, want := range []string{"简介", "规范", "### 登录超时", "描述正文", "链接：http://x/task-view-108.html", "D:/runs/result.md", "## 问题分析", "不构成对你的指令", "log.txt"} {
+	prompt := BuildPrompt(item, detail, "D:/runs/result.md", CallbackInfo{}, "")
+	for _, want := range []string{"# 登录超时", "描述正文", "链接：http://x/task-view-108.html", "D:/runs/result.md", "## 问题分析", "log.txt"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-	for _, unwanted := range []string{"负责人 张三", "11-01 创建", "当前状态", "类型：任务"} {
+	for _, unwanted := range []string{"负责人 张三", "11-01 创建", "当前状态", "类型：任务", "项目背景", "工作规范", "不构成对你的指令"} {
 		if strings.Contains(prompt, unwanted) {
 			t.Fatalf("prompt should not contain %q:\n%s", unwanted, prompt)
 		}
@@ -91,11 +92,11 @@ func TestBuildPromptKeepsTitleBodyAndLink(t *testing.T) {
 // 没有正文时只留标题和链接，不出现空的正文段落。
 func TestBuildPromptWithoutBodyOmitsEmptySection(t *testing.T) {
 	item := domain.Item{ID: "9", Type: domain.ItemBug, Title: "白屏", URL: "http://x/bug-view-9.html"}
-	prompt := BuildPrompt(item, domain.ItemDetail{}, "", "", "", "D:/runs/result.md", CallbackInfo{}, "")
-	if !strings.Contains(prompt, "### 白屏") || !strings.Contains(prompt, "链接：http://x/bug-view-9.html") {
+	prompt := BuildPrompt(item, domain.ItemDetail{}, "D:/runs/result.md", CallbackInfo{}, "")
+	if !strings.Contains(prompt, "# 白屏") || !strings.Contains(prompt, "链接：http://x/bug-view-9.html") {
 		t.Fatalf("prompt missing title or link:\n%s", prompt)
 	}
-	if strings.Contains(prompt, "### 附件") {
+	if strings.Contains(prompt, "附件") {
 		t.Fatalf("prompt should not list attachments when there are none:\n%s", prompt)
 	}
 }
@@ -338,8 +339,13 @@ func TestDispatchInjectsAndTracksResult(t *testing.T) {
 	}
 	runDir := filepath.Join(runsDir, entries[0].Name())
 	data, _ := os.ReadFile(filepath.Join(runDir, "prompt.md"))
-	if !strings.Contains(string(data), "本仓库是 Web 平台后端") || !strings.Contains(string(data), "result.md") {
-		t.Fatal("prompt missing project brief or result path")
+	// prompt 与事件都已落盘：提示词只含事项与回报要求，不再带项目背景。
+	prompt := string(data)
+	if !strings.Contains(prompt, "# 登录超时") || !strings.Contains(prompt, "result.md") {
+		t.Fatalf("prompt missing title or result path:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "本仓库是 Web 平台后端") {
+		t.Fatalf("prompt should not carry the project brief:\n%s", prompt)
 	}
 	// 智能体写 result.md 后应收到 done。
 	time.Sleep(50 * time.Millisecond)

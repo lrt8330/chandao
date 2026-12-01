@@ -223,7 +223,7 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 		s.mu.Unlock()
 	}()
 
-	workdir, brief, guide, err := ResolveWorkdir(req.Settings.ProjectsRoot, req.Item.Project, req.Settings.ProjectPaths)
+	workdir, _, _, err := ResolveWorkdir(req.Settings.ProjectsRoot, req.Item.Project, req.Settings.ProjectPaths)
 	if err != nil {
 		return nil, "", err
 	}
@@ -240,7 +240,7 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 
 	// 回传服务先起（失败自动降级），提示词里带连接信息。
 	callback := startCallbackServer(run)
-	prompt := BuildPrompt(req.Item, req.Detail, brief, guide, workdir, run.ResultPath(), CallbackInfo{
+	prompt := BuildPrompt(req.Item, req.Detail, run.ResultPath(), CallbackInfo{
 		URL: callbackURL(callback), Token: callbackToken(callback), RunID: callbackRunID(callback),
 	}, attachmentsDirFor(attachmentsDir, savedFiles))
 	if err := run.WritePrompt(prompt); err != nil {

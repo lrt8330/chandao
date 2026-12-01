@@ -101,6 +101,16 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 	}
 	r.loadCLIFlows()
 	go r.cliLoop(ctx)
+	// Windows 11 的窗口边框由 DWM 画，应用主题改不到；这里直接改成流动的香槟金。
+	go func() {
+		if hr := animateWindowBorder(ctx, core.Untracked(cx, cx.Env().ReduceMotion)); hr == 0 {
+			r.log.Infof("窗口边框已改为流动的香槟金")
+			return
+		} else {
+			// Windows 10 没有 DWMWA_BORDER_COLOR，系统边框只能跟着强调色走。
+			r.log.Infof("窗口边框保持系统默认：当前系统不支持自定义边框色（HRESULT=0x%X，需 Windows 11）", hr)
+		}
+	}()
 	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
 	return r
 }

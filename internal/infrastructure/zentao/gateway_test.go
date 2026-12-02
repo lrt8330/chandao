@@ -26,6 +26,7 @@ type fakeZentao struct {
 	disableToken      bool
 	disableLists      bool
 	forceV22API       bool
+	emptyTaskAPI      bool
 	hugeCatalog       bool
 	wrongAccount      bool
 	ascendingEdit     bool
@@ -128,6 +129,10 @@ func (f *fakeZentao) serveAPI(t *testing.T, w http.ResponseWriter, r *http.Reque
 			return
 		case plural == "tasks" && r.URL.Query().Get("search") == "1":
 			w.Header().Set("Content-Type", "application/json")
+			if f.emptyTaskAPI {
+				fmt.Fprint(w, `{"tasks":[]}`)
+				return
+			}
 			fmt.Fprint(w, fmt.Sprintf(`{"tasks":[%s]}`, f.taskJSON()))
 			return
 		case plural == "bugs" && len(parts) == 1:
@@ -530,5 +535,27 @@ func TestGatewayIndependentAssignedRoutes(t *testing.T) {
 				t.Fatalf("API recovery=%+v err=%v", page, err)
 			}
 		})
+	}
+}
+
+// 任务 API 首页返回空时用网页复核，避免任务从列表里消失。
+func TestGatewayFallsBackToWebWhenTaskAPIIsEmpty(t *testing.T) {
+	fake := &fakeZentao{forceV22API: true, emptyTaskAPI: true}
+	gateway := startAPIGateway(t, fake)
+	result, err := gateway.FetchRecentItems(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("FetchRecentItems: %v", err)
+	}
+	if result.Totals[domain.ItemTask] != 1 {
+		t.Fatalf("task total = %d, want 1", result.Totals[domain.ItemTask])
+	}
+	found := false
+	for _, item := range result.Items {
+		if item.Type == domain.ItemTask && item.ID == "9" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("task:9 missing from recent items: %#v", result.Items)
 	}
 }

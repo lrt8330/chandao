@@ -197,6 +197,15 @@ func (g *Gateway) readPage(ctx context.Context, kind domain.ItemType, page, page
 	if endpoint := g.endpoint(kind); endpoint.paged {
 		items, total, err := g.api.fetchPage(ctx, kind, endpoint, page, pageSize, order)
 		if err == nil {
+			if total > 0 || page > 1 {
+				return application.ItemPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+			}
+			// API 说首页为空时用网页复核一次：22.7 的任务接口在按更新时间
+			// 排序时会漏掉指派记录，直接采信会让任务从列表里消失。
+			webItems, webTotal, webErr := g.web.fetchAssignedPage(ctx, kind, page, pageSize, order)
+			if webErr == nil && webTotal > 0 {
+				return application.ItemPage{Items: webItems, Total: webTotal, Page: page, PageSize: pageSize}, nil
+			}
 			return application.ItemPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 		}
 		if ctx.Err() != nil {

@@ -50,6 +50,7 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
 | [docs/plans/2026-11-27-zentao-tray-design.md](docs/plans/2026-11-27-zentao-tray-design.md) | 第一版托盘助手设计（历史范围） |
 | [docs/plans/2026-11-27-zentao-tray.md](docs/plans/2026-11-27-zentao-tray.md) | 第一版实施计划（已完成） |
 | [docs/verification/2026-11-27-build.md](docs/verification/2026-11-27-build.md) | 2026-11-27 Windows 构建与交付校验记录 |
+| [docs/verification/2026-12-02-item-actions.md](docs/verification/2026-12-02-item-actions.md) | 2026-12-02 事项操作与 CLI 流程详情实机验证 |
 
 ## 构建与运行
 

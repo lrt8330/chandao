@@ -369,3 +369,40 @@ func TestActionResultRecognizesReloadScript(t *testing.T) {
 		t.Fatalf("actionResult = %v, want actionRejected", got)
 	}
 }
+
+// 企业版操作页必须用伪静态路由，query 形态会落到首页。
+func TestClientActionPagePathEnterprise(t *testing.T) {
+	client := &Client{Edition: EditionEnterprise}
+	path, err := client.actionPagePath("bug", "resolve", "312130")
+	if err != nil {
+		t.Fatalf("actionPagePath: %v", err)
+	}
+	if path != "bug-resolve-312130.html" {
+		t.Fatalf("path = %q, want bug-resolve-312130.html", path)
+	}
+	standard := &Client{Edition: EditionStandard}
+	path, err = standard.actionPagePath("bug", "resolve", "312130")
+	if err != nil {
+		t.Fatalf("actionPagePath: %v", err)
+	}
+	if path != "index.php?m=bug&f=resolve&bugID=312130" {
+		t.Fatalf("standard path = %q", path)
+	}
+}
+
+// 页面脚本里的 kuid 在浏览器提交时会变成 uid 隐藏字段，解析器要补上。
+func TestParseActionFormAppliesKuid(t *testing.T) {
+	page := `<html><body>
+<script>var kuid = '6b0f8d6eb6c7d';</script>
+<form action="bug-resolve-1.html" method="post">
+  <select name="resolution"><option value="fixed">已解决</option></select>
+</form>
+</body></html>`
+	form, err := parseActionForm([]byte(page), "bug", "http://example/biz/bug-resolve-1.html", "http://example/biz/")
+	if err != nil {
+		t.Fatalf("parseActionForm: %v", err)
+	}
+	if got := form.Fields.Get("uid"); got != "6b0f8d6eb6c7d" {
+		t.Fatalf("uid = %q, want kuid value", got)
+	}
+}

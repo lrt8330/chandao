@@ -356,3 +356,16 @@ func TestActionFormRejectsExternalTarget(t *testing.T) {
 		t.Fatalf("FetchActionForm error = %v, want ErrActionFormTarget", err)
 	}
 }
+
+// ZUI 弹窗/旧页面成功时只返回 reload 脚本，应判定为成功。
+func TestActionResultRecognizesReloadScript(t *testing.T) {
+	body := []byte(`<html><meta charset='utf-8'/><script>if(parent !== window) parent.location.reload(true);</script></html>`)
+	if got := actionResult(body); got != actionSucceeded {
+		t.Fatalf("actionResult = %v, want actionSucceeded", got)
+	}
+	// 带错误标记的页面优先判定为失败。
+	failed := []byte(`<div class="alert alert-danger">失败</div><script>parent.location.reload(true)</script>`)
+	if got := actionResult(failed); got != actionRejected {
+		t.Fatalf("actionResult = %v, want actionRejected", got)
+	}
+}

@@ -926,7 +926,20 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 	if props.OnStartCLIFlow != nil {
 		headerActions = append(headerActions, ui.Button{
 			Text: "CLI 流程", TestID: "open-cli-flows", Variant: ui.ButtonOutline,
-			Icon: lucide.Activity, OnPress: func() { cliFlowsOpen.Set(true) },
+			Icon: lucide.Activity,
+			TextFunc: func() string {
+				pending := 0
+				for _, flow := range props.data().CLIFlows {
+					if flow.AwaitingApproval() {
+						pending++
+					}
+				}
+				if pending > 0 {
+					return fmt.Sprintf("CLI 流程 · %d 待批", pending)
+				}
+				return "CLI 流程"
+			},
+			OnPress: func() { cliFlowsOpen.Set(true) },
 		})
 	}
 	settings := ui.Button{

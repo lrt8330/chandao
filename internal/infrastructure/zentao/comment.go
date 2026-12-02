@@ -34,28 +34,49 @@ func (s *Service) DownloadAttachment(ctx context.Context, rawURL string, maxByte
 
 // AddComment 在事项详情页提交一条评论（备注）。
 // 评论始终走网页表单：API 模式下网页会话也已建立（Login 同时登录两路）。
+// 企业版把评论表单放在详情页里；个人版是 ZUI 弹窗，详情页没有表单，
+// 需要再取 action/comment 弹窗页。
 func (s *Service) AddComment(ctx context.Context, objectType domain.ItemType, id, comment string) error {
 	pagePath, err := commentPagePath(objectType, id)
 	if err != nil {
 		return err
 	}
-	body, err := s.client.request(ctx, http.MethodGet, pagePath, nil, "")
+	dialogPath, err := commentDialogPath(objectType, id)
 	if err != nil {
-		return fmt.Errorf("fetch zentao %s view page: %w", string(objectType), err)
+		return err
 	}
-	if isLoginPage(body) {
-		return serviceError(ErrSessionExpired)
+	var lastErr error
+	for _, path := range []string{pagePath, dialogPath} {
+		body, err := s.client.request(ctx, http.MethodGet, path, nil, "")
+		if err != nil {
+			return fmt.Errorf("fetch zentao %s comment page: %w", string(objectType), err)
+		}
+		if isLoginPage(body) {
+			return serviceError(ErrSessionExpired)
+		}
+		form, err := parseCommentForm(body, string(objectType), s.client.BaseURL+path, s.client.BaseURL)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		overrides := url.Values{}
+		overrides.Set("comment", comment)
+		if _, err := s.client.SubmitAction(ctx, form, overrides); err != nil {
+			return serviceError(err)
+		}
+		return nil
 	}
-	form, err := parseCommentForm(body, string(objectType), s.client.BaseURL+pagePath, s.client.BaseURL)
-	if err != nil {
-		return fmt.Errorf("parse zentao %s comment form: %w", string(objectType), err)
+	return fmt.Errorf("parse zentao %s comment form: %w", string(objectType), lastErr)
+}
+
+// commentDialogPath 是 ZUI 页面的评论弹窗地址（action/comment）。
+func commentDialogPath(objectType domain.ItemType, id string) (string, error) {
+	switch objectType {
+	case "task", "bug", "story":
+	default:
+		return "", ErrInvalidPagination
 	}
-	overrides := url.Values{}
-	overrides.Set("comment", comment)
-	if _, err := s.client.SubmitAction(ctx, form, overrides); err != nil {
-		return serviceError(err)
-	}
-	return nil
+	return fmt.Sprintf("index.php?m=action&f=comment&objectType=%s&objectID=%s", string(objectType), url.QueryEscape(id)), nil
 }
 
 // parseCommentForm 在详情页里定位评论表单：action 含 f=comment（或表单里
@@ -72,11 +93,12 @@ func parseCommentForm(body []byte, objectType, pageURL, baseURL string) (*Action
 			return
 		}
 		action := strings.ToLower(attr(node, "action"))
-		isComment := strings.Contains(action, "f=comment")
+		class := strings.ToLower(attr(node, "class"))
+		elementID := strings.ToLower(attr(node, "id"))
+		// ZUI 评论弹窗的文本域没有 name，只能靠 action/class 识别。
+		isComment := strings.Contains(action, "f=comment") ||
+			strings.Contains(class, "comment-form") || strings.Contains(elementID, "comment-form")
 		if !isComment && !formHasCommentTextarea(node) {
-			return
-		}
-		if !formHasCommentTextarea(node) {
 			return
 		}
 		form := &ActionForm{Fields: url.Values{}}

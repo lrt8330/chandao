@@ -44,3 +44,22 @@ func TestMergeAllItemsAppliesChanges(t *testing.T) {
 		t.Fatalf("merge from empty = %#v", fromEmpty)
 	}
 }
+
+// 新指派的事项必须并入最近列表；否则工作台看不到，自动 CLI 也发现不了。
+func TestMergeRecentItemsAddsNewItems(t *testing.T) {
+	current := []domain.Item{{ID: "129", Type: domain.ItemBug, Title: "旧标题", Status: "active"}}
+	recent := map[string]domain.Item{
+		"bug:129": {ID: "129", Type: domain.ItemBug, Title: "更新标题", Status: "resolved"},
+		"bug:130": {ID: "130", Type: domain.ItemBug, Title: "新 Bug", Status: "active"},
+	}
+	got := mergeRecentItems(current, recent)
+	if len(got) != 2 {
+		t.Fatalf("merged = %#v, want 2 items", got)
+	}
+	if got[0].Key() != "bug:129" || got[0].Title != "更新标题" || got[0].Status != "resolved" {
+		t.Fatalf("existing item not refreshed: %#v", got[0])
+	}
+	if got[1].Key() != "bug:130" || got[1].Title != "新 Bug" {
+		t.Fatalf("new item missing: %#v", got[1])
+	}
+}

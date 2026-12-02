@@ -176,6 +176,13 @@ func actionResult(body []byte) actionStatus {
 			return actionRejected
 		}
 	}
+	// 旧页面/ZUI 弹窗成功时输出 reload 脚本（如 parent.location.reload(true)），
+	// 没有 JSON 结果；这是操作已成功的明确信号。
+	for _, marker := range []string{"parent.location.reload", "window.location.reload", "location.reload(true)"} {
+		if strings.Contains(lower, marker) {
+			return actionSucceeded
+		}
+	}
 	return actionUnknown
 }
 

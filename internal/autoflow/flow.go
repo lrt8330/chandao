@@ -250,6 +250,7 @@ func (f *Flow) run(ctx context.Context, opts agentcli.Options, prompt, label, di
 	}
 	result, err := f.Runner.Run(ctx, f.Config.Spec, opts, prompt, f.Config.Workdir)
 	f.saveArtifact(dir, label, prompt, result.Stdout, result.Stderr)
+	f.saveCommand(dir, label, result.Command)
 	if err != nil {
 		return result.Stdout, err
 	}
@@ -305,6 +306,18 @@ func (f *Flow) saveArtifact(dir, label, prompt, stdout, stderr string) {
 	}
 	_ = os.WriteFile(filepath.Join(dir, label+"-prompt.md"), []byte(prompt), 0o600)
 	_ = os.WriteFile(filepath.Join(dir, label+"-output.txt"), []byte(stdout+"\n"+stderr), 0o600)
+}
+
+// saveCommand 记录本次 CLI 实际命令（提示词用 <prompt> 代替），
+// 排查「模型/参数没生效」时需要看到真正传给 CLI 的内容。
+func (f *Flow) saveCommand(dir, label, command string) {
+	if dir == "" || strings.TrimSpace(command) == "" {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(filepath.Join(dir, label+"-cmd.txt"), []byte(command), 0o600)
 }
 
 func (f *Flow) item(record Record) domain.Item {

@@ -14,7 +14,9 @@ import (
 	"chandao/zentaotray/internal/autoflow"
 	"chandao/zentaotray/internal/domain"
 	"chandao/zentaotray/internal/infrastructure/agentcli"
+	"chandao/zentaotray/internal/infrastructure/agentdispatch"
 	"chandao/zentaotray/internal/ui"
+	"github.com/nsgo-dev/nsgo/core"
 )
 
 // cliFlowState 保存所有自动处理记录与单并发控制。
@@ -173,33 +175,30 @@ func (r *workbenchRuntime) cliConfig(item domain.Item) (autoflow.Config, error) 
 	if strings.TrimSpace(cli.ReviewModel) != "" {
 		review.Model = strings.TrimSpace(cli.ReviewModel)
 	}
+	workdir := r.cliWorkdir(settings, item.Project)
+	if workdir == "" {
+		return autoflow.Config{}, errors.New("未找到项目「" + item.Project + "」对应的本地代码目录，请检查项目根路径与项目对照表")
+	}
 	return autoflow.Config{
 		Spec:          spec,
 		Options:       options,
 		ReviewOptions: review,
 		MaxRetries:    normalized.MaxRetries,
 		Auto:          cli.AutoProject(item.Project),
-		Workdir:       r.cliWorkdir(settings, item.Project),
+		Workdir:       workdir,
 		Root:          r.cliRoot(),
 	}, nil
 }
 
-// cliWorkdir 找项目的本地代码目录：优先项目对照表，其次项目根路径下的同名目录。
+// cliWorkdir 找项目的本地代码目录：与桌面调度一致，先看设置里的项目代码
+// 路径，再读项目根下的对照表，最后退回同名目录。CLI 会在该目录里改代码，
+// 解析不到时必须拒绝执行，绝不能落到应用自己的当前目录。
 func (r *workbenchRuntime) cliWorkdir(settings ui.WorkbenchData, project string) string {
-	if path := strings.TrimSpace(settings.Agent.ProjectPaths[project]); path != "" {
-		if info, err := os.Stat(path); err == nil && info.IsDir() {
-			return path
-		}
-	}
-	root := strings.TrimSpace(settings.Agent.ProjectsDir)
-	if root == "" || strings.TrimSpace(project) == "" {
+	dir, _, _, err := agentdispatch.ResolveWorkdir(settings.Agent.ProjectsDir, project, settings.Agent.ProjectPaths)
+	if err != nil {
 		return ""
 	}
-	candidate := filepath.Join(root, project)
-	if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-		return candidate
-	}
-	return ""
+	return dir
 }
 
 // newFlow 组装一条流程，阶段变化时刷新界面。
@@ -207,8 +206,19 @@ func (r *workbenchRuntime) newFlow(config autoflow.Config, gateway autoflow.Gate
 	return &autoflow.Flow{
 		Gateway: gateway, Runner: agentcli.Runner{}, Config: config,
 		OnUpdate: func(record autoflow.Record) {
+			previous, existed := r.cliFlows.get(record.ItemKey)
 			r.cliFlows.put(record)
 			r.cx.Post(func() { r.publishCLIFlows() })
+			// 复杂事项停在待审方案时主动提醒；否则自动流程可能一直挂着没人批。
+			if record.Stage == autoflow.StagePlanReview && (!existed || previous.Stage != autoflow.StagePlanReview) {
+				r.cx.Post(func() {
+					_ = r.cx.ShowNotification(core.Notification{
+						ID:    "cli-plan-" + record.ItemKey,
+						Title: "CLI 方案待批准",
+						Body:  record.Title + "：请在工作台「CLI 流程」里确认方案",
+					}, nil)
+				})
+			}
 		},
 	}
 }
@@ -237,11 +247,13 @@ func (r *workbenchRuntime) runCLIFlow(item domain.Item, manual bool) {
 		r.postError("请先登录禅道账号。", false)
 		return
 	}
+	r.log.Infof("CLI 流程开始 事项=%s 项目=%s 模型=%s 工作目录=%s", item.Key(), item.Project, config.Options.Model, config.Workdir)
 	r.cliFlows.setRunning(true)
 	defer r.cliFlows.setRunning(false)
 
 	flow := r.newFlow(config, gateway)
 	record := flow.Start(r.ctx, item)
+	r.log.Infof("CLI 流程结束 事项=%s 阶段=%s 错误=%s", item.Key(), record.Stage, record.Error)
 	r.notifyCLIFlowDone(item, record)
 }
 
@@ -301,6 +313,11 @@ func (r *workbenchRuntime) autoDiscoverCLI() {
 	if !settings.CLI.Enabled || strings.TrimSpace(settings.CLI.Client) == "" {
 		return
 	}
+	// 离线/未登录时不要把事项跑成「失败」——失败记录会被当作已处理，
+	// 恢复连接后也不会再自动重试。
+	if settings.NeedsLogin || !settings.Connected {
+		return
+	}
 	if r.cliFlows.busy() {
 		return
 	}
@@ -324,8 +341,12 @@ func (r *workbenchRuntime) cliCandidates(settings ui.WorkbenchData) []domain.Ite
 		if domain.Finished(item.Status) {
 			continue
 		}
-		if record, ok := r.cliFlows.get(item.Key()); ok && record.Finished() {
-			continue
+		// 待审方案必须等人工批准，不能被下一轮扫描重新起一条流程；
+		// 已完成/失败/驳回的记录也不再自动重跑。
+		if record, ok := r.cliFlows.get(item.Key()); ok {
+			if record.Finished() || record.Stage == autoflow.StagePlanReview {
+				continue
+			}
 		}
 		candidates = append(candidates, item)
 	}

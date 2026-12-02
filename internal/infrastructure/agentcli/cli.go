@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -60,10 +62,11 @@ func Specs() []Spec {
 		},
 		{
 			Kind: KindZCode, Label: "ZCode CLI", Executable: "zcode",
-			Args:         []string{"-p", "{prompt}", "--model", "{model}", "--thinking", "{thinking}", "--context", "{context}"},
-			ModelHint:    "如 glm-4.6 / claude-sonnet-4.5，留空用 CLI 默认",
-			ThinkingHint: "如 low / medium / high，留空用 CLI 默认",
-			ContextHint:  "上下文大小，留空用 CLI 默认",
+			// ZCode CLI 用 --effort 控制推理强度，没有 --thinking/--context。
+			Args:         []string{"-p", "{prompt}", "--model", "{model}", "--effort", "{thinking}"},
+			ModelHint:    "如 provider/model，留空用 CLI 默认",
+			ThinkingHint: "如 low / medium / high / xhigh / max，留空用 CLI 默认",
+			ContextHint:  "ZCode CLI 不支持上下文参数，留空",
 		},
 		{
 			Kind: KindQoder, Label: "Qoder CLI", Executable: "qoder",
@@ -117,6 +120,54 @@ func (r Runner) command(ctx context.Context, name string, args ...string) *exec.
 	return exec.CommandContext(ctx, name, args...)
 }
 
+// nodeShimScript 匹配 npm 生成的 .cmd/.bat 垫片里引用的 JS 入口。
+var nodeShimScript = regexp.MustCompile(`(?i)([^\s"'<>|]+\.js)\b`)
+
+// resolveNodeShim 识别 npm 的 .cmd/.bat 垫片，返回真正的 node 可执行文件
+// 与「入口脚本 + 原参数」。识别不了时 ok=false，保持原来的调用方式。
+//
+// 必要性：Windows 批处理的 %* 不能可靠传递含引号、换行和大量中文的
+// 单个参数（实测提示词里的 --model 会被吞掉，CLI 退回默认模型）。
+func resolveNodeShim(exe string, args []string) (string, []string, bool) {
+	ext := strings.ToLower(filepath.Ext(exe))
+	if ext != ".cmd" && ext != ".bat" {
+		return "", nil, false
+	}
+	data, err := os.ReadFile(exe)
+	if err != nil {
+		return "", nil, false
+	}
+	content := string(data)
+	if !strings.Contains(strings.ToLower(content), "node_modules") {
+		return "", nil, false
+	}
+	dir := filepath.Dir(exe)
+	script := ""
+	for _, match := range nodeShimScript.FindAllStringSubmatch(content, -1) {
+		candidate := match[1]
+		candidate = strings.ReplaceAll(candidate, "%~dp0", dir)
+		candidate = strings.ReplaceAll(candidate, "%dp0%", dir)
+		if !filepath.IsAbs(candidate) {
+			candidate = filepath.Join(dir, candidate)
+		}
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			script = candidate
+			break
+		}
+	}
+	if script == "" {
+		return "", nil, false
+	}
+	node := filepath.Join(dir, "node.exe")
+	if info, err := os.Stat(node); err != nil || info.IsDir() {
+		node, err = exec.LookPath("node")
+		if err != nil || node == "" {
+			return "", nil, false
+		}
+	}
+	return node, append([]string{script}, args...), true
+}
+
 // Run 用 prompt 调用 CLI，返回它的输出。超时或退出码非零时 error 非空，
 // 但 Result 仍然填好，界面可以展示命令、输出与耗时。
 func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdir string) (Result, error) {
@@ -153,7 +204,14 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := r.command(runCtx, exe, args...)
+	// npm 安装的 CLI 在 Windows 上是 .cmd 垫片，%* 会把带引号/换行的
+	// 长提示词拆坏，后面的 --model 可能被忽略。能识别出 node 入口时直接
+	// 起 node，参数原样传递。
+	runExe, runArgs := exe, args
+	if node, nodeArgs, ok := resolveNodeShim(exe, args); ok {
+		runExe, runArgs = node, nodeArgs
+	}
+	cmd := r.command(runCtx, runExe, runArgs...)
 	if workdir != "" {
 		cmd.Dir = workdir
 	}
@@ -165,7 +223,14 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 		cmd.Stdin = strings.NewReader(prompt)
 	}
 
-	result := Result{Command: strings.Join(append([]string{exe}, args...), " ")}
+	// 展示用命令：提示词可能很长，替换成占位符，避免日志与界面被正文淹没。
+	display := append([]string{runExe}, runArgs...)
+	if strings.TrimSpace(prompt) != "" {
+		for i, arg := range display {
+			display[i] = strings.ReplaceAll(arg, prompt, "<prompt>")
+		}
+	}
+	result := Result{Command: strings.Join(display, " ")}
 	runErr := cmd.Run()
 	result.Stdout = stdout.String()
 	result.Stderr = stderr.String()

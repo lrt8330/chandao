@@ -1476,3 +1476,32 @@ func TestWorkbenchMyDashboardButtonOpensWindow(t *testing.T) {
 		t.Fatalf("open-my callbacks = %d, want 1", opened)
 	}
 }
+
+// 点击工作台头的「CLI 流程」应打开对话框并展示待审方案。
+func TestWorkbenchOpensCLIFlowsDialog(t *testing.T) {
+	initial := WorkbenchData{
+		Connected: true, NeedsLogin: false, Account: "alice",
+		Items: []domain.Item{{ID: "312130", Type: domain.ItemBug, Title: "复杂 Bug", Project: "p", Status: "active"}},
+		CLIFlows: []CLIFlowView{{
+			ItemKey: "bug:312130", Title: "复杂 Bug", Project: "p",
+			Stage: "plan_review", StageLabel: "待审方案", Complexity: "complex",
+			Plan: "1. 新增 parser 2. 补测试",
+		}},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data := core.NewSignalFunc(cx, initial, nil)
+		return Workbench(cx, WorkbenchProps{
+			DataFunc:         data.Get,
+			OnStartCLIFlow:   func(domain.Item) {},
+			OnApproveCLIFlow: func(string) {},
+			OnRejectCLIFlow:  func(string) {},
+		})
+	}, workbenchTestOptions()...)
+
+	app.Find("text:CLI 流程 · 1 待批")
+	app.Press("id:open-cli-flows")
+	app.Find("id:cli-flows")
+	app.Find("text:待审方案")
+	app.Find("text:方案：1. 新增 parser 2. 补测试")
+	app.Find("id:approve-bug:312130")
+}

@@ -720,6 +720,9 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 				next.Loading = true
 			}
 			r.data.Set(next)
+			// 启动时 loadCLIFlows 先于账号会话建立，activate 会整体重置
+			// WorkbenchData；这里把已加载的 CLI 处理记录重新推回界面。
+			r.publishCLIFlows()
 			r.viewSession.Set(s)
 			// 上次退出时尚未确认的提醒在这里补弹，点击或关闭后才从快照清除。
 			if changes := s.controller.PendingNotifications(application.PendingNotificationMaxAge); len(changes) > 0 && next.NotificationsEnabled {
@@ -1566,13 +1569,24 @@ func mergeRecentItems(current []domain.Item, recent map[string]domain.Item) []do
 	if len(current) == 0 {
 		return snapshotItems(recent)
 	}
-	merged := make([]domain.Item, len(current))
-	copy(merged, current)
-	for index := range merged {
-		if latest, ok := recent[merged[index].Key()]; ok {
-			merged[index] = latest
+	merged := make([]domain.Item, 0, len(current)+len(recent))
+	seen := make(map[string]struct{}, len(recent))
+	for _, item := range current {
+		if latest, ok := recent[item.Key()]; ok {
+			merged = append(merged, latest)
+		} else {
+			merged = append(merged, item)
+		}
+		seen[item.Key()] = struct{}{}
+	}
+	// 新出现的事项（例如刚指派过来的 Bug）必须并入列表，否则工作台看不到，
+	// 自动 CLI 扫描也永远发现不了它。
+	for key, item := range recent {
+		if _, ok := seen[key]; !ok {
+			merged = append(merged, item)
 		}
 	}
+	sort.Slice(merged, func(i, j int) bool { return merged[i].Key() < merged[j].Key() })
 	return merged
 }
 

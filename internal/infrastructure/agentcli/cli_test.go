@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +93,9 @@ func TestRunCapturesOutputAndExitCode(t *testing.T) {
 	if !strings.Contains(result.Command, "-p") {
 		t.Fatalf("command = %q", result.Command)
 	}
+	if strings.Contains(result.Command, "做点什么") || !strings.Contains(result.Command, "<prompt>") {
+		t.Fatalf("command should elide the prompt: %q", result.Command)
+	}
 }
 
 func TestRunReportsFailureWithStderr(t *testing.T) {
@@ -128,5 +132,49 @@ func TestRunRequiresExecutable(t *testing.T) {
 	_, err := Runner{}.Run(context.Background(), Spec{}, Options{Args: []string{"-p", "{prompt}"}}, "x", "")
 	if err == nil {
 		t.Fatal("missing executable must fail")
+	}
+}
+
+// npm 的 .cmd 垫片会拆坏带引号/换行的提示词；能识别 node 入口时应直接起 node。
+func TestResolveNodeShimRunsNodeEntry(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "node_modules", "demo", "bin", "cli.js")
+	if err := os.MkdirAll(filepath.Dir(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte("// stub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node := filepath.Join(dir, "node.exe")
+	if err := os.WriteFile(node, []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(dir, "demo.cmd")
+	content := "@ECHO off\n\"%dp0%\\node.exe\" \"%dp0%\\node_modules\\demo\\bin\\cli.js\" %*\n"
+	if err := os.WriteFile(shim, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gotNode, gotArgs, ok := resolveNodeShim(shim, []string{"-p", "长提示词", "--model", "p/m"})
+	if !ok {
+		t.Fatal("node shim not resolved")
+	}
+	if gotNode != node {
+		t.Fatalf("node = %q, want %q", gotNode, node)
+	}
+	want := []string{script, "-p", "长提示词", "--model", "p/m"}
+	if strings.Join(gotArgs, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("args = %v, want %v", gotArgs, want)
+	}
+}
+
+// 普通批处理（不引用 node_modules）保持原调用方式。
+func TestResolveNodeShimIgnoresPlainBatch(t *testing.T) {
+	dir := t.TempDir()
+	shim := filepath.Join(dir, "plain.cmd")
+	if err := os.WriteFile(shim, []byte("@echo off\necho hi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := resolveNodeShim(shim, []string{"x"}); ok {
+		t.Fatal("plain batch should not be treated as a node shim")
 	}
 }

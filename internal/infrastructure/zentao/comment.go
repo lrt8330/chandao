@@ -17,12 +17,16 @@ import (
 // ErrCommentFormNotFound 详情页里没有评论表单。
 var ErrCommentFormNotFound = errors.New("zentao comment form not found")
 
-// commentPagePath 返回详情页地址（评论表单所在）。
-func commentPagePath(objectType domain.ItemType, id string) (string, error) {
+// commentPagePath 返回详情页地址（评论表单所在）。企业版必须用
+// task-view-<id>.html 伪静态路由：query 形态会落到禅道首页。
+func (s *Service) commentPagePath(objectType domain.ItemType, id string) (string, error) {
 	switch objectType {
 	case "task", "bug", "story":
 	default:
 		return "", ErrInvalidPagination
+	}
+	if s.client.Edition == EditionEnterprise {
+		return fmt.Sprintf("%s-view-%s.html", string(objectType), url.PathEscape(id)), nil
 	}
 	return fmt.Sprintf("index.php?m=%s&f=view&%sID=%s", string(objectType), string(objectType), url.QueryEscape(id)), nil
 }
@@ -37,7 +41,7 @@ func (s *Service) DownloadAttachment(ctx context.Context, rawURL string, maxByte
 // 企业版把评论表单放在详情页里；个人版是 ZUI 弹窗，详情页没有表单，
 // 需要再取 action/comment 弹窗页。
 func (s *Service) AddComment(ctx context.Context, objectType domain.ItemType, id, comment string) error {
-	pagePath, err := commentPagePath(objectType, id)
+	pagePath, err := s.commentPagePath(objectType, id)
 	if err != nil {
 		return err
 	}
@@ -103,6 +107,7 @@ func parseCommentForm(body []byte, objectType, pageURL, baseURL string) (*Action
 		}
 		form := &ActionForm{Fields: url.Values{}}
 		collectFormFields(node, form.Fields)
+		applyKuidField(body, form.Fields)
 		// 评论文本域在页面上通常为空，提交时由 overrides 覆盖。
 		raw := strings.TrimSpace(attr(node, "action"))
 		if raw == "" {

@@ -39,7 +39,7 @@ func (g *fixedGateway) AddComment(context.Context, domain.ItemType, string, stri
 	return nil
 }
 
-func (g *fixedGateway) RunItemAction(_ context.Context, itemType domain.ItemType, id, action string) error {
+func (g *fixedGateway) RunItemAction(_ context.Context, itemType domain.ItemType, id, action string, _ map[string]string) error {
 	g.actions = append(g.actions, string(itemType)+":"+id+":"+action)
 	return nil
 }

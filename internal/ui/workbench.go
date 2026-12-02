@@ -291,6 +291,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			logsDialog(cx, logsOpen, props.OnLoadLogs, toaster),
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
 			actions.confirmDialog(cx),
+			actions.startFormDialog(cx),
 			browse.overview(cx, props.data, requestAll),
 			WindowFrameGlow(cx),
 			core.Show{

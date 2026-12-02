@@ -101,10 +101,15 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 
 等效于在禅道页面上打开操作弹窗直接点「确定」：
 
-1. `GET index.php?m={type}&f={action}&{type}ID={id}` 抓操作页
+1. `GET` 操作页：普通版用 `index.php?m={type}&f={action}&{type}ID={id}`；
+   **企业版必须用伪静态 `{type}-{action}-{id}.html`**——query 形态在企业版
+   会落到首页（2026-12-02 实机复现：`index.php?m=task&f=start&taskID=13654`
+   返回「首页 - 禅道」，`task-start-13654.html` 才返回开始页）
 2. 解析表单：隐藏域（token 等）、输入框/下拉选中值/文本域的**页面预填值**
-   全部回填（工时、解决方案等保持禅道默认）
-3. `POST` 表单 action 地址，`overrides` 可覆盖同名字段（当前 UI 未暴露）
+   全部回填（工时、解决方案等保持禅道默认）；页面内联脚本里的 `kuid`
+   会补成隐藏字段 `uid`（浏览器提交时由 JS 动态插入）
+3. `POST` 表单 action 地址，`overrides` 可覆盖同名字段（「开始」表单提交
+   指派给、实际开始、总计消耗、预计剩余与备注）
 4. 响应是登录页即视为会话失效；JSON `result=success` 才算成功，
    `result=fail` 或带错误提示的表单页算明确拒绝；其余响应标记为
    「结果未知」，提示先刷新核实，绝不自动重试写操作
@@ -126,18 +131,22 @@ Controller 在会话过期时自动重登录并重试一次。
 | Bug | closed | 激活 |
 | 需求 | — | 暂不开放（只读） |
 
-UI 上每一步都要过 AlertDialog 确认；确认时会用最新数据复核事项状态，
-状态已变化则关闭确认框、不提交过期操作。请求执行期间同一事项的按钮
-禁用，避免重复提交；成功后自动刷新，错误回显在对应事项的操作行。
+UI 上「开始」（含暂停后的「继续」）会先读取操作页表单，弹出与禅道一致
+的指派给、实际开始、总计消耗、预计剩余、备注表单，提交时按同名字段
+覆盖页面预填值；其余动作走 AlertDialog 确认。确认时会用最新数据复核
+事项状态，状态已变化则关闭弹窗、不提交过期操作。请求执行期间同一事项
+的按钮禁用，避免重复提交；成功后自动刷新，错误回显在对应事项的操作行
+（表单内的错误保留弹窗，方便修改后重试）。
 
 ## 评论回写（智能体结论 → 禅道备注）
 
 `zentao/comment.go` 等效于在详情页填写评论后点保存，供「智能体」运行记录
 把 result.md 写回事项：
 
-1. `GET index.php?m={task|bug|story}&f=view&{type}ID={id}` 抓详情页
+1. `GET` 详情页：普通版 `index.php?m={task|bug|story}&f=view&{type}ID={id}`，
+   企业版 `{type}-view-{id}.html`（query 形态在企业版会落到首页）
 2. 定位 action 含 `f=comment`（或包含 `comment` 文本域）的表单，收集隐藏域
-   与页面预填值
+   与页面预填值（含脚本里的 `kuid` → `uid`）
 3. `POST` 表单，`comment` 字段用回报全文覆盖
 4. 返回登录页视为会话失效（Controller 自动重登录并重试一次）；其他错误
    按写操作错误分类

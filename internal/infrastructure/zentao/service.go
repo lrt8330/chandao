@@ -45,19 +45,45 @@ func NewService(client *Client) *Service {
 	return &Service{client: client}
 }
 
+// actionFormEditableFields 是操作页上允许界面回填与修改的字段。隐藏的
+// token 等字段不在这里：它们只在提交时由客户端从操作页原样带上。
+var actionFormEditableFields = []string{"assignedTo", "realStarted", "consumed", "left", "comment"}
+
+// FetchActionFields 读取操作页表单的预填值（指派给、实际开始、工时、备注），
+// 供界面按禅道原样回填表单；拿不到页面时返回错误，界面可退回本地默认值。
+func (s *Service) FetchActionFields(ctx context.Context, itemType domain.ItemType, id, action string) (map[string]string, error) {
+	form, err := s.client.FetchActionForm(ctx, string(itemType), action, id)
+	if err != nil {
+		return nil, serviceError(err)
+	}
+	fields := make(map[string]string, len(actionFormEditableFields))
+	for _, name := range actionFormEditableFields {
+		if values, ok := form.Fields[name]; ok && len(values) > 0 {
+			fields[name] = values[0]
+		}
+	}
+	return fields, nil
+}
+
 // RunItemAction 以当前会话执行一条事项操作（开始/完成/解决/关闭等）：
-// 抓取操作页表单、回填隐藏字段与预填值后原样提交。
-func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
+// 抓取操作页表单、回填隐藏字段与预填值后原样提交。fields 是用户在界面
+// 表单里改过的值（按提交名），空值不覆盖页面预填值。
+func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string]string) error {
 	form, err := s.client.FetchActionForm(ctx, string(itemType), action, id)
 	if err != nil {
 		return serviceError(err)
 	}
 	overrides := url.Values{}
+	for name, value := range fields {
+		if value = strings.TrimSpace(value); value != "" {
+			overrides.Set(name, value)
+		}
+	}
 	if itemType == domain.ItemBug && action == "resolve" {
-		if form.Fields.Get("resolution") == "" {
+		if overrides.Get("resolution") == "" && form.Fields.Get("resolution") == "" {
 			overrides.Set("resolution", "fixed")
 		}
-		if form.Fields.Get("resolvedBuild") == "" {
+		if overrides.Get("resolvedBuild") == "" && form.Fields.Get("resolvedBuild") == "" {
 			overrides.Set("resolvedBuild", "trunk")
 		}
 	}

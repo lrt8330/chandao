@@ -22,6 +22,8 @@ var (
 	ErrInvalidSettings = errors.New("invalid settings")
 	ErrItemChanged     = errors.New("item no longer exists or its status changed")
 	ErrPageUnsupported = errors.New("gateway does not support on-demand pages")
+	// ErrActionFormUnsupported 网关不提供操作页表单（无法回填指派/工时）。
+	ErrActionFormUnsupported = errors.New("gateway does not support action forms")
 )
 
 // RefreshResult is the snapshot and changes produced by a successful refresh.
@@ -855,6 +857,42 @@ func (c *Controller) fetchItemDetailLocked(ctx context.Context, itemType domain.
 	return detail, nil
 }
 
+// FetchItemActionFields 读取一条事项操作页的预填表单值，供界面在提交前
+// 呈现与禅道一致的字段（指派给、实际开始、工时、备注）。
+func (c *Controller) FetchItemActionFields(ctx context.Context, item domain.Item, action string) (map[string]string, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	gateway, ok := c.gateway.(ItemActionFormGateway)
+	if !ok {
+		return nil, ErrActionFormUnsupported
+	}
+	if !c.loggedIn {
+		if err := c.gateway.Login(ctx); err != nil {
+			return nil, fmt.Errorf("login: %w", err)
+		}
+		c.loggedIn = true
+	}
+	fields, err := gateway.FetchItemActionFields(ctx, item.Type, item.ID, action)
+	if errors.Is(err, ErrSessionExpired) {
+		c.loggedIn = false
+		if err := c.gateway.Login(ctx); err != nil {
+			return nil, fmt.Errorf("re-login: %w", err)
+		}
+		c.loggedIn = true
+		fields, err = gateway.FetchItemActionFields(ctx, item.Type, item.ID, action)
+		if errors.Is(err, ErrSessionExpired) {
+			c.loggedIn = false
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("fetch %s %s form: %w", item.Key(), action, err)
+	}
+	return fields, nil
+}
+
 // RunItemAction 对一条事项执行生命周期操作（开始/完成/解决/关闭等）。
 //
 // 只有 ErrSessionExpired 会重登录并重试一次：禅道在会话失效时返回登录页
@@ -862,7 +900,7 @@ func (c *Controller) fetchItemDetailLocked(ctx context.Context, itemType domain.
 // ErrActionOutcomeUnknown（请求已发出但结果无法判定）——一律直接返回，
 // 由界面提示用户刷新核实，绝不自动重试。
 // 成功后由调用方触发刷新以反映最新状态。
-func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action string) error {
+func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action string, fields map[string]string) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -877,14 +915,14 @@ func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action
 		}
 		c.loggedIn = true
 	}
-	err := c.gateway.RunItemAction(ctx, item.Type, item.ID, action)
+	err := c.gateway.RunItemAction(ctx, item.Type, item.ID, action, fields)
 	if errors.Is(err, ErrSessionExpired) {
 		c.loggedIn = false
 		if err := c.gateway.Login(ctx); err != nil {
 			return fmt.Errorf("re-login: %w", err)
 		}
 		c.loggedIn = true
-		err = c.gateway.RunItemAction(ctx, item.Type, item.ID, action)
+		err = c.gateway.RunItemAction(ctx, item.Type, item.ID, action, fields)
 		if errors.Is(err, ErrSessionExpired) {
 			c.loggedIn = false
 		}

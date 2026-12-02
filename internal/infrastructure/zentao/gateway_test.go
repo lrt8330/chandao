@@ -244,11 +244,23 @@ func TestGatewayPrefersAPIForReadsAndActions(t *testing.T) {
 	if len(updated) != 2 {
 		t.Fatalf("incremental items = %d, want finished item included", len(updated))
 	}
-	if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start"); err != nil {
+	if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start", nil); err != nil {
 		t.Fatalf("RunItemAction: %v", err)
 	}
 	if len(fake.apiActions) != 1 || len(fake.webActions) != 0 {
 		t.Fatalf("api actions = %v, web actions = %v", fake.apiActions, fake.webActions)
+	}
+}
+
+// 带用户填写字段的动作必须走网页表单：API 动作不接受指派/工时等字段。
+func TestGatewayUsesWebFormWhenActionCarriesFields(t *testing.T) {
+	fake := &fakeZentao{}
+	gateway := startAPIGateway(t, fake)
+	if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start", map[string]string{"consumed": "2"}); err != nil {
+		t.Fatalf("RunItemAction: %v", err)
+	}
+	if len(fake.webActions) != 1 || len(fake.apiActions) != 0 {
+		t.Fatalf("web actions = %v, api actions = %v", fake.webActions, fake.apiActions)
 	}
 }
 
@@ -396,7 +408,7 @@ func TestGatewayFallsBackToWebActionWhenRouteMissing(t *testing.T) {
 			if gateway.Mode() != ModeHybrid {
 				t.Fatalf("mode = %q, want hybrid", gateway.Mode())
 			}
-			if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start"); err != nil {
+			if err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start", nil); err != nil {
 				t.Fatalf("RunItemAction: %v", err)
 			}
 			if len(tc.fake.webActions) != 1 || len(tc.fake.apiActions) != 0 {
@@ -410,7 +422,7 @@ func TestGatewayFallsBackToWebActionWhenRouteMissing(t *testing.T) {
 func TestGatewayAPIRejectionDoesNotFallBack(t *testing.T) {
 	fake := &fakeZentao{actionStatus: http.StatusBadRequest, actionBody: `{"result":"fail","message":"状态不允许"}`}
 	gateway := startAPIGateway(t, fake)
-	err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start")
+	err := gateway.RunItemAction(context.Background(), domain.ItemTask, "1", "start", nil)
 	if !errors.Is(err, ErrActionRejected) {
 		t.Fatalf("error = %v, want ErrActionRejected", err)
 	}

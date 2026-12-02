@@ -26,7 +26,7 @@ import (
 // Gateway 是自动流程需要的禅道能力（zentao.Gateway 满足）。
 type Gateway interface {
 	FetchItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error)
-	RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error
+	RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string]string) error
 	AddComment(ctx context.Context, itemType domain.ItemType, id, comment string) error
 }
 
@@ -235,7 +235,7 @@ func (f *Flow) complete(record Record, item domain.Item, verdict reviewVerdict) 
 	}
 	action := FinishAction(item.Type)
 	if action != "" {
-		if err := f.Gateway.RunItemAction(context.Background(), item.Type, item.ID, action); err != nil {
+		if err := f.Gateway.RunItemAction(context.Background(), item.Type, item.ID, action, nil); err != nil {
 			record.Error = strings.TrimSpace(record.Error + " 改状态失败：" + err.Error())
 		}
 	}

@@ -43,7 +43,7 @@ func (g *fakeGateway) AddComment(context.Context, domain.ItemType, string, strin
 }
 
 // RunItemAction 记录调用并按预设错误序列返回。
-func (g *fakeGateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
+func (g *fakeGateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string]string) error {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.actionCalls++
@@ -1126,7 +1126,7 @@ func TestRunItemActionRejectsStaleItemBeforeGatewayCall(t *testing.T) {
 			snapshot.Items = tc.items
 			gateway := &fakeGateway{}
 			controller := newTestController(t, gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
-			if err := controller.RunItemAction(context.Background(), selected, "start"); !errors.Is(err, application.ErrItemChanged) {
+			if err := controller.RunItemAction(context.Background(), selected, "start", nil); !errors.Is(err, application.ErrItemChanged) {
 				t.Fatalf("RunItemAction() error = %v, want ErrItemChanged", err)
 			}
 			if gateway.loginCalls != 0 || gateway.actionCalls != 0 {
@@ -1150,7 +1150,7 @@ func TestControllerRunsItemActionWithSessionRetry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewController: %v", err)
 	}
-	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "108", Type: domain.ItemTask}, "start"); err != nil {
+	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "108", Type: domain.ItemTask}, "start", nil); err != nil {
 		t.Fatalf("RunItemAction: %v", err)
 	}
 	if gateway.loginCalls != 2 { // 首次登录 + 过期后重登录
@@ -1175,7 +1175,7 @@ func TestControllerDoesNotRetryNonSessionActionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewController: %v", err)
 	}
-	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "108", Type: domain.ItemTask}, "start"); err == nil {
+	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "108", Type: domain.ItemTask}, "start", nil); err == nil {
 		t.Fatal("RunItemAction() error = nil, want failure")
 	}
 	if gateway.actionCalls != 1 {
@@ -1194,7 +1194,7 @@ func TestControllerRunsItemActionWithoutLogin(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewController: %v", err)
 	}
-	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "6", Type: domain.ItemBug}, "resolve"); err != nil {
+	if err := controller.RunItemAction(context.Background(), domain.Item{ID: "6", Type: domain.ItemBug}, "resolve", nil); err != nil {
 		t.Fatalf("RunItemAction: %v", err)
 	}
 	if gateway.loginCalls != 1 {

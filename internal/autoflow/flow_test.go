@@ -21,7 +21,7 @@ func (f *fakeGateway) FetchItemDetail(context.Context, domain.ItemType, string) 
 	return f.detail, nil
 }
 
-func (f *fakeGateway) RunItemAction(_ context.Context, itemType domain.ItemType, id, action string) error {
+func (f *fakeGateway) RunItemAction(_ context.Context, itemType domain.ItemType, id, action string, _ map[string]string) error {
 	f.actions = append(f.actions, string(itemType)+":"+id+":"+action)
 	return f.actionErr
 }

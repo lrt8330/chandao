@@ -666,7 +666,7 @@ func TestServiceMapsActionSessionExpiryForController(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	err = NewService(client).RunItemAction(context.Background(), domain.ItemTask, "108", "start")
+	err = NewService(client).RunItemAction(context.Background(), domain.ItemTask, "108", "start", nil)
 	if !errors.Is(err, application.ErrSessionExpired) {
 		t.Fatalf("RunItemAction error = %v, want application session expiry", err)
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -37,9 +38,10 @@ type ActionForm struct {
 }
 
 // FetchActionForm 抓取 objectType 的 action 操作页并解析表单。
-// 页面地址形如 index.php?m=task&f=start&taskID=123。
+// 页面地址：普通版形如 index.php?m=task&f=start&taskID=123，企业版形如
+// task-start-123.html（企业版不识别 query 形态，会落到首页）。
 func (c *Client) FetchActionForm(ctx context.Context, objectType, action, id string) (*ActionForm, error) {
-	path, err := actionPagePath(objectType, action, id)
+	path, err := c.actionPagePath(objectType, action, id)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +61,7 @@ func (c *Client) FetchActionForm(ctx context.Context, objectType, action, id str
 
 // FetchActionPage 返回操作页原始 HTML（zentaoctl 存夹具用）。
 func (c *Client) FetchActionPage(ctx context.Context, objectType, action, id string) ([]byte, error) {
-	path, err := actionPagePath(objectType, action, id)
+	path, err := c.actionPagePath(objectType, action, id)
 	if err != nil {
 		return nil, err
 	}
@@ -73,8 +75,10 @@ func (c *Client) FetchActionPage(ctx context.Context, objectType, action, id str
 	return body, nil
 }
 
-// actionPagePath 校验对象与动作白名单后拼出操作页地址。
-func actionPagePath(objectType, action, id string) (string, error) {
+// actionPagePath 校验对象与动作白名单后拼出操作页地址。企业版的伪静态
+// 路由不接受 index.php?m=…&f=… 形态（实测会返回首页而非操作页），必须用
+// 「对象-动作-ID.html」。
+func (c *Client) actionPagePath(objectType, action, id string) (string, error) {
 	switch objectType {
 	case "task", "bug", "story":
 	default:
@@ -84,6 +88,9 @@ func actionPagePath(objectType, action, id string) (string, error) {
 	case "start", "finish", "pause", "cancel", "close", "activate", "resolve", "confirm", "assign", "transfer", "recordEstimate":
 	default:
 		return "", ErrInvalidPagination
+	}
+	if c.Edition == EditionEnterprise {
+		return fmt.Sprintf("%s-%s-%s.html", objectType, action, url.PathEscape(id)), nil
 	}
 	return fmt.Sprintf("index.php?m=%s&f=%s&%sID=%s", objectType, action, objectType, url.QueryEscape(id)), nil
 }
@@ -214,6 +221,7 @@ func parseActionForm(body []byte, objectType, pageURL, baseURL string) (*ActionF
 		if len(form.Fields) == 0 {
 			return
 		}
+		applyKuidField(body, form.Fields)
 		raw := strings.TrimSpace(attr(node, "action"))
 		if raw == "" {
 			// 省略 action 的表单按浏览器语义提交到当前页，保留操作与事项 ID。
@@ -235,6 +243,20 @@ func parseActionForm(body []byte, objectType, pageURL, baseURL string) (*ActionF
 		return nil, ErrActionFormNotFound
 	}
 	return found, nil
+}
+
+// kuidPattern 匹配禅道页面内联脚本里的 kuid（提交时由 JS 补成隐藏字段）。
+var kuidPattern = regexp.MustCompile(`(?i)\bkuid\s*=\s*['"]([A-Za-z0-9_-]+)['"]`)
+
+// applyKuidField 把页面里的 kuid 补成隐藏字段 uid：禅道在提交时由 JS 动态
+// 插入（防重复提交、附件归属），解析器需要自己补上才能和浏览器提交一致。
+func applyKuidField(body []byte, fields url.Values) {
+	if fields.Get("uid") != "" {
+		return
+	}
+	if match := kuidPattern.FindSubmatch(body); len(match) == 2 {
+		fields.Set("uid", string(match[1]))
+	}
 }
 
 // formTargetPath 把表单 action 解析为相对 BaseURL 的提交路径，并确认目标

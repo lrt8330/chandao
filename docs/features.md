@@ -76,7 +76,7 @@ projects/                             智能体项目目录：模板、项目对
 | 项 | 说明 |
 |---|---|
 | 详情 | 主栏 + 侧栏字段、变更历史、图片、附件（名称/URL/大小） |
-| 操作 | 按状态提供 开始/完成/暂停/继续/取消/关闭（任务）、解决/激活/关闭（Bug）；确认前复核状态，执行中防重，反馈绑定事项（`ui/item_actions.go`） |
+| 操作 | 按状态提供 开始/完成/暂停/继续/取消/关闭（任务）、解决/激活/关闭（Bug）；「开始」先读操作页预填字段并弹出禅道同款表单（指派给/实际开始/总计消耗/预计剩余/备注），其余动作为确认框；确认前复核状态，执行中防重，反馈绑定事项（`ui/item_actions.go`） |
 | 提示 | 统一 NSGo toast 反馈（`ui/feedback.go`，`f136bda`） |
 | 导出 | 「导出事项」独立窗口：抓取详情后只导出标题与正文，一键复制给 AI（`ui/item_export.go`、`zentao/detail.go`，`95804a0`） |
 
@@ -226,7 +226,8 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 ```
 登录:   WorkbenchProps.OnLogin → runtime.login → zentao.OpenGateway → Controller.Refresh（含 API 探测）
 轮询:   Controller.run → Refresh → Gateway.FetchAssignedItems(UpdatedSince) → DetectChanges → Save → onChanges/onSnapshot
-操作:   OnRunItemAction → Controller.RunItemAction（基线校验→登录→API 路由或网页表单）→ 成功后 refresh
+操作:   OnRunItemAction → Controller.RunItemAction（基线校验→登录→API 路由或网页表单）
+开始:   OnLoadItemActionFields → Controller.FetchItemActionFields → zentao.FetchActionFields（预填指派/实际开始/工时/备注）→ 成功后 refresh
 详情:   OnExportItem → Controller.FetchItemDetail → Gateway.FetchItemDetail（网页详情页解析）
 调度:   OnDispatchAgent → runtime.dispatchAgent → FetchItemDetail → agentdispatch.Dispatch（项目目录→prompt→注入→runs）
 评论:   OnWriteBackComment → Controller.AddComment → Gateway.AddComment（网页评论表单）

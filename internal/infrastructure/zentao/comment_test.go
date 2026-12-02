@@ -69,6 +69,43 @@ func TestServiceAddCommentRoundTrip(t *testing.T) {
 	}
 }
 
+// 企业版必须用伪静态详情页抓评论表单：query 形态会落到禅道首页。
+func TestServiceAddCommentUsesEnterpriseViewRoute(t *testing.T) {
+	var viewPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case isRefreshRandomRequest(r):
+			fmt.Fprint(w, "123456")
+		case isLoginRequest(r):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		case r.Method == http.MethodGet:
+			viewPath = r.URL.Path
+			fmt.Fprint(w, commentViewPage)
+		case r.Method == http.MethodPost:
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "alice", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	client.Edition = EditionEnterprise
+	if err := NewService(client).AddComment(context.Background(), domain.ItemTask, "108", "备注"); err != nil {
+		t.Fatalf("AddComment: %v", err)
+	}
+	if viewPath != "/biz/task-view-108.html" {
+		t.Fatalf("view path = %q, want /biz/task-view-108.html", viewPath)
+	}
+}
+
 func TestServiceAddCommentClassifiesResponses(t *testing.T) {
 	for _, tc := range []struct {
 		name string

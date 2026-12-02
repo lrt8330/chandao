@@ -247,30 +247,42 @@ func (g *Gateway) AddComment(ctx context.Context, itemType domain.ItemType, id, 
 	return g.web.AddComment(ctx, itemType, id, comment)
 }
 
+// FetchItemActionFields 读取操作页的预填表单值（界面回填「开始」表单用）。
+// 表单只在网页侧存在，API 动作不带这些字段，因此固定走网页会话。
+func (g *Gateway) FetchItemActionFields(ctx context.Context, itemType domain.ItemType, id, action string) (map[string]string, error) {
+	return g.web.FetchActionFields(ctx, itemType, id, action)
+}
+
 // RunItemAction 优先 API；只有路由不存在时才对该动作改用网页表单。
-func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
+// 带 fields 的动作（用户在界面上填了工时/指派等）必须走网页表单，
+// API 动作不接受这些字段。
+func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string]string) error {
+	if len(fields) > 0 {
+		return g.web.RunItemAction(ctx, itemType, id, action, fields)
+	}
 	g.mu.Lock()
 	available := g.apiActions[apiActionKey(itemType, action)]
 	mode := g.mode
 	g.mu.Unlock()
 	if (mode != ModeAPI && mode != ModeHybrid) || !available {
-		return g.web.RunItemAction(ctx, itemType, id, action)
+		return g.web.RunItemAction(ctx, itemType, id, action, nil)
 	}
 	err := g.api.runAction(ctx, itemType, id, action)
 	if errors.Is(err, errAPIRouteMissing) {
 		// 探测后端点被关闭：该动作退回网页表单，只回退一次且不重试。
-		return g.web.RunItemAction(ctx, itemType, id, action)
+		return g.web.RunItemAction(ctx, itemType, id, action, nil)
 	}
 	return err
 }
 
 var (
-	_ application.ZentaoGateway    = (*Gateway)(nil)
-	_ application.RecentGateway    = (*Gateway)(nil)
-	_ application.PageGateway      = (*Gateway)(nil)
-	_ application.DetailGateway    = (*Gateway)(nil)
-	_ application.DashboardGateway = (*Gateway)(nil)
-	_ application.MyWorkGateway    = (*Gateway)(nil)
+	_ application.ZentaoGateway         = (*Gateway)(nil)
+	_ application.RecentGateway         = (*Gateway)(nil)
+	_ application.PageGateway           = (*Gateway)(nil)
+	_ application.DetailGateway         = (*Gateway)(nil)
+	_ application.DashboardGateway      = (*Gateway)(nil)
+	_ application.MyWorkGateway         = (*Gateway)(nil)
+	_ application.ItemActionFormGateway = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

@@ -28,6 +28,13 @@ type DetailGateway interface {
 	FetchItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error)
 }
 
+// ItemActionFormGateway reads the prefilled fields of a lifecycle action form
+// (assignee, real start time, hours, comment), so the UI can present the same
+// form Zentao shows before submitting.
+type ItemActionFormGateway interface {
+	FetchItemActionFields(ctx context.Context, itemType domain.ItemType, id, action string) (map[string]string, error)
+}
+
 // RecentGateway fetches only the newest assigned records and per-type totals.
 type RecentGateway interface {
 	FetchRecentItems(ctx context.Context, limit int) (RecentItems, error)
@@ -47,9 +54,11 @@ type ZentaoGateway interface {
 	// 调用方应回退全量抓取。
 	FetchAssignedItemsUpdatedSince(ctx context.Context, since time.Time) ([]domain.Item, error)
 	// RunItemAction 对一条事项执行生命周期操作（task: start/finish/pause/
-	// cancel/close；bug: resolve/activate/close）。会话失效返回会话过期类
-	// 错误，调用方可重新登录后重试。
-	RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error
+	// cancel/close；bug: resolve/activate/close）。fields 是操作表单里用户
+	// 编辑过的值（按禅道提交名，如 assignedTo/consumed/left/comment），
+	// 为空表示沿用页面预填值。会话失效返回会话过期类错误，调用方可重新
+	// 登录后重试。
+	RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string]string) error
 	// AddComment 在事项详情页追加一条评论（备注）。会话失效返回会话过期
 	// 类错误；评论不校验事项状态（完结事项也可备注）。
 	AddComment(ctx context.Context, itemType domain.ItemType, id, comment string) error

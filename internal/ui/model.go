@@ -127,10 +127,14 @@ type WorkbenchProps struct {
 	OnOpenReport func()
 	// OnOpenMyDashboard opens the independent native /my overview window.
 	OnOpenMyDashboard func()
-	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到
-	// 人类可读的错误（成功为空串）。
-	OnRunItemAction func(item domain.Item, action string, done func(errorMessage string))
-	OnExportItem    func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
+	// OnRunItemAction 对一条事项执行生命周期操作；fields 是操作表单里用户
+	// 编辑过的值（按禅道提交名），done 在 UI 线程收到人类可读的错误
+	//（成功为空串）。
+	OnRunItemAction func(item domain.Item, action string, fields map[string]string, done func(errorMessage string))
+	// OnLoadItemActionFields 读取操作页的预填表单值（指派给/实际开始/工时/
+	// 备注），供「开始」表单回填；读取失败时界面退回本地默认值。
+	OnLoadItemActionFields func(item domain.Item, action string, done func(fields map[string]string, errorMessage string))
+	OnExportItem           func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadItemDetail loads the full Zentao detail body for an item panel.
 	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadImage downloads a session-protected Zentao image for display.

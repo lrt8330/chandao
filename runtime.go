@@ -221,7 +221,8 @@ func (r *workbenchRuntime) openReport() {
 
 // runItemAction 在后台对一条事项执行生命周期操作（开始/完成/解决/关闭
 // 等），成功后立即刷新；done 在 UI 线程收到人类可读的错误（成功为空串）。
-func (r *workbenchRuntime) runItemAction(item domain.Item, action string, done func(errorMessage string)) {
+// fields 是「开始」表单里用户填写的指派、实际开始、工时与备注。
+func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields map[string]string, done func(errorMessage string)) {
 	if r.data.Get().NeedsLogin {
 		done("请先登录禅道账号。")
 		return
@@ -238,7 +239,7 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, done f
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		err := controller.RunItemAction(ctx, item, action)
+		err := controller.RunItemAction(ctx, item, action, fields)
 		cancel()
 		r.opMu.Unlock()
 		r.cx.Post(func() {
@@ -251,6 +252,44 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, done f
 			}
 			r.refresh()
 			done("")
+		})
+	}()
+}
+
+// loadItemActionFields 读取操作页的预填表单值，供「开始」弹窗按禅道原样
+// 回填；done 在 UI 线程收到字段或错误。
+func (r *workbenchRuntime) loadItemActionFields(item domain.Item, action string, done func(map[string]string, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		fields, err := controller.FetchItemActionFields(ctx, item, action)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(nil, userMessage(err))
+				return
+			}
+			done(fields, "")
 		})
 	}()
 }

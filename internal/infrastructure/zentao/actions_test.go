@@ -10,6 +10,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"chandao/zentaotray/internal/domain"
 )
 
 // startFormPage 是任务开始操作页的夹具：隐藏 token、预填输入、下拉与
@@ -19,6 +21,7 @@ const startFormPage = `<!DOCTYPE html>
 <form method="post" action="index.php?m=task&f=start&taskID=108" id="startForm">
   <input type="hidden" name="verifyRand" value="token-abc">
   <input type="hidden" name="taskID" value="108">
+  <input type="text" name="assignedTo" value="alice">
   <input type="text" name="realStarted" value="2026-11-28 09:00">
   <input type="text" name="consumed" value="0">
   <input type="text" name="left" value="8">
@@ -259,6 +262,56 @@ func TestActionFormCollectsCustomWidgets(t *testing.T) {
 	}
 }
 
+// 企业版必须用伪静态操作页；query 形态会返回首页（实测）。普通版/未识别
+// 版本沿用 index.php 查询串。
+func TestActionPagePathByEdition(t *testing.T) {
+	cases := []struct {
+		edition string
+		want    string
+	}{
+		{EditionEnterprise, "task-start-108.html"},
+		{EditionStandard, "index.php?m=task&f=start&taskID=108"},
+		{EditionAuto, "index.php?m=task&f=start&taskID=108"},
+	}
+	for _, tc := range cases {
+		client := &Client{Edition: tc.edition}
+		path, err := client.actionPagePath("task", "start", "108")
+		if err != nil {
+			t.Fatalf("edition %q: %v", tc.edition, err)
+		}
+		if path != tc.want {
+			t.Errorf("edition %q path = %q, want %q", tc.edition, path, tc.want)
+		}
+	}
+}
+
+// 页面脚本里的 kuid 要补成 uid 隐藏字段（禅道提交时由 JS 动态插入）；
+// 表单里已有 uid 时保持原值。
+func TestParseActionFormAddsKuid(t *testing.T) {
+	body := []byte(`<html><body><script>var kuid = 'abc123';</script>
+<form method="post">
+  <input type="text" name="realStarted" value="2026-12-02 10:00:00">
+  <textarea name="comment"></textarea>
+</form></body></html>`)
+	form, err := ParseActionForm(body, "task", "http://zentao.example.invalid/biz/task-start-108.html", "http://zentao.example.invalid/biz/")
+	if err != nil {
+		t.Fatalf("ParseActionForm: %v", err)
+	}
+	if got := form.Fields.Get("uid"); got != "abc123" {
+		t.Fatalf("uid = %q, want abc123", got)
+	}
+
+	explicit := []byte(`<html><body><script>var kuid = 'generated';</script>
+<form method="post"><input type="hidden" name="uid" value="from-form"><input type="text" name="left" value="2"></form></body></html>`)
+	form, err = ParseActionForm(explicit, "task", "http://zentao.example.invalid/biz/task-start-108.html", "http://zentao.example.invalid/biz/")
+	if err != nil {
+		t.Fatalf("ParseActionForm: %v", err)
+	}
+	if got := form.Fields.Get("uid"); got != "from-form" {
+		t.Fatalf("uid = %q, want the form's own value", got)
+	}
+}
+
 func TestServiceResolveUsesFixedResolutionWhenFormHasNoDefault(t *testing.T) {
 	var posted url.Values
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +340,7 @@ func TestServiceResolveUsesFixedResolutionWhenFormHasNoDefault(t *testing.T) {
 	if err := client.Login(context.Background()); err != nil {
 		t.Fatalf("Login: %v", err)
 	}
-	if err := NewService(client).RunItemAction(context.Background(), "bug", "312124", "resolve"); err != nil {
+	if err := NewService(client).RunItemAction(context.Background(), domain.ItemBug, "312124", "resolve", nil); err != nil {
 		t.Fatalf("RunItemAction: %v", err)
 	}
 	if got := posted.Get("resolution"); got != "fixed" {
@@ -298,6 +351,74 @@ func TestServiceResolveUsesFixedResolutionWhenFormHasNoDefault(t *testing.T) {
 	}
 	if got := posted.Get("uid"); got != "token-abc" {
 		t.Fatalf("posted uid = %q, want token-abc", got)
+	}
+}
+
+// TestServiceFetchesActionFields 读取开始操作页的可编辑预填值：指派给、
+// 实际开始、总计消耗、预计剩余与备注。
+func TestServiceFetchesActionFields(t *testing.T) {
+	server := actionFormServer(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("FetchActionFields must not submit: %s %s", r.Method, r.URL)
+	})
+	defer server.Close()
+	client := actionTestClient(t, server.URL)
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	fields, err := NewService(client).FetchActionFields(context.Background(), domain.ItemTask, "108", "start")
+	if err != nil {
+		t.Fatalf("FetchActionFields: %v", err)
+	}
+	want := map[string]string{
+		"assignedTo":  "alice",
+		"realStarted": "2026-11-28 09:00",
+		"consumed":    "0",
+		"left":        "8",
+		"comment":     "",
+	}
+	if !reflect.DeepEqual(fields, want) {
+		t.Fatalf("fields = %#v, want %#v", fields, want)
+	}
+}
+
+// TestServiceSubmitsActionFormFields 用户改过的表单值覆盖页面预填值，隐藏
+// token 仍然带上——与在禅道开始弹窗里点「开始」等价。
+func TestServiceSubmitsActionFormFields(t *testing.T) {
+	var posted url.Values
+	server := actionFormServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("ParseForm: %v", err)
+		}
+		posted = r.PostForm
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"result":"success"}`)
+	})
+	defer server.Close()
+	client := actionTestClient(t, server.URL)
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	err := NewService(client).RunItemAction(context.Background(), domain.ItemTask, "108", "start", map[string]string{
+		"assignedTo":  "bob",
+		"realStarted": "2026-12-02 09:40:24",
+		"consumed":    "2",
+		"left":        "6",
+		"comment":     "开始执行",
+	})
+	if err != nil {
+		t.Fatalf("RunItemAction: %v", err)
+	}
+	for key, value := range map[string]string{
+		"assignedTo":  "bob",
+		"realStarted": "2026-12-02 09:40:24",
+		"consumed":    "2",
+		"left":        "6",
+		"comment":     "开始执行",
+		"verifyRand":  "token-abc",
+	} {
+		if got := posted.Get(key); got != value {
+			t.Errorf("posted %s = %q, want %q", key, got, value)
+		}
 	}
 }
 

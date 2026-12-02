@@ -100,10 +100,12 @@ type itemActionController struct {
 	feedback *core.Signal[itemActionFeedback]
 	// running 记录正在执行的事项；同一事项在完成前不接受重复提交。
 	running *core.Signal[string]
+	// reload 在写操作成功后自增，通知详情重新拉取正文与历史。
+	reload  *core.Signal[int]
 	toaster *ui.Toaster
 }
 
-func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func() domain.Item, toaster *ui.Toaster) *itemActionController {
+func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func() domain.Item, toaster *ui.Toaster, reload *core.Signal[int]) *itemActionController {
 	c := &itemActionController{
 		props:    props,
 		selected: selected,
@@ -113,6 +115,7 @@ func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func
 		formErr:  core.NewSignal(cx, ""),
 		feedback: core.NewSignal(cx, itemActionFeedback{}),
 		running:  core.NewSignal(cx, ""),
+		reload:   reload,
 		toaster:  toaster,
 	}
 	// 待确认的事项被刷新移除、状态变化或用户改选其他事项时，关闭确认框，
@@ -205,6 +208,13 @@ func (c *itemActionController) open(item domain.Item, def itemActionDef) {
 	})
 }
 
+// bumpReload 让详情重新拉一次，操作写入的备注与状态能立即看到。
+func (c *itemActionController) bumpReload() {
+	if c.reload != nil {
+		c.reload.Set(c.reload.Get() + 1)
+	}
+}
+
 func (c *itemActionController) closeForm() {
 	c.form.Set(itemActionFormState{})
 	c.values.Set(itemActionValues{})
@@ -272,6 +282,7 @@ func (c *itemActionController) formDialog(cx *core.Scope) core.Node {
 			if errorMessage == "" {
 				c.closeForm()
 				c.feedback.Set(itemActionFeedback{key: key, message: "已提交，正在刷新…"})
+				c.bumpReload()
 				showFeedback(c.toaster, ui.ToastSuccess, "操作已提交", current.action.label+"成功，正在刷新事项状态")
 				return
 			}
@@ -504,6 +515,7 @@ func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 			c.running.Set("")
 			if errorMessage == "" {
 				c.feedback.Set(itemActionFeedback{key: key, message: "已提交，正在刷新…"})
+				c.bumpReload()
 				showFeedback(c.toaster, ui.ToastSuccess, "操作已提交", current.action.label+"成功，正在刷新事项状态")
 				return
 			}

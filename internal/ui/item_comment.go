@@ -11,7 +11,7 @@ import (
 
 // itemCommentDialog 在详情里直接给事项写一条备注，不必再打开禅道页面。
 func itemCommentDialog(cx *core.Scope, item func() domain.Item, open *core.Signal[bool],
-	submit func(domain.Item, string, func(errorMessage string)), toaster *ui.Toaster) core.Node {
+	submit func(domain.Item, string, func(errorMessage string)), toaster *ui.Toaster, onSaved func()) core.Node {
 	text := core.NewSignal(cx, "")
 	errText := core.NewSignal(cx, "")
 	sending := core.NewSignal(cx, false)
@@ -57,6 +57,9 @@ func itemCommentDialog(cx *core.Scope, item func() domain.Item, open *core.Signa
 			}
 			text.Set("")
 			open.Set(false)
+			if onSaved != nil {
+				onSaved()
+			}
 			showFeedback(toaster, ui.ToastSuccess, "备注已写入", "已追加到禅道事项的备注里")
 		})
 	}

@@ -18,8 +18,8 @@ func singleViewLink(raw string) string {
 	return raw + "#_single"
 }
 
-func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string))) core.Node {
-	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
+func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string)), reload *core.Signal[int]) core.Node {
+	detail, loading, errMessage := newDetailState(cx, item, loadDetail, reload)
 	commentOpen := core.NewSignal(cx, false)
 	// 详情关掉后，挂在它上面的备注弹窗也一起收起来。
 	cx.Effect(func() {
@@ -43,7 +43,7 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
 				zentaoDetailSections(cx, detail, loading, errMessage, loadImage),
 			}},
-			itemCommentDialog(cx, item, commentOpen, addComment, toaster),
+			itemCommentDialog(cx, item, commentOpen, addComment, toaster, actions.bumpReload),
 		},
 		Footer: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, JustifyContent: core.JustifyEnd, Width: core.Pct(100)}, Children: []core.Node{
@@ -58,17 +58,22 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 	}
 }
 
-func newDetailState(cx *core.Scope, item func() domain.Item, loadDetail func(domain.Item, func(domain.ItemDetail, string))) (func() domain.ItemDetail, func() bool, func() string) {
+func newDetailState(cx *core.Scope, item func() domain.Item, loadDetail func(domain.Item, func(domain.ItemDetail, string)), reload *core.Signal[int]) (func() domain.ItemDetail, func() bool, func() string) {
 	detail := core.NewSignal(cx, &domain.ItemDetail{})
 	loading := core.NewSignal(cx, false)
 	errMessage := core.NewSignal(cx, "")
 	lastKey := ""
+	lastVersion := 0
 	cx.Effect(func() {
 		key := item().Key()
-		if key == "" || key == lastKey {
+		version := 0
+		if reload != nil {
+			version = reload.Get()
+		}
+		if key == "" || key == lastKey && version == lastVersion {
 			return
 		}
-		lastKey = key
+		lastKey, lastVersion = key, version
 		detail.Set(&domain.ItemDetail{})
 		errMessage.Set("")
 		if loadDetail == nil {

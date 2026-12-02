@@ -90,7 +90,7 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 		}
 		return *value
 	}
-	detailData, detailLoading, detailError := newDetailState(cx, selectedView, loadDetail)
+	detailData, detailLoading, detailError := newDetailState(cx, selectedView, loadDetail, nil)
 	rowsView := func() []domain.Item {
 		value := rows.Get()
 		if value == nil {

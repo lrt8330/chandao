@@ -268,7 +268,8 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		}
 		return domain.Item{}
 	}).Get
-	actions := newItemActionController(cx, props, selectedItem, toaster)
+	detailReload := core.NewSignal(cx, 0)
+	actions := newItemActionController(cx, props, selectedItem, toaster, detailReload)
 	// 按页模式才需要按需拉全量；全量快照模式直接统计已加载事项。
 	var requestAll func()
 	if serverPaged && props.OnLoadAll != nil {
@@ -305,7 +306,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef, useFullSet)
+					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef, useFullSet, detailReload)
 				},
 			},
 			TopToasts(toaster, "workbench-toasts"),
@@ -362,7 +363,7 @@ func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOn
 	}}
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref, useFullSet func() bool) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref, useFullSet func() bool, reload *core.Signal[int]) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -400,7 +401,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 			Children: []core.Node{
 				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef, useFullSet),
-				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage, props.OnAddItemComment),
+				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage, props.OnAddItemComment, reload),
 			},
 		}
 	})

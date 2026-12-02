@@ -273,3 +273,43 @@ func TestItemCommentDialogSubmits(t *testing.T) {
 	app.Settle()
 	app.WaitForGone("id:item-comment", time.Second)
 }
+
+// 操作成功后详情重新拉取，刚写入的备注/状态不用关掉再开。
+func TestItemActionReloadsDetailAfterSuccess(t *testing.T) {
+	items := []domain.Item{
+		{ID: "109", Type: domain.ItemBug, Title: "登录页样式错乱", Project: "示例项目", Status: "active", URL: "https://zentao.example.invalid/biz/bug-view-109.html"},
+	}
+	loads := 0
+	var submitDone func(string)
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemDetail = func(item domain.Item, done func(domain.ItemDetail, string)) {
+		loads++
+		done(domain.ItemDetail{Main: "正文"}, "")
+	}
+	props.OnLoadItemActionForm = func(item domain.Item, action string, done func(domain.ActionForm, string)) {
+		done(domain.ActionForm{Action: action}, "")
+	}
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+		submitDone = done
+	}
+	app := startWorkbench(t, props)
+
+	app.Press("id:item-list >> text:登录页样式错乱")
+	app.Settle()
+	baseline := loads
+	if baseline == 0 {
+		t.Fatal("detail was not loaded")
+	}
+	app.Press("id:item-action-resolve")
+	app.Settle()
+	app.Press("id:confirm-item-action")
+	app.Settle()
+	if submitDone == nil {
+		t.Fatal("done callback missing")
+	}
+	app.Post(func() { submitDone("") })
+	app.Settle()
+	if loads <= baseline {
+		t.Fatalf("detail loads after action = %d, want more than %d", loads, baseline)
+	}
+}

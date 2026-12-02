@@ -23,20 +23,20 @@ func itemActionsFor(item domain.Item) []itemActionDef {
 	case domain.ItemTask:
 		switch status {
 		case "wait":
-			return []itemActionDef{{"start", "开始"}, {"cancel", "取消"}}
+			return []itemActionDef{{"start", "开始"}, {"cancel", "取消"}, {"edit", "编辑"}}
 		case "doing":
-			return []itemActionDef{{"finish", "完成"}, {"pause", "暂停"}, {"cancel", "取消"}}
+			return []itemActionDef{{"finish", "完成"}, {"pause", "暂停"}, {"cancel", "取消"}, {"edit", "编辑"}}
 		case "pause":
-			return []itemActionDef{{"start", "继续"}, {"cancel", "取消"}}
+			return []itemActionDef{{"start", "继续"}, {"cancel", "取消"}, {"edit", "编辑"}}
 		case "done", "cancel", "canceled", "cancelled":
 			return []itemActionDef{{"close", "关闭"}}
 		}
 	case domain.ItemBug:
 		switch status {
 		case "active":
-			return []itemActionDef{{"resolve", "解决"}, {"close", "关闭"}}
+			return []itemActionDef{{"resolve", "解决"}, {"close", "关闭"}, {"edit", "编辑"}}
 		case "resolved":
-			return []itemActionDef{{"activate", "激活"}, {"close", "关闭"}}
+			return []itemActionDef{{"activate", "激活"}, {"close", "关闭"}, {"edit", "编辑"}}
 		case "closed":
 			return []itemActionDef{{"activate", "激活"}}
 		}

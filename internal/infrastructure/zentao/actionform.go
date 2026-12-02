@@ -304,11 +304,38 @@ func (b *actionFieldBuilder) addPicker(node *html.Node, raw string) {
 		field.Value = values[0]
 	}
 	if len(field.Options) == 0 {
-		// 选项由远端加载或没有候选：退回可输入文本框，避免空下拉。
+		// 选项由远端加载或没有候选：先补常见取值，仍为空则退回文本框。
+		field.Options = fallbackActionOptions(name)
+	}
+	if len(field.Options) == 0 {
 		field.Kind = domain.ActionFieldText
 		field.Values = nil
 	}
 	b.add(field)
+}
+
+// fallbackActionOptions 是页面没给出候选时仍应能选的常见值，避免用户
+// 对着空下拉或被迫手写 fixed/wontfix 这类内部值。
+func fallbackActionOptions(name string) []domain.ActionOption {
+	switch name {
+	case "resolution":
+		return []domain.ActionOption{
+			{Value: "fixed", Label: "已解决"},
+			{Value: "wontfix", Label: "不予解决"},
+			{Value: "bydesign", Label: "设计如此"},
+			{Value: "duplicate", Label: "重复 Bug"},
+			{Value: "external", Label: "外部原因"},
+			{Value: "notrepro", Label: "无法重现"},
+			{Value: "postponed", Label: "延期处理"},
+		}
+	case "closedReason":
+		return []domain.ActionOption{
+			{Value: "done", Label: "已完成"},
+			{Value: "postponed", Label: "延期处理"},
+			{Value: "duplicate", Label: "重复"},
+		}
+	}
+	return nil
 }
 
 func (b *actionFieldBuilder) addDateWidget(node *html.Node, raw string) {

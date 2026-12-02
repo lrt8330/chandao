@@ -113,3 +113,21 @@ func TestParseActionFieldsGroupsAndFallbackLabel(t *testing.T) {
 		t.Fatalf("mailto option label = %q", mailto.Options[0].Label)
 	}
 }
+
+// 页面没给候选时，解决方案仍有常见选项，避免空下拉。
+func TestParseActionFieldsFallbackResolutionOptions(t *testing.T) {
+	page := `<html><body>
+<form action="index.php?m=bug&f=resolve&bugID=1">
+  <div zui-create-picker='{"name":"resolution","defaultValue":""}'></div>
+</form></body></html>`
+	fields, err := ParseActionFields([]byte(page), "bug")
+	if err != nil {
+		t.Fatalf("ParseActionFields: %v", err)
+	}
+	if len(fields) != 1 || len(fields[0].Options) < 3 {
+		t.Fatalf("fields = %#v", fields)
+	}
+	if fields[0].Kind != domain.ActionFieldSelect || fields[0].Options[0].Value != "fixed" {
+		t.Fatalf("resolution = %#v", fields[0])
+	}
+}

@@ -81,7 +81,7 @@ func actionPagePath(objectType, action, id string) (string, error) {
 		return "", ErrInvalidPagination
 	}
 	switch action {
-	case "start", "finish", "pause", "cancel", "close", "activate", "resolve", "confirm", "assign", "transfer", "recordEstimate":
+	case "start", "finish", "pause", "cancel", "close", "activate", "resolve", "confirm", "assign", "transfer", "recordEstimate", "edit":
 	default:
 		return "", ErrInvalidPagination
 	}

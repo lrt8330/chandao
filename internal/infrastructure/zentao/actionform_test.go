@@ -130,6 +130,9 @@ func TestParseActionFieldsFallbackResolutionOptions(t *testing.T) {
 	if fields[0].Kind != domain.ActionFieldSelect || fields[0].Options[0].Value != "fixed" {
 		t.Fatalf("resolution = %#v", fields[0])
 	}
+	if !hasActionOption(fields[0].Options, "willnotfix") {
+		t.Fatalf("resolution options missing willnotfix: %#v", fields[0].Options)
+	}
 }
 
 // 22.x 的真实控件：severityPicker 的候选是字符串数组、priPicker 是映射，

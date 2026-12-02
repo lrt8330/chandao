@@ -434,13 +434,13 @@ func scalarText(value any) string {
 }
 
 // fallbackActionOptions 是页面没给出候选时仍应能选的常见值，避免用户
-// 对着空下拉或被迫手写 fixed/wontfix 这类内部值。
+// 对着空下拉或被迫手写 fixed/willnotfix 这类内部值。
 func fallbackActionOptions(name string) []domain.ActionOption {
 	switch name {
 	case "resolution":
 		return []domain.ActionOption{
 			{Value: "fixed", Label: "已解决"},
-			{Value: "wontfix", Label: "不予解决"},
+			{Value: "willnotfix", Label: "不予解决"},
 			{Value: "bydesign", Label: "设计如此"},
 			{Value: "duplicate", Label: "重复 Bug"},
 			{Value: "external", Label: "外部原因"},

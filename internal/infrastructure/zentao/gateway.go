@@ -264,13 +264,29 @@ func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 	return err
 }
 
+// FetchActionForm 读取操作页字段。REST API 没有等价的表单描述，始终走
+// 网页；读取失败不影响后续按页面默认值执行。
+func (g *Gateway) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action string) (domain.ActionForm, error) {
+	return g.web.FetchActionForm(ctx, itemType, id, action)
+}
+
+// RunItemActionWithFields 带用户填写的字段执行操作。API 动作接口只接受
+// 最小请求体，无法表达解决方案/备注等字段，因此有字段时改走网页表单。
+func (g *Gateway) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error {
+	if len(fields) > 0 {
+		return g.web.RunItemActionWithFields(ctx, itemType, id, action, fields)
+	}
+	return g.RunItemAction(ctx, itemType, id, action)
+}
+
 var (
-	_ application.ZentaoGateway    = (*Gateway)(nil)
-	_ application.RecentGateway    = (*Gateway)(nil)
-	_ application.PageGateway      = (*Gateway)(nil)
-	_ application.DetailGateway    = (*Gateway)(nil)
-	_ application.DashboardGateway = (*Gateway)(nil)
-	_ application.MyWorkGateway    = (*Gateway)(nil)
+	_ application.ZentaoGateway     = (*Gateway)(nil)
+	_ application.ActionFormGateway = (*Gateway)(nil)
+	_ application.RecentGateway     = (*Gateway)(nil)
+	_ application.PageGateway       = (*Gateway)(nil)
+	_ application.DetailGateway     = (*Gateway)(nil)
+	_ application.DashboardGateway  = (*Gateway)(nil)
+	_ application.MyWorkGateway     = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

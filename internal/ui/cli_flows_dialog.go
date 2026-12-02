@@ -9,11 +9,48 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
+// cliFlowDetailState 是「命令与输出」面板的状态。
+type cliFlowDetailState struct {
+	key     string
+	loading bool
+	view    CLIFlowDetailView
+	errText string
+}
+
 // cliFlowsDialog 展示 CLI 自动处理的记录：分诊结论、待审方案、执行结果与
-// 审核意见，待审方案可以在这里直接批准或驳回；失败记录可以重试。
-func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signal[bool], onApprove, onReject, onRetry func(string), toaster *ui.Toaster) core.Node {
+// 审核意见，待审方案可以在这里直接批准或驳回；失败记录可以重试，任意记录
+// 都能展开查看每步的真实命令与输出。
+func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signal[bool], onApprove, onReject, onRetry func(string), onDetail func(string, func(CLIFlowDetailView, string)), toaster *ui.Toaster) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
+	selected := core.NewSignal(cx, "")
+	detail := core.NewSignalFunc(cx, cliFlowDetailState{}, nil)
+	loadDetail := func(key string) {
+		if onDetail == nil {
+			return
+		}
+		detail.Set(cliFlowDetailState{key: key, loading: true})
+		onDetail(key, func(view CLIFlowDetailView, errText string) {
+			current := detail.Get()
+			if current.key != key {
+				return
+			}
+			if errText != "" {
+				detail.Set(cliFlowDetailState{key: key, errText: errText})
+				return
+			}
+			detail.Set(cliFlowDetailState{key: key, view: view})
+		})
+	}
+	toggleDetail := func(key string) {
+		if selected.Get() == key {
+			selected.Set("")
+			detail.Set(cliFlowDetailState{})
+			return
+		}
+		selected.Set(key)
+		loadDetail(key)
+	}
 	return ui.Dialog{
 		TestID: "cli-flows",
 		Title:  "CLI 自动处理",
@@ -48,7 +85,10 @@ func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signa
 					list := flows()
 					rows := make([]core.Node, 0, len(list))
 					for _, flow := range list {
-						rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject, onRetry))
+						rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject, onRetry, toggleDetail))
+						if selected.Get() == flow.ItemKey {
+							rows = append(rows, cliFlowDetailPanel(cx, detail))
+						}
 					}
 					return core.View{Style: core.Style{Gap: 10}, Children: rows}
 				}),
@@ -60,7 +100,7 @@ func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signa
 	}
 }
 
-func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry func(string)) core.Node {
+func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry, onDetail func(string)) core.Node {
 	colors := ui.ColorsOf(cx)
 	details := []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
@@ -82,7 +122,7 @@ func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry f
 	if message := strings.TrimSpace(flow.Error); message != "" {
 		details = append(details, core.Text{Content: message, MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Warn)})
 	}
-	actions := make([]core.Node, 0, 2)
+	actions := make([]core.Node, 0, 3)
 	key := flow.ItemKey
 	if flow.AwaitingApproval() && onApprove != nil && onReject != nil {
 		actions = append(actions,
@@ -95,12 +135,75 @@ func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry f
 			ui.Button{Text: "重试", TestID: "retry-" + key, Variant: ui.ButtonOutline, OnPress: func() { onRetry(key) }},
 		)
 	}
+	if onDetail != nil {
+		actions = append(actions,
+			ui.Button{Text: "命令与输出", TestID: "detail-" + key, Variant: ui.ButtonGhost, OnPress: func() { onDetail(key) }},
+		)
+	}
 	if len(actions) > 0 {
-		details = append(details, core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: actions})
+		details = append(details, core.View{Style: core.Style{Direction: core.Row, Gap: 8, Wrap: core.Wrap}, Children: actions})
 	}
 	return core.View{
 		Style: core.Style{Gap: 6, Padding: core.All(12), CornerRadius: 12, Background: colors.Surface(),
 			BorderWidth: 1, BorderColor: core.RGB(cloudLine)},
 		Children: details,
 	}
+}
+
+// cliFlowDetailPanel 展开在记录下方，显示最近一次运行的命令与输出。
+func cliFlowDetailPanel(cx *core.Scope, detail *core.Signal[cliFlowDetailState]) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		state := detail.Get()
+		body := []core.Node{}
+		switch {
+		case state.loading:
+			body = append(body, core.Text{Content: "读取运行目录…", TestID: "cli-flow-detail-loading",
+				Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+		case state.errText != "":
+			body = append(body, core.Text{Content: state.errText, TestID: "cli-flow-detail-error",
+				Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Danger)})
+		case len(state.view.Steps) == 0:
+			body = append(body, core.Text{Content: "这次运行还没有落盘的命令与输出。", TestID: "cli-flow-detail-empty",
+				Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+		default:
+			body = append(body, core.Text{Content: "运行 " + state.view.RunID + " · " + state.view.Dir,
+				Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), Selectable: core.SelectableOn,
+				StyleFunc: ui.Colored(colors.Muted)})
+			for index, step := range state.view.Steps {
+				body = append(body, cliFlowStep(cx, index, step))
+			}
+		}
+		return core.View{TestID: "cli-flow-detail", Style: core.Style{Gap: 10, Padding: core.All(12), CornerRadius: 10},
+			StyleFunc: func() core.Style {
+				return core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
+			}, Children: body}
+	})
+}
+
+func cliFlowStep(cx *core.Scope, index int, step CLIStepView) core.Node {
+	colors := ui.ColorsOf(cx)
+	children := []core.Node{
+		core.Text{Content: fmt.Sprintf("%d. %s", index+1, step.Label), Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+	}
+	if step.Command != "" {
+		children = append(children, core.Text{Content: "命令\n" + step.Command, Selectable: core.SelectableOn,
+			TestID: fmt.Sprintf("cli-step-%d-command", index),
+			Style:  ui.TypeCaption.Merge(core.Style{FontFamily: Mono, LineHeight: 17}), StyleFunc: ui.Colored(colors.Muted)})
+	}
+	if step.Output != "" {
+		children = append(children, core.Text{Content: "输出\n" + step.Output, Selectable: core.SelectableOn,
+			TestID: fmt.Sprintf("cli-step-%d-output", index),
+			Style:  ui.TypeCaption.Merge(core.Style{FontFamily: Mono, LineHeight: 17}), StyleFunc: ui.Colored(colors.Text)})
+	}
+	if step.Truncated {
+		children = append(children, core.Text{Content: "输出过长，已截断；完整内容见上方运行目录。",
+			Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Warn)})
+	}
+	if len(children) == 1 {
+		children = append(children, core.Text{Content: "这一步没有留下命令或输出。", Style: ui.TypeCaption,
+			StyleFunc: ui.Colored(colors.Muted)})
+	}
+	return core.View{TestID: fmt.Sprintf("cli-step-%d", index), Style: core.Style{Gap: 4},
+		Children: []core.Node{core.View{Style: core.Style{Gap: 4}, Children: children}}}
 }

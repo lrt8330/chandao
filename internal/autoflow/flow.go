@@ -274,11 +274,7 @@ func (f *Flow) emit(record Record) {
 
 // dirFor 返回某条记录的目录：<Root>/<type>-<id>/<id>。
 func (f *Flow) dirFor(record Record) string {
-	if strings.TrimSpace(f.Config.Root) == "" {
-		return ""
-	}
-	name := strings.ReplaceAll(record.ItemKey, ":", "-")
-	return filepath.Join(f.Config.Root, name, record.ID)
+	return RunDir(f.Config.Root, record)
 }
 
 func (f *Flow) persist(record Record) {

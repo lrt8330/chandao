@@ -22,6 +22,7 @@ func TestCLIFlowsDialogShowsPlanAndApproves(t *testing.T) {
 			func(key string) { approved = key },
 			func(key string) { rejected = key },
 			nil,
+			nil,
 			ui.NewToaster(cx))
 	}, workbenchTestOptions()...)
 
@@ -43,7 +44,7 @@ func TestCLIFlowsDialogShowsPlanAndApproves(t *testing.T) {
 func TestCLIFlowsDialogEmptyState(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		open := core.NewSignal(cx, true)
-		return cliFlowsDialog(cx, func() []CLIFlowView { return nil }, open, nil, nil, nil, ui.NewToaster(cx))
+		return cliFlowsDialog(cx, func() []CLIFlowView { return nil }, open, nil, nil, nil, nil, ui.NewToaster(cx))
 	}, workbenchTestOptions()...)
 
 	app.Find("text:还没有自动处理记录。在设置里启用 CLI 自动处理后，分诊结果与方案会出现在这里。")
@@ -59,7 +60,7 @@ func TestCLIFlowsDialogRetriesFailedFlow(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		open := core.NewSignal(cx, true)
 		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
-			nil, nil, func(key string) { retried = key }, ui.NewToaster(cx))
+			nil, nil, func(key string) { retried = key }, nil, ui.NewToaster(cx))
 	}, workbenchTestOptions()...)
 
 	app.Find("id:retry-bug:312130")
@@ -68,4 +69,40 @@ func TestCLIFlowsDialogRetriesFailedFlow(t *testing.T) {
 	if retried != "bug:312130" {
 		t.Fatalf("retried = %q, want bug:312130", retried)
 	}
+}
+
+// 点「命令与输出」展开该条记录最近一次运行的每步命令与输出。
+func TestCLIFlowsDialogShowsCommandsAndOutput(t *testing.T) {
+	flows := []CLIFlowView{{
+		ItemKey: "bug:312130", Title: "复杂 Bug", Project: "p",
+		Stage: "failed", StageLabel: "失败", Error: "审核失败：CLI 超时",
+	}}
+	var requested string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open := core.NewSignal(cx, true)
+		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
+			nil, nil, nil,
+			func(key string, done func(CLIFlowDetailView, string)) {
+				requested = key
+				done(CLIFlowDetailView{
+					RunID: "20261202-094934", Dir: "C:/data/auto/bug-312130/20261202-094934",
+					Steps: []CLIStepView{
+						{Label: "分诊", Command: "zcode -p <prompt> --effort high", Output: `{"complexity":"simple"}`},
+						{Label: "执行", Command: "zcode -p <prompt>", Output: "已修复并补单测", Truncated: true},
+					},
+				}, "")
+			},
+			ui.NewToaster(cx))
+	}, workbenchTestOptions()...)
+
+	app.Press("id:detail-bug:312130")
+	app.Settle()
+	if requested != "bug:312130" {
+		t.Fatalf("detail requested %q", requested)
+	}
+	app.Find("id:cli-flow-detail")
+	app.Find("text:1. 分诊")
+	app.Find("id:cli-step-0-command")
+	app.Find("id:cli-step-0-output")
+	app.Find("text:输出过长，已截断；完整内容见上方运行目录。")
 }

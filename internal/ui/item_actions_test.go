@@ -21,7 +21,7 @@ func TestItemActionFlowFromDetailToConfirm(t *testing.T) {
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: []domain.Item{
 		{ID: "108", Type: domain.ItemTask, Title: "并发压测-任务", Project: "示例项目", Status: "doing", UpdatedAt: "2026-11-27 10:30:00", URL: "https://zentao.example.invalid/biz/task-view-108.html"},
 	}}}
-	props.OnRunItemAction = func(item domain.Item, action string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
 		actionItem, actionID, invokeDone = item, action, done
 	}
 	app := startWorkbench(t, props)
@@ -61,7 +61,7 @@ func TestItemActionCancelDoesNotInvoke(t *testing.T) {
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: []domain.Item{
 		{ID: "109", Type: domain.ItemBug, Title: "登录页样式错乱", Project: "示例项目", Status: "active", UpdatedAt: "2026-11-27 11:00:00", URL: "https://zentao.example.invalid/biz/bug-view-109.html"},
 	}}}
-	props.OnRunItemAction = func(item domain.Item, action string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
 		called = true
 	}
 	app := startWorkbench(t, props)
@@ -91,7 +91,7 @@ func TestConfirmRejectsStatusChangedWhileOpen(t *testing.T) {
 	var state *core.Signal[WorkbenchData]
 	props := WorkbenchProps{
 		DataFunc: func() WorkbenchData { return state.Get() },
-		OnRunItemAction: func(domain.Item, string, func(string)) {
+		OnRunItemAction: func(domain.Item, string, map[string][]string, func(string)) {
 			calls++
 		},
 	}
@@ -124,7 +124,7 @@ func TestItemActionSubmitsOnceWhileRunning(t *testing.T) {
 	calls := 0
 	var done func(string)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnRunItemAction = func(_ domain.Item, _ string, callback func(string)) { calls++; done = callback }
+	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, callback func(string)) { calls++; done = callback }
 	app := startWorkbench(t, props)
 
 	app.Press("id:item-list >> text:慢请求任务")
@@ -152,4 +152,124 @@ func TestItemActionSubmitsOnceWhileRunning(t *testing.T) {
 	app.Post(func() { done("") })
 	app.Settle()
 	app.Find("text:操作已提交")
+}
+
+// 操作表单：解决 Bug 时读取禅道字段，改备注后提交，字段随动作一起发出。
+func TestItemActionFormLoadsFieldsAndSubmits(t *testing.T) {
+	items := []domain.Item{
+		{ID: "109", Type: domain.ItemBug, Title: "登录页样式错乱", Project: "示例项目", Status: "active", URL: "https://zentao.example.invalid/biz/bug-view-109.html"},
+	}
+	var (
+		gotAction  string
+		gotFields  map[string][]string
+		submitDone func(string)
+	)
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemActionForm = func(item domain.Item, action string, done func(domain.ActionForm, string)) {
+		done(domain.ActionForm{Action: action, Fields: []domain.ActionField{
+			{Name: "resolution", Label: "解决方案", Kind: domain.ActionFieldSelect, Value: "fixed", Required: true,
+				Options: []domain.ActionOption{{Value: "fixed", Label: "已解决"}, {Value: "wontfix", Label: "不予解决"}}},
+			{Name: "comment", Label: "备注", Kind: domain.ActionFieldTextarea},
+			{Name: "mailto", Label: "抄送给", Kind: domain.ActionFieldCheckbox, Values: []string{"a"},
+				Options: []domain.ActionOption{{Value: "a", Label: "张三"}}},
+		}}, "")
+	}
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+		gotAction, gotFields, submitDone = action, fields, done
+	}
+	app := startWorkbench(t, props)
+
+	app.Press("id:item-list >> text:登录页样式错乱")
+	app.Settle()
+	app.Press("id:item-action-resolve")
+	app.Settle()
+	app.Find("id:item-action-form")
+	app.Find("text:解决方案")
+	app.Find("id:action-field-row-comment")
+	app.Type("id:action-field-comment", "已修复并自测")
+	app.Press("id:confirm-item-action")
+	app.Settle()
+
+	if gotAction != "resolve" {
+		t.Fatalf("action = %q, want resolve", gotAction)
+	}
+	if got := gotFields["resolution"]; len(got) != 1 || got[0] != "fixed" {
+		t.Fatalf("resolution fields = %#v", got)
+	}
+	if got := gotFields["comment"]; len(got) != 1 || got[0] != "已修复并自测" {
+		t.Fatalf("comment fields = %#v", got)
+	}
+	if got := gotFields["mailto"]; len(got) != 1 || got[0] != "a" {
+		t.Fatalf("mailto fields = %#v", got)
+	}
+	if submitDone == nil {
+		t.Fatal("done callback missing")
+	}
+	app.Post(func() { submitDone("") })
+	app.Settle()
+	app.WaitForGone("id:item-action-form", time.Second)
+}
+
+// 读取不到操作表单时，仍可按页面默认值执行。
+func TestItemActionFormFallsBackToDefaults(t *testing.T) {
+	items := []domain.Item{
+		{ID: "109", Type: domain.ItemBug, Title: "登录页样式错乱", Project: "示例项目", Status: "active", URL: "https://zentao.example.invalid/biz/bug-view-109.html"},
+	}
+	called := 0
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemActionForm = func(item domain.Item, action string, done func(domain.ActionForm, string)) {
+		done(domain.ActionForm{}, "读取操作表单超时")
+	}
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+		called++
+		if len(fields) != 0 {
+			t.Fatalf("fields = %#v, want none", fields)
+		}
+	}
+	app := startWorkbench(t, props)
+
+	app.Press("id:item-list >> text:登录页样式错乱")
+	app.Settle()
+	app.Press("id:item-action-resolve")
+	app.Settle()
+	app.Find("id:item-action-form-error")
+	app.Press("id:item-action-defaults")
+	app.Settle()
+	if called != 1 {
+		t.Fatalf("action calls = %d, want 1", called)
+	}
+}
+
+// 详情里的备注入口：填写后提交到禅道，成功后关闭弹窗。
+func TestItemCommentDialogSubmits(t *testing.T) {
+	items := []domain.Item{
+		{ID: "109", Type: domain.ItemBug, Title: "登录页样式错乱", Project: "示例项目", Status: "active", URL: "https://zentao.example.invalid/biz/bug-view-109.html"},
+	}
+	var (
+		gotComment  string
+		commentDone func(string)
+	)
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnAddItemComment = func(item domain.Item, comment string, done func(string)) {
+		gotComment, commentDone = comment, done
+	}
+	app := startWorkbench(t, props)
+
+	app.Press("id:item-list >> text:登录页样式错乱")
+	app.Settle()
+	app.Press("id:add-item-comment")
+	app.Settle()
+	app.Find("id:item-comment")
+	app.Type("id:item-comment-text", "已定位到样式覆盖问题")
+	app.Press("id:submit-item-comment")
+	app.Settle()
+	if gotComment != "已定位到样式覆盖问题" {
+		t.Fatalf("comment = %q", gotComment)
+	}
+	if commentDone == nil {
+		t.Fatal("done callback missing")
+	}
+	app.Post(func() { commentDone("") })
+	app.Settle()
+	app.WaitForGone("id:item-comment", time.Second)
 }

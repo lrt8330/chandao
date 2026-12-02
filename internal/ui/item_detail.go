@@ -18,8 +18,15 @@ func singleViewLink(raw string) string {
 	return raw + "#_single"
 }
 
-func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string))) core.Node {
+func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string))) core.Node {
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail)
+	commentOpen := core.NewSignal(cx, false)
+	// 详情关掉后，挂在它上面的备注弹窗也一起收起来。
+	cx.Effect(func() {
+		if item().ID == "" && commentOpen.Get() {
+			commentOpen.Set(false)
+		}
+	})
 	return ui.Dialog{
 		TestID: "item-detail",
 		Open:   func() bool { return item().ID != "" },
@@ -36,10 +43,14 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
 				zentaoDetailSections(cx, detail, loading, errMessage, loadImage),
 			}},
+			itemCommentDialog(cx, item, commentOpen, addComment, toaster),
 		},
 		Footer: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, JustifyContent: core.JustifyEnd, Width: core.Pct(100)}, Children: []core.Node{
 				core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
+				ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
+					Disabled: func() bool { return addComment == nil },
+					OnPress:  func() { commentOpen.Set(true) }},
 				ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close},
 				detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
 			}},

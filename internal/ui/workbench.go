@@ -284,13 +284,14 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen, openMyDashboard, toaster),
 			settingsDialog(cx, props, settingsOpen),
 			cliFlowsDialog(cx, func() []CLIFlowView { return props.data().CLIFlows }, cliFlowsOpen,
-				props.OnApproveCLIFlow, props.OnRejectCLIFlow, props.OnRetryCLIFlow, toaster),
+				props.OnApproveCLIFlow, props.OnRejectCLIFlow, props.OnRetryCLIFlow, props.OnCLIFlowDetail, toaster),
 			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
 				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),
 			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),
 			logsDialog(cx, logsOpen, props.OnLoadLogs, toaster),
 			commandDialog(cx, props, settingsOpen, notifyHistoryOpen, changesOnly, paletteOpen),
 			actions.confirmDialog(cx),
+			actions.formDialog(cx),
 			browse.overview(cx, props.data, requestAll),
 			WindowFrameGlow(cx),
 			core.Show{
@@ -399,7 +400,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 			Children: []core.Node{
 				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef, useFullSet),
-				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage),
+				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage, props.OnAddItemComment),
 			},
 		}
 	})

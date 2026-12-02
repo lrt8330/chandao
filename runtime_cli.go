@@ -383,6 +383,55 @@ func (r *workbenchRuntime) cliGateway() (autoflow.Gateway, bool) {
 	return gateway, ok
 }
 
+// cliFlowDetail 读取一条流程最近一次运行的每步命令与输出。产物是磁盘上
+// 的 triage/execute/review 文件，读取失败时明确报错而不是显示空列表。
+func (r *workbenchRuntime) cliFlowDetail(itemKey string, done func(ui.CLIFlowDetailView, string)) {
+	if done == nil {
+		return
+	}
+	record, ok := r.cliFlows.get(itemKey)
+	if !ok {
+		done(ui.CLIFlowDetailView{}, "没有找到这条流程记录。")
+		return
+	}
+	root := r.cliRoot()
+	go func() {
+		defer r.guardPanic("读取 CLI 流程详情")
+		detail, err := autoflow.LoadRunDetail(root, record)
+		r.cx.Post(func() {
+			if err != nil {
+				done(ui.CLIFlowDetailView{}, userMessage(err))
+				return
+			}
+			view := ui.CLIFlowDetailView{Dir: detail.Dir, RunID: detail.RunID}
+			for _, step := range detail.Steps {
+				view.Steps = append(view.Steps, ui.CLIStepView{
+					Label:     cliStepLabel(step.Label),
+					Command:   step.Command,
+					Output:    step.Output,
+					Truncated: step.Truncated,
+				})
+			}
+			done(view, "")
+		})
+	}()
+}
+
+// cliStepLabel 把产物前缀翻成界面上的步骤名。
+func cliStepLabel(label string) string {
+	switch {
+	case label == "triage":
+		return "分诊"
+	case label == "execute":
+		return "执行"
+	case strings.HasPrefix(label, "execute-retry"):
+		return "重做"
+	case label == "review":
+		return "审核"
+	}
+	return label
+}
+
 // cliLoop 每分钟检查一次是否有可自动处理的事项。
 func (r *workbenchRuntime) cliLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)

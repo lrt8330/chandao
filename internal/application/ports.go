@@ -57,6 +57,15 @@ type ZentaoGateway interface {
 	DownloadAttachment(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error)
 }
 
+// ActionFormGateway 提供操作页字段描述与带字段的提交。网页通道实现它；
+// 只有 API 通道的网关可以只实现 ZentaoGateway。
+type ActionFormGateway interface {
+	// FetchActionForm 读取操作页可编辑字段（只读）。
+	FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action string) (domain.ActionForm, error)
+	// RunItemActionWithFields 在页面预填值之上应用用户填写的字段再提交。
+	RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error
+}
+
 // Notifier delivers changes detected by a successful refresh.
 type Notifier interface {
 	Notify(ctx context.Context, changes []domain.Change)

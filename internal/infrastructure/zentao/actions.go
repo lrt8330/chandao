@@ -100,9 +100,13 @@ func (c *Client) SubmitAction(ctx context.Context, form *ActionForm, overrides u
 		values[key] = append([]string(nil), list...)
 	}
 	for key, list := range overrides {
-		if len(list) > 0 {
-			values[key] = append([]string(nil), list...)
+		// nil 表示这个字段不该出现在提交里（取消勾选/清空多选），
+		// 与「提交空字符串」区分开。
+		if list == nil {
+			delete(values, key)
+			continue
 		}
+		values[key] = append([]string(nil), list...)
 	}
 	if err := ctx.Err(); err != nil {
 		// 尚未发出请求，可以安全放弃或重试。

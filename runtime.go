@@ -221,7 +221,8 @@ func (r *workbenchRuntime) openReport() {
 
 // runItemAction 在后台对一条事项执行生命周期操作（开始/完成/解决/关闭
 // 等），成功后立即刷新；done 在 UI 线程收到人类可读的错误（成功为空串）。
-func (r *workbenchRuntime) runItemAction(item domain.Item, action string, done func(errorMessage string)) {
+// fields 是用户在操作表单里改过的字段，空表示按禅道页面默认值执行。
+func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields map[string][]string, done func(errorMessage string)) {
 	if r.data.Get().NeedsLogin {
 		done("请先登录禅道账号。")
 		return
@@ -238,7 +239,90 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, done f
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		err := controller.RunItemAction(ctx, item, action)
+		var err error
+		if len(fields) > 0 {
+			err = controller.RunItemActionWithFields(ctx, item, action, fields)
+		} else {
+			err = controller.RunItemAction(ctx, item, action)
+		}
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(userMessage(err))
+				return
+			}
+			r.refresh()
+			done("")
+		})
+	}()
+}
+
+// loadItemActionForm 读取禅道操作页字段，供界面渲染原生表单。
+func (r *workbenchRuntime) loadItemActionForm(item domain.Item, action string, done func(domain.ActionForm, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(domain.ActionForm{}, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(domain.ActionForm{}, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		defer r.guardPanic("读取操作表单")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+		form, err := controller.FetchItemActionForm(ctx, item, action)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(domain.ActionForm{}, userMessage(err))
+				return
+			}
+			done(form, "")
+		})
+	}()
+}
+
+// addItemComment 在事项详情页追加一条备注，成功后刷新。
+func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, done func(errorMessage string)) {
+	if strings.TrimSpace(comment) == "" {
+		done("备注内容不能为空。")
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done("请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done("请先登录禅道账号。")
+		return
+	}
+	go func() {
+		defer r.guardPanic("添加备注")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		err := controller.AddComment(ctx, item, comment)
 		cancel()
 		r.opMu.Unlock()
 		r.cx.Post(func() {

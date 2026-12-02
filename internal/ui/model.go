@@ -98,6 +98,21 @@ type CLIFlowView struct {
 // AwaitingApproval 表示方案已出、等人工批准。
 func (v CLIFlowView) AwaitingApproval() bool { return v.Stage == "plan_review" }
 
+// CLIFlowDetailView 是一条流程最近一次运行的每步命令与输出。
+type CLIFlowDetailView struct {
+	Dir   string
+	RunID string
+	Steps []CLIStepView
+}
+
+// CLIStepView 是流程里的一步（分诊/执行/重做/审核）。
+type CLIStepView struct {
+	Label     string
+	Command   string
+	Output    string
+	Truncated bool
+}
+
 // LogEntryView 是一条可展示的日志：应用/看护日志行或崩溃报告。
 type LogEntryView struct {
 	Time    string
@@ -128,9 +143,14 @@ type WorkbenchProps struct {
 	// OnOpenMyDashboard opens the independent native /my overview window.
 	OnOpenMyDashboard func()
 	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到
-	// 人类可读的错误（成功为空串）。
-	OnRunItemAction func(item domain.Item, action string, done func(errorMessage string))
-	OnExportItem    func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
+	// 人类可读的错误（成功为空串）。fields 是用户在操作表单里改过的字段，
+	// 空表示按禅道页面默认值执行。
+	OnRunItemAction func(item domain.Item, action string, fields map[string][]string, done func(errorMessage string))
+	// OnLoadItemActionForm 读取操作页字段（解决方案、备注、工时等）。
+	OnLoadItemActionForm func(item domain.Item, action string, done func(form domain.ActionForm, errorMessage string))
+	// OnAddItemComment 在事项详情页追加一条备注。
+	OnAddItemComment func(item domain.Item, comment string, done func(errorMessage string))
+	OnExportItem     func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadItemDetail loads the full Zentao detail body for an item panel.
 	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadImage downloads a session-protected Zentao image for display.
@@ -153,6 +173,8 @@ type WorkbenchProps struct {
 	OnRejectCLIFlow func(itemKey string)
 	// OnRetryCLIFlow 重新跑一条失败记录。
 	OnRetryCLIFlow func(itemKey string)
+	// OnCLIFlowDetail 读取一条流程最近一次运行的命令与输出。
+	OnCLIFlowDetail func(itemKey string, done func(detail CLIFlowDetailView, errMessage string))
 	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
 	OnImportAgentResult func(done func(message string))
 	// OnWriteBackComment 把最近一次运行的回报写回对应禅道事项备注。

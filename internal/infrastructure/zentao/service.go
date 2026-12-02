@@ -45,19 +45,52 @@ func NewService(client *Client) *Service {
 	return &Service{client: client}
 }
 
+// FetchActionForm 读取操作页的字段清单（下拉选项、备注、工时等），供
+// 界面渲染成原生表单。只读，不提交任何数据。
+func (s *Service) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action string) (domain.ActionForm, error) {
+	body, err := s.client.FetchActionPage(ctx, string(itemType), action, id)
+	if err != nil {
+		return domain.ActionForm{}, serviceError(err)
+	}
+	fields, err := ParseActionFields(body, string(itemType))
+	if err != nil {
+		return domain.ActionForm{}, serviceError(err)
+	}
+	return domain.ActionForm{Action: action, Fields: fields}, nil
+}
+
 // RunItemAction 以当前会话执行一条事项操作（开始/完成/解决/关闭等）：
 // 抓取操作页表单、回填隐藏字段与预填值后原样提交。
 func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
+	return s.runItemAction(ctx, itemType, id, action, nil)
+}
+
+// RunItemActionWithFields 在操作页预填值之上应用用户填写的字段再提交，
+// 等价于在禅道弹窗里改完表单点确定。fields 里值为 nil 的键会从提交
+// 内容里移除（取消勾选/清空多选）。
+func (s *Service) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error {
+	return s.runItemAction(ctx, itemType, id, action, fields)
+}
+
+func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error {
 	form, err := s.client.FetchActionForm(ctx, string(itemType), action, id)
 	if err != nil {
 		return serviceError(err)
 	}
 	overrides := url.Values{}
+	for key, list := range fields {
+		if list == nil {
+			overrides[key] = nil
+			continue
+		}
+		overrides[key] = append([]string(nil), list...)
+	}
 	if itemType == domain.ItemBug && action == "resolve" {
-		if form.Fields.Get("resolution") == "" {
+		// 页面预填为空时给一个能通过校验的默认值；用户明确选了别的值则尊重。
+		if overrides.Get("resolution") == "" && form.Fields.Get("resolution") == "" {
 			overrides.Set("resolution", "fixed")
 		}
-		if form.Fields.Get("resolvedBuild") == "" {
+		if overrides.Get("resolvedBuild") == "" && form.Fields.Get("resolvedBuild") == "" {
 			overrides.Set("resolvedBuild", "trunk")
 		}
 	}

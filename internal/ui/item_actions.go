@@ -46,7 +46,7 @@ func itemActionsFor(item domain.Item) []itemActionDef {
 	return nil
 }
 
-// itemActionRequest 是待确认的一次操作。
+// itemActionRequest 是待确认的一次操作（旧的无表单通道）。
 type itemActionRequest struct {
 	item   domain.Item
 	action itemActionDef
@@ -59,12 +59,44 @@ type itemActionFeedback struct {
 	message string
 }
 
-// itemActionController 承载操作按钮与确认弹窗的共享状态：按钮把请求
-// 放进 pending，弹窗确认后经 OnRunItemAction 执行，结果落在 feedback。
+// itemActionFormState 是操作表单对话框的状态：先加载字段，再让用户填写。
+type itemActionFormState struct {
+	item    domain.Item
+	action  itemActionDef
+	loading bool
+	form    domain.ActionForm
+	// errMessage 是读取表单失败的原因；此时仍可按页面默认值执行。
+	errMessage string
+}
+
+// itemActionValues 是表单里用户当前填写的值。single 对应文本/下拉/单选，
+// multi 对应多选与复选组。
+type itemActionValues struct {
+	single map[string]string
+	multi  map[string][]string
+}
+
+func actionValuesFromForm(form domain.ActionForm) itemActionValues {
+	values := itemActionValues{single: map[string]string{}, multi: map[string][]string{}}
+	for _, field := range form.Fields {
+		switch field.Kind {
+		case domain.ActionFieldMultiSelect, domain.ActionFieldCheckbox:
+			values.multi[field.Name] = append([]string(nil), field.Values...)
+		default:
+			values.single[field.Name] = field.Value
+		}
+	}
+	return values
+}
+
+// itemActionController 承载操作按钮、字段表单与提交状态。
 type itemActionController struct {
 	props    WorkbenchProps
 	selected func() domain.Item
 	pending  *core.Signal[itemActionRequest]
+	form     *core.Signal[itemActionFormState]
+	values   *core.Signal[itemActionValues]
+	formErr  *core.Signal[string]
 	feedback *core.Signal[itemActionFeedback]
 	// running 记录正在执行的事项；同一事项在完成前不接受重复提交。
 	running *core.Signal[string]
@@ -76,6 +108,9 @@ func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func
 		props:    props,
 		selected: selected,
 		pending:  core.NewSignal(cx, itemActionRequest{}),
+		form:     core.NewSignalFunc(cx, itemActionFormState{}, nil),
+		values:   core.NewSignalFunc(cx, itemActionValues{}, nil),
+		formErr:  core.NewSignal(cx, ""),
 		feedback: core.NewSignal(cx, itemActionFeedback{}),
 		running:  core.NewSignal(cx, ""),
 		toaster:  toaster,
@@ -89,6 +124,17 @@ func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func
 		}
 		if c.staleMessage(current) != "" || c.selected().Key() != current.item.Key() {
 			c.pending.Set(itemActionRequest{})
+		}
+	})
+	// 表单打开期间事项状态变了，同样关掉表单。
+	cx.Effect(func() {
+		current := c.form.Get()
+		if current.action.id == "" {
+			return
+		}
+		if c.staleMessage(itemActionRequest{item: current.item, action: current.action}) != "" ||
+			c.selected().Key() != current.item.Key() {
+			c.closeForm()
 		}
 	})
 	return c
@@ -116,8 +162,7 @@ func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core
 				if c.running.Get() != "" {
 					return
 				}
-				c.feedback.Set(itemActionFeedback{})
-				c.pending.Set(itemActionRequest{item: item(), action: def})
+				c.open(item(), def)
 			},
 		})
 	}
@@ -137,8 +182,299 @@ func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core
 	}
 }
 
-// confirmDialog 是操作确认弹窗：写禅道的动作都先经过这里。确认时用最新
-// 数据重新核对事项状态；状态已变化则不发请求，避免提交过期的写操作。
+// open 先读取操作页字段；通道不支持表单时退回原来的确认框。
+func (c *itemActionController) open(item domain.Item, def itemActionDef) {
+	c.feedback.Set(itemActionFeedback{})
+	c.formErr.Set("")
+	if c.props.OnLoadItemActionForm == nil {
+		c.pending.Set(itemActionRequest{item: item, action: def})
+		return
+	}
+	c.form.Set(itemActionFormState{item: item, action: def, loading: true})
+	c.props.OnLoadItemActionForm(item, def.id, func(form domain.ActionForm, errMessage string) {
+		current := c.form.Get()
+		if current.item.Key() != item.Key() || current.action.id != def.id {
+			return
+		}
+		if errMessage != "" {
+			c.form.Set(itemActionFormState{item: item, action: def, errMessage: errMessage})
+			return
+		}
+		c.values.Set(actionValuesFromForm(form))
+		c.form.Set(itemActionFormState{item: item, action: def, form: form})
+	})
+}
+
+func (c *itemActionController) closeForm() {
+	c.form.Set(itemActionFormState{})
+	c.values.Set(itemActionValues{})
+	c.formErr.Set("")
+}
+
+func (c *itemActionController) setSingle(name, value string) {
+	current := c.values.Get()
+	next := itemActionValues{single: make(map[string]string, len(current.single)+1), multi: current.multi}
+	for key, item := range current.single {
+		next.single[key] = item
+	}
+	next.single[name] = value
+	c.values.Set(next)
+}
+
+func (c *itemActionController) toggleMulti(name, value string, checked bool) {
+	current := c.values.Get()
+	next := itemActionValues{single: current.single, multi: make(map[string][]string, len(current.multi)+1)}
+	for key, list := range current.multi {
+		next.multi[key] = append([]string(nil), list...)
+	}
+	list := next.multi[name]
+	index := -1
+	for i, item := range list {
+		if item == value {
+			index = i
+			break
+		}
+	}
+	if checked && index < 0 {
+		list = append(list, value)
+	}
+	if !checked && index >= 0 {
+		list = append(list[:index], list[index+1:]...)
+	}
+	next.multi[name] = list
+	c.values.Set(next)
+}
+
+// formDialog 渲染操作表单：字段来自禅道操作页，未修改的保持页面默认值。
+func (c *itemActionController) formDialog(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
+	state := func() itemActionFormState { return c.form.Get() }
+	close := func() { c.closeForm() }
+	submit := func(fields map[string][]string) {
+		current := state()
+		if current.action.id == "" || c.props.OnRunItemAction == nil {
+			return
+		}
+		key := current.item.Key()
+		if c.running.Get() != "" {
+			c.formErr.Set("上一个操作仍在执行，请稍候。")
+			return
+		}
+		if message := c.staleMessage(itemActionRequest{item: current.item, action: current.action}); message != "" {
+			c.closeForm()
+			c.feedback.Set(itemActionFeedback{key: key, message: message})
+			return
+		}
+		c.running.Set(key)
+		c.formErr.Set("")
+		c.props.OnRunItemAction(current.item, current.action.id, fields, func(errorMessage string) {
+			c.running.Set("")
+			if errorMessage == "" {
+				c.closeForm()
+				c.feedback.Set(itemActionFeedback{key: key, message: "已提交，正在刷新…"})
+				showFeedback(c.toaster, ui.ToastSuccess, "操作已提交", current.action.label+"成功，正在刷新事项状态")
+				return
+			}
+			c.formErr.Set(errorMessage)
+			showFeedback(c.toaster, ui.ToastError, "操作失败", errorMessage)
+		})
+	}
+	return ui.Dialog{
+		TestID: "item-action-form",
+		Open:   func() bool { return state().action.id != "" },
+		OnOpenChange: func(open bool, _ base.Reason) {
+			if !open {
+				close()
+			}
+		},
+		TitleFunc: func() string {
+			current := state()
+			if current.action.id == "" {
+				return ""
+			}
+			return fmt.Sprintf("%s %s #%s", current.action.label, itemTypeLabel(current.item.Type), current.item.ID)
+		},
+		DescriptionFunc: func() string {
+			current := state()
+			if current.action.id == "" {
+				return ""
+			}
+			return current.item.Title
+		},
+		StyleFunc: func() core.Style { return dialogChrome(cx) },
+		Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				current := state()
+				if current.loading {
+					return core.Text{Content: "正在读取禅道操作表单…", TestID: "item-action-form-loading",
+						Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
+				}
+				if current.errMessage != "" {
+					return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
+						settingsError(cx, func() string { return current.errMessage }, "item-action-form-error"),
+						core.Text{Content: "读取不到表单字段，仍可按禅道页面默认值执行。", Style: ui.TypeCaption,
+							StyleFunc: ui.Colored(colors.Muted)},
+						ui.Button{Text: "按默认值执行", TestID: "item-action-defaults", Variant: ui.ButtonOutline,
+							OnPress: func() { submit(nil) }},
+					}}
+				}
+				children := make([]core.Node, 0, len(current.form.Fields)+1)
+				if len(current.form.Fields) == 0 {
+					children = append(children, core.Text{Content: "该操作没有可填字段，将按禅道页面默认值执行。",
+						Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+				}
+				for _, field := range current.form.Fields {
+					children = append(children, c.fieldNode(cx, field))
+				}
+				children = append(children, core.Dynamic(func(cx *core.Scope) core.Node {
+					if message := c.formErr.Get(); message != "" {
+						return settingsError(cx, func() string { return message }, "item-action-form-submit-error")
+					}
+					return core.View{}
+				}))
+				return core.View{TestID: "item-action-fields", Style: core.Style{Gap: 12}, Children: children}
+			}),
+		},
+		Footer: []core.Node{
+			ui.Button{Text: "取消", TestID: "cancel-item-action", Variant: ui.ButtonGhost, OnPress: close},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				current := state()
+				return ui.Button{
+					Text: "提交", TestID: "confirm-item-action", Variant: ui.ButtonPrimary,
+					Busy:      func() bool { return c.running.Get() == current.item.Key() },
+					BusyLabel: "提交中…",
+					Disabled: func() bool {
+						return current.loading || current.errMessage != "" || c.running.Get() != ""
+					},
+					OnPress: func() {
+						current := state()
+						fields, message := c.overrides(current.form, c.values.Get())
+						if message != "" {
+							c.formErr.Set(message)
+							return
+						}
+						submit(fields)
+					},
+				}
+			}),
+		},
+	}
+}
+
+// overrides 把表单当前值转成提交字段；必填项为空时返回给用户看的提示。
+func (c *itemActionController) overrides(form domain.ActionForm, values itemActionValues) (map[string][]string, string) {
+	fields := make(map[string][]string, len(form.Fields))
+	for _, field := range form.Fields {
+		switch field.Kind {
+		case domain.ActionFieldMultiSelect, domain.ActionFieldCheckbox:
+			list := values.multi[field.Name]
+			if field.Required && len(list) == 0 {
+				return nil, "请选择「" + field.Label + "」。"
+			}
+			if len(list) == 0 {
+				// nil 让提交时移除该字段（取消勾选），与空字符串区分。
+				fields[field.Name] = nil
+				continue
+			}
+			fields[field.Name] = append([]string(nil), list...)
+		default:
+			value := values.single[field.Name]
+			if field.Required && strings.TrimSpace(value) == "" {
+				return nil, "请填写「" + field.Label + "」。"
+			}
+			fields[field.Name] = []string{value}
+		}
+	}
+	return fields, ""
+}
+
+func (c *itemActionController) fieldNode(cx *core.Scope, field domain.ActionField) core.Node {
+	colors := ui.ColorsOf(cx)
+	label := field.Label
+	if label == "" {
+		label = field.Name
+	}
+	if field.Required {
+		label += " *"
+	}
+	header := core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
+	var control core.Node
+	testID := "action-field-" + field.Name
+	switch field.Kind {
+	case domain.ActionFieldSelect:
+		options := make([]ui.Option[string], 0, len(field.Options))
+		for _, option := range field.Options {
+			options = append(options, ui.Option[string]{Value: option.Value, Label: option.Label})
+		}
+		control = ui.Select[string]{
+			Options: options, TestID: testID,
+			Value:    func() string { return c.values.Get().single[field.Name] },
+			OnChange: func(value string) { c.setSingle(field.Name, value) },
+			Disabled: func() bool { return field.ReadOnly },
+		}
+	case domain.ActionFieldMultiSelect:
+		control = c.choiceGroup(cx, field, testID)
+	case domain.ActionFieldCheckbox:
+		control = c.choiceGroup(cx, field, testID)
+	case domain.ActionFieldRadio:
+		control = c.radioGroup(cx, field, testID)
+	case domain.ActionFieldTextarea:
+		control = ui.Input{
+			TestID: testID, Multiline: true, Readonly: field.ReadOnly,
+			Placeholder: field.Placeholder,
+			Value:       func() string { return c.values.Get().single[field.Name] },
+			OnChange:    func(text string) { c.setSingle(field.Name, text) },
+			Style:       core.Style{MinHeight: core.Pt(72)},
+		}
+	default:
+		control = ui.Input{
+			TestID: testID, Readonly: field.ReadOnly,
+			Placeholder: field.Placeholder,
+			Value:       func() string { return c.values.Get().single[field.Name] },
+			OnChange:    func(text string) { c.setSingle(field.Name, text) },
+		}
+	}
+	return core.View{TestID: "action-field-row-" + field.Name, Style: core.Style{Gap: 4}, Children: []core.Node{header, control}}
+}
+
+// choiceGroup 渲染多选/复选：每个选项一个勾选框。
+func (c *itemActionController) choiceGroup(cx *core.Scope, field domain.ActionField, testID string) core.Node {
+	children := make([]core.Node, 0, len(field.Options))
+	for index, option := range field.Options {
+		option := option
+		children = append(children, ui.Checkbox{
+			Text: option.Label, TestID: fmt.Sprintf("%s-%d", testID, index),
+			Checked: func() bool {
+				for _, value := range c.values.Get().multi[field.Name] {
+					if value == option.Value {
+						return true
+					}
+				}
+				return false
+			},
+			OnChange: func(checked bool) { c.toggleMulti(field.Name, option.Value, checked) },
+			Disabled: func() bool { return field.ReadOnly },
+		})
+	}
+	return core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 12}, Children: children}
+}
+
+func (c *itemActionController) radioGroup(cx *core.Scope, field domain.ActionField, testID string) core.Node {
+	children := make([]core.Node, 0, len(field.Options))
+	for index, option := range field.Options {
+		option := option
+		children = append(children, ui.Radio{
+			Text: option.Label, TestID: fmt.Sprintf("%s-%d", testID, index),
+			Checked:  func() bool { return c.values.Get().single[field.Name] == option.Value },
+			OnChange: func(bool) { c.setSingle(field.Name, option.Value) },
+			Disabled: func() bool { return field.ReadOnly },
+		})
+	}
+	return ui.RadioGroup{TestID: testID, Children: children}
+}
+
+// confirmDialog 是旧通道（读不到操作表单）的确认弹窗：写禅道的动作都先
+// 经过这里。确认时用最新数据重新核对事项状态；状态已变化则不发请求。
 func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 	request := func() itemActionRequest { return c.pending.Get() }
 	confirm := func() {
@@ -158,7 +494,7 @@ func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 		}
 		c.running.Set(key)
 		c.feedback.Set(itemActionFeedback{key: key, message: "正在执行…"})
-		c.props.OnRunItemAction(current.item, current.action.id, func(errorMessage string) {
+		c.props.OnRunItemAction(current.item, current.action.id, nil, func(errorMessage string) {
 			c.running.Set("")
 			if errorMessage == "" {
 				c.feedback.Set(itemActionFeedback{key: key, message: "已提交，正在刷新…"})

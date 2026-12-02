@@ -408,8 +408,12 @@ func (c *itemActionController) fieldNode(cx *core.Scope, field domain.ActionFiel
 		for _, option := range field.Options {
 			options = append(options, ui.Option[string]{Value: option.Value, Label: option.Label})
 		}
+		placeholder := strings.TrimSpace(field.Placeholder)
+		if placeholder == "" {
+			placeholder = "请选择"
+		}
 		control = ui.Select[string]{
-			Options: options, TestID: testID,
+			Options: options, TestID: testID, Placeholder: placeholder,
 			Value:    func() string { return c.values.Get().single[field.Name] },
 			OnChange: func(value string) { c.setSingle(field.Name, value) },
 			Disabled: func() bool { return field.ReadOnly },

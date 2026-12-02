@@ -77,6 +77,7 @@ const (
 	uiaControlTypePropertyId = 30003
 	uiaValueValuePropertyId  = 30045
 	uiaInvokePatternId       = 10000
+	uiaValuePatternId        = 10002
 	uiaLegacyPatternId       = 10020
 	vtBstr                   = 8
 	vtI4                     = 3
@@ -105,6 +106,8 @@ const (
 	vtArrayGetElement = 4
 	// IUIAutomationInvokePattern
 	vtInvoke = 3
+	// IUIAutomationValuePattern
+	vtValueSetValue = 3
 )
 
 func hrFailed(hr uintptr) bool { return int32(hr) < 0 }
@@ -769,6 +772,101 @@ func FocusByName(hwnd uintptr, namePart string) (string, error) {
 	defer release(best)
 	_, _ = comCall(best, vtElementSetFocus)
 	return bestName, nil
+}
+
+// EditValues 列出当前窗口里所有可编辑控件的序号、名称与文本（诊断用）。
+func EditValues(hwnd uintptr) ([]string, error) {
+	elements, err := editElements(hwnd)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(elements))
+	for index, element := range elements {
+		out = append(out, fmt.Sprintf("%d|%s|%s", index, currentName(element), elementValue(element)))
+		release(element)
+	}
+	return out, nil
+}
+
+// SetValueByEditIndex 按可编辑控件的枚举顺序设置文本，适合没有可访问
+// 名称的输入框（例如只有标签的日期框）。
+func SetValueByEditIndex(hwnd uintptr, index int, value string) error {
+	elements, err := editElements(hwnd)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		for _, element := range elements {
+			release(element)
+		}
+	}()
+	if index < 0 || index >= len(elements) {
+		return fmt.Errorf("uia: edit index %d out of range (%d)", index, len(elements))
+	}
+	element := elements[index]
+	var pattern uintptr
+	if _, err := comCall(element, vtElementGetPattern, uiaValuePatternId, uintptr(unsafe.Pointer(&pattern))); err != nil {
+		return err
+	}
+	defer release(pattern)
+	bstr, free := newBstr(value)
+	defer free()
+	_, err = comCall(pattern, vtValueSetValue, bstr)
+	return err
+}
+
+func editElements(hwnd uintptr) ([]uintptr, error) {
+	a, err := newAutomation()
+	if err != nil {
+		return nil, err
+	}
+	defer a.release()
+	var root uintptr
+	if _, err := comCall(a.ptr, vtElementFromHandle, hwnd, uintptr(unsafe.Pointer(&root))); err != nil {
+		return nil, err
+	}
+	defer release(root)
+	var cond uintptr
+	if _, err := comCall(a.ptr, vtCreateTrueCondition, uintptr(unsafe.Pointer(&cond))); err != nil {
+		return nil, err
+	}
+	defer release(cond)
+	var found uintptr
+	if _, err := comCall(root, vtElementFindAll, treeScopeDescendants, cond, uintptr(unsafe.Pointer(&found))); err != nil {
+		return nil, err
+	}
+	if found == 0 {
+		return nil, fmt.Errorf("uia: no elements")
+	}
+	defer release(found)
+	var length int32
+	if _, err := comCall(found, vtArrayLength, uintptr(unsafe.Pointer(&length))); err != nil {
+		return nil, err
+	}
+	var elements []uintptr
+	for i := 0; i < int(length); i++ {
+		var element uintptr
+		if _, err := comCall(found, vtArrayGetElement, uintptr(i), uintptr(unsafe.Pointer(&element))); err != nil || element == 0 {
+			continue
+		}
+		if controlType(element) != controlTypeEdit {
+			release(element)
+			continue
+		}
+		elements = append(elements, element)
+	}
+	return elements, nil
+}
+
+func elementValue(element uintptr) string {
+	var value variant
+	if _, err := comCall(element, vtElementGetProperty, uiaValueValuePropertyId, uintptr(unsafe.Pointer(&value))); err != nil {
+		return ""
+	}
+	if value.vt != vtBstr || value.value == 0 {
+		return ""
+	}
+	return readUTF16(value.value)
 }
 
 // containsFold 大小写不敏感子串判断。

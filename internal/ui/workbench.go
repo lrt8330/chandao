@@ -284,7 +284,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen, openMyDashboard, toaster),
 			settingsDialog(cx, props, settingsOpen),
 			cliFlowsDialog(cx, func() []CLIFlowView { return props.data().CLIFlows }, cliFlowsOpen,
-				props.OnApproveCLIFlow, props.OnRejectCLIFlow, toaster),
+				props.OnApproveCLIFlow, props.OnRejectCLIFlow, props.OnRetryCLIFlow, toaster),
 			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
 				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, props.OnFocusAgentRunItem, toaster),
 			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),

@@ -299,6 +299,23 @@ func (r *workbenchRuntime) rejectCLIFlow(itemKey, reason string) {
 	r.notifyCLIFlowDone(domain.Item{Type: domain.ItemType(record.ItemType), ID: record.ItemID}, rejected)
 }
 
+// retryCLIFlow 重新跑一条失败记录。复杂事项会重新分诊，再次停在待审方案
+// 等人工确认；不会因为旧记录是 failed 就被自动扫描永久跳过。
+func (r *workbenchRuntime) retryCLIFlow(itemKey string) {
+	record, ok := r.cliFlows.get(itemKey)
+	if !ok || record.Stage != autoflow.StageFailed {
+		return
+	}
+	if r.cliFlows.busy() {
+		r.postError("已有 CLI 任务在执行，请等它结束。", false)
+		return
+	}
+	r.startCLIFlow(domain.Item{
+		Type: domain.ItemType(record.ItemType), ID: record.ItemID,
+		Title: record.Title, Project: record.Project, Status: "active",
+	})
+}
+
 func (r *workbenchRuntime) notifyCLIFlowDone(item domain.Item, record autoflow.Record) {
 	if record.Stage == autoflow.StageFailed {
 		r.postError("CLI 处理「"+item.Title+"」失败："+record.Error, false)

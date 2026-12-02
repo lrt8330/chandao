@@ -86,6 +86,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnStartCLIFlow:      runtime.startCLIFlow,
 				OnApproveCLIFlow:    runtime.approveCLIFlow,
 				OnRejectCLIFlow:     func(itemKey string) { runtime.rejectCLIFlow(itemKey, "人工驳回") },
+				OnRetryCLIFlow:      runtime.retryCLIFlow,
 				OnAutoStart:         runtime.updateAutoStart,
 				OnImportAgentResult: runtime.importAgentResult,
 				OnWriteBackComment:  runtime.writeBackComment,

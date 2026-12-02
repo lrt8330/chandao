@@ -151,6 +151,8 @@ type WorkbenchProps struct {
 	OnApproveCLIFlow func(itemKey string)
 	// OnRejectCLIFlow 驳回待审方案。
 	OnRejectCLIFlow func(itemKey string)
+	// OnRetryCLIFlow 重新跑一条失败记录。
+	OnRetryCLIFlow func(itemKey string)
 	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
 	OnImportAgentResult func(done func(message string))
 	// OnWriteBackComment 把最近一次运行的回报写回对应禅道事项备注。

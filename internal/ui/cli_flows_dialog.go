@@ -10,8 +10,8 @@ import (
 )
 
 // cliFlowsDialog 展示 CLI 自动处理的记录：分诊结论、待审方案、执行结果与
-// 审核意见，待审方案可以在这里直接批准或驳回。
-func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signal[bool], onApprove, onReject func(string), toaster *ui.Toaster) core.Node {
+// 审核意见，待审方案可以在这里直接批准或驳回；失败记录可以重试。
+func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signal[bool], onApprove, onReject, onRetry func(string), toaster *ui.Toaster) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	return ui.Dialog{
@@ -48,7 +48,7 @@ func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signa
 					list := flows()
 					rows := make([]core.Node, 0, len(list))
 					for _, flow := range list {
-						rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject))
+						rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject, onRetry))
 					}
 					return core.View{Style: core.Style{Gap: 10}, Children: rows}
 				}),
@@ -60,7 +60,7 @@ func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signa
 	}
 }
 
-func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject func(string)) core.Node {
+func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry func(string)) core.Node {
 	colors := ui.ColorsOf(cx)
 	details := []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
@@ -83,11 +83,16 @@ func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject func(strin
 		details = append(details, core.Text{Content: message, MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Warn)})
 	}
 	actions := make([]core.Node, 0, 2)
+	key := flow.ItemKey
 	if flow.AwaitingApproval() && onApprove != nil && onReject != nil {
-		key := flow.ItemKey
 		actions = append(actions,
 			ui.Button{Text: "批准并执行", TestID: "approve-" + key, Variant: ui.ButtonOutline, OnPress: func() { onApprove(key) }},
 			ui.Button{Text: "驳回", TestID: "reject-" + key, Variant: ui.ButtonGhost, OnPress: func() { onReject(key) }},
+		)
+	}
+	if flow.Stage == "failed" && onRetry != nil {
+		actions = append(actions,
+			ui.Button{Text: "重试", TestID: "retry-" + key, Variant: ui.ButtonOutline, OnPress: func() { onRetry(key) }},
 		)
 	}
 	if len(actions) > 0 {

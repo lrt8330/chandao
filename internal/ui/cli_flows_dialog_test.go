@@ -21,6 +21,7 @@ func TestCLIFlowsDialogShowsPlanAndApproves(t *testing.T) {
 		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
 			func(key string) { approved = key },
 			func(key string) { rejected = key },
+			nil,
 			ui.NewToaster(cx))
 	}, workbenchTestOptions()...)
 
@@ -42,8 +43,29 @@ func TestCLIFlowsDialogShowsPlanAndApproves(t *testing.T) {
 func TestCLIFlowsDialogEmptyState(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		open := core.NewSignal(cx, true)
-		return cliFlowsDialog(cx, func() []CLIFlowView { return nil }, open, nil, nil, ui.NewToaster(cx))
+		return cliFlowsDialog(cx, func() []CLIFlowView { return nil }, open, nil, nil, nil, ui.NewToaster(cx))
 	}, workbenchTestOptions()...)
 
 	app.Find("text:还没有自动处理记录。在设置里启用 CLI 自动处理后，分诊结果与方案会出现在这里。")
+}
+
+// 失败记录显示重试按钮，点击后重新跑这条事项。
+func TestCLIFlowsDialogRetriesFailedFlow(t *testing.T) {
+	flows := []CLIFlowView{{
+		ItemKey: "bug:312130", Title: "复杂 Bug", Project: "p",
+		Stage: "failed", StageLabel: "失败", Error: "审核失败：CLI 超时",
+	}}
+	var retried string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		open := core.NewSignal(cx, true)
+		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
+			nil, nil, func(key string) { retried = key }, ui.NewToaster(cx))
+	}, workbenchTestOptions()...)
+
+	app.Find("id:retry-bug:312130")
+	app.Find("text:审核失败：CLI 超时")
+	app.Press("id:retry-bug:312130")
+	if retried != "bug:312130" {
+		t.Fatalf("retried = %q, want bug:312130", retried)
+	}
 }

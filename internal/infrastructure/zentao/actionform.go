@@ -3,6 +3,7 @@ package zentao
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -89,6 +90,9 @@ type actionFieldBuilder struct {
 }
 
 func (b *actionFieldBuilder) visit(node *html.Node) {
+	if hiddenActionNode(node) {
+		return
+	}
 	switch node.Data {
 	case "select":
 		b.addSelect(node)
@@ -96,9 +100,48 @@ func (b *actionFieldBuilder) visit(node *html.Node) {
 		b.addTextarea(node)
 	case "input":
 		b.addInput(node)
+	case "zen-editor":
+		b.addEditor(node)
 	case "div", "span", "button":
 		b.addWidgets(node)
 	}
+}
+
+// hiddenActionNode 判断控件是否在 .hidden 容器里（uid、联系人选择器等）。
+func hiddenActionNode(node *html.Node) bool {
+	for current := node; current != nil; current = current.Parent {
+		if current.Type != html.ElementNode {
+			continue
+		}
+		if hasClass(current, "hidden") || hasClass(current, "is-hidden") {
+			return true
+		}
+		if style := strings.ToLower(attr(current, "style")); strings.Contains(style, "display:none") ||
+			strings.Contains(style, "display: none") {
+			return true
+		}
+		if current.Data == "form" {
+			break
+		}
+	}
+	return false
+}
+
+// addEditor 处理 zen-editor 富文本：内容在 initial-content 里，按文本域
+// 回填，提交时原样带回 HTML。
+func (b *actionFieldBuilder) addEditor(node *html.Node) {
+	name := strings.TrimSpace(attr(node, "name"))
+	if name == "" || skipActionFieldName(name) {
+		return
+	}
+	b.add(domain.ActionField{
+		Name:        name,
+		Label:       actionFieldLabel(node, name),
+		Kind:        domain.ActionFieldTextarea,
+		Value:       attr(node, "initial-content"),
+		Required:    actionFieldRequired(node),
+		Placeholder: attr(node, "placeholder"),
+	})
 }
 
 func (b *actionFieldBuilder) addSelect(node *html.Node) {
@@ -128,6 +171,10 @@ func (b *actionFieldBuilder) addSelect(node *html.Node) {
 		label := strings.TrimSpace(textContent(option))
 		if label == "" {
 			label = value
+		}
+		if value == "" && label == "" {
+			// 页面用空选项表示「未选择」，界面上由 placeholder 承担。
+			return
 		}
 		field.Options = append(field.Options, domain.ActionOption{Value: value, Label: label})
 		if first == "" {
@@ -216,7 +263,9 @@ func (b *actionFieldBuilder) addChoice(node *html.Node, name, inputType string) 
 	checked := hasAttribute(node, "checked")
 	if index, exists := b.index[name]; exists {
 		field := &b.fields[index]
-		field.Options = append(field.Options, domain.ActionOption{Value: value, Label: label})
+		if !hasActionOption(field.Options, value) {
+			field.Options = append(field.Options, domain.ActionOption{Value: value, Label: label})
+		}
 		if checked {
 			if field.Kind == domain.ActionFieldCheckbox {
 				field.Values = append(field.Values, value)
@@ -243,30 +292,35 @@ func (b *actionFieldBuilder) addChoice(node *html.Node, name, inputType string) 
 	b.add(field)
 }
 
-// addWidgets 处理 ZUI picker：这类控件不在 form 字段里，配置写在属性上。
+// addWidgets 处理 ZUI 控件：这类控件不在 form 字段里，配置写在属性上。
+// 除通用 picker 外，还有 severityPicker、priPicker、datePicker 等变体。
 func (b *actionFieldBuilder) addWidgets(node *html.Node) {
 	for _, attribute := range node.Attr {
-		switch strings.ToLower(attribute.Key) {
-		case "zui-create-picker":
-			b.addPicker(node, attribute.Val)
-		case "zui-create-datetimepicker", "zui-create-datepicker", "zui-create-timepicker":
-			b.addDateWidget(node, attribute.Val)
+		key := strings.ToLower(attribute.Key)
+		if !strings.HasPrefix(key, "zui-create-") {
+			continue
 		}
+		widget := strings.TrimPrefix(key, "zui-create-")
+		if !strings.HasSuffix(widget, "picker") {
+			continue
+		}
+		if strings.Contains(widget, "date") || strings.Contains(widget, "time") {
+			b.addDateWidget(node, attribute.Val)
+			continue
+		}
+		b.addPicker(node, attribute.Val)
 	}
 }
 
 type actionPickerConfig struct {
 	Name         string          `json:"name"`
 	DefaultValue json.RawMessage `json:"defaultValue"`
-	Items        []struct {
-		Value string `json:"value"`
-		Text  string `json:"text"`
-		Label string `json:"label"`
-	} `json:"items"`
-	Multiple    bool   `json:"multiple"`
-	Required    bool   `json:"required"`
-	Placeholder string `json:"placeholder"`
-	Readonly    bool   `json:"readonly"`
+	Items        json.RawMessage `json:"items"`
+	Multiple     bool            `json:"multiple"`
+	Required     bool            `json:"required"`
+	Placeholder  string          `json:"placeholder"`
+	Readonly     bool            `json:"readonly"`
+	Disabled     bool            `json:"disabled"`
 }
 
 func (b *actionFieldBuilder) addPicker(node *html.Node, raw string) {
@@ -282,20 +336,11 @@ func (b *actionFieldBuilder) addPicker(node *html.Node, raw string) {
 		Name:        name,
 		Label:       actionFieldLabel(node, name),
 		Kind:        domain.ActionFieldSelect,
-		Required:    config.Required,
-		ReadOnly:    config.Readonly,
+		Required:    config.Required || actionFieldRequired(node),
+		ReadOnly:    config.Readonly || config.Disabled,
 		Placeholder: config.Placeholder,
 	}
-	for _, item := range config.Items {
-		label := strings.TrimSpace(item.Text)
-		if label == "" {
-			label = strings.TrimSpace(item.Label)
-		}
-		if label == "" {
-			label = item.Value
-		}
-		field.Options = append(field.Options, domain.ActionOption{Value: item.Value, Label: label})
-	}
+	field.Options = pickerOptions(config.Items)
 	values := pickerValues(config.DefaultValue)
 	if config.Multiple {
 		field.Kind = domain.ActionFieldMultiSelect
@@ -312,6 +357,80 @@ func (b *actionFieldBuilder) addPicker(node *html.Node, raw string) {
 		field.Values = nil
 	}
 	b.add(field)
+}
+
+// pickerOptions 兼容 ZUI picker 的几种候选写法：对象数组、字符串数组、
+// 值到文字的映射；items 是远端地址时不返回候选（界面退回文本框）。
+func pickerOptions(raw json.RawMessage) []domain.ActionOption {
+	if len(raw) == 0 {
+		return nil
+	}
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return nil
+	}
+	switch value := value.(type) {
+	case []any:
+		options := make([]domain.ActionOption, 0, len(value))
+		for _, item := range value {
+			switch item := item.(type) {
+			case string:
+				if item == "" {
+					continue
+				}
+				options = append(options, domain.ActionOption{Value: item, Label: item})
+			case map[string]any:
+				optionValue := scalarText(item["value"])
+				label := scalarText(item["text"])
+				if label == "" {
+					label = scalarText(item["label"])
+				}
+				if label == "" {
+					label = optionValue
+				}
+				if optionValue == "" && label == "" {
+					continue
+				}
+				options = append(options, domain.ActionOption{Value: optionValue, Label: label})
+			}
+		}
+		return options
+	case map[string]any:
+		keys := make([]string, 0, len(value))
+		for key := range value {
+			keys = append(keys, key)
+		}
+		sort.Slice(keys, func(i, j int) bool {
+			left, leftErr := strconv.Atoi(keys[i])
+			right, rightErr := strconv.Atoi(keys[j])
+			if leftErr == nil && rightErr == nil {
+				return left < right
+			}
+			return keys[i] < keys[j]
+		})
+		options := make([]domain.ActionOption, 0, len(keys))
+		for _, key := range keys {
+			label := scalarText(value[key])
+			if label == "" {
+				label = key
+			}
+			options = append(options, domain.ActionOption{Value: key, Label: label})
+		}
+		return options
+	}
+	return nil
+}
+
+func scalarText(value any) string {
+	switch value := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return value
+	case float64:
+		return strconv.FormatFloat(value, 'f', -1, 64)
+	}
+	return fmt.Sprint(value)
 }
 
 // fallbackActionOptions 是页面没给出候选时仍应能选的常见值，避免用户
@@ -357,8 +476,8 @@ func (b *actionFieldBuilder) addDateWidget(node *html.Node, raw string) {
 		Label:       actionFieldLabel(node, name),
 		Kind:        domain.ActionFieldDate,
 		Value:       value,
-		Required:    config.Required,
-		ReadOnly:    config.Readonly,
+		Required:    config.Required || actionFieldRequired(node),
+		ReadOnly:    config.Readonly || config.Disabled,
 		Placeholder: config.Placeholder,
 	})
 }
@@ -411,9 +530,23 @@ func (b *actionFieldBuilder) add(field domain.ActionField) {
 	b.fields = append(b.fields, field)
 }
 
+func hasActionOption(options []domain.ActionOption, value string) bool {
+	for _, option := range options {
+		if option.Value == value {
+			return true
+		}
+	}
+	return false
+}
+
 func skipActionFieldName(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "uid", "token", "onlybody", "zentaosid", "case":
+	case "uid", "token", "onlybody", "zentaosid", "case",
+		// 新建版本相关的字段只在勾选「创建」时生效，静态表单里隐藏，
+		// 否则空白的必填项会挡住普通的解决操作。
+		"buildname", "buildexecution", "createbuild",
+		// 联系人选择器是「抄送给」的隐藏辅助控件。
+		"contactlist", "color":
 		return true
 	}
 	return false

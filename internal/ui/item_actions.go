@@ -301,39 +301,41 @@ func (c *itemActionController) formDialog(cx *core.Scope) core.Node {
 			}
 			return current.item.Title
 		},
-		StyleFunc: func() core.Style { return dialogChrome(cx) },
+		StyleFunc: func() core.Style { return settingsDialogChrome(cx) },
 		Children: []core.Node{
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				current := state()
-				if current.loading {
-					return core.Text{Content: "正在读取禅道操作表单…", TestID: "item-action-form-loading",
-						Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
-				}
-				if current.errMessage != "" {
-					return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
-						settingsError(cx, func() string { return current.errMessage }, "item-action-form-error"),
-						core.Text{Content: "读取不到表单字段，仍可按禅道页面默认值执行。", Style: ui.TypeCaption,
-							StyleFunc: ui.Colored(colors.Muted)},
-						ui.Button{Text: "按默认值执行", TestID: "item-action-defaults", Variant: ui.ButtonOutline,
-							OnPress: func() { submit(nil) }},
-					}}
-				}
-				children := make([]core.Node, 0, len(current.form.Fields)+1)
-				if len(current.form.Fields) == 0 {
-					children = append(children, core.Text{Content: "该操作没有可填字段，将按禅道页面默认值执行。",
-						Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
-				}
-				for _, field := range current.form.Fields {
-					children = append(children, c.fieldNode(cx, field))
-				}
-				children = append(children, core.Dynamic(func(cx *core.Scope) core.Node {
-					if message := c.formErr.Get(); message != "" {
-						return settingsError(cx, func() string { return message }, "item-action-form-submit-error")
+			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}}, Children: []core.Node{
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					current := state()
+					if current.loading {
+						return core.Text{Content: "正在读取禅道操作表单…", TestID: "item-action-form-loading",
+							Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
 					}
-					return core.View{}
-				}))
-				return core.View{TestID: "item-action-fields", Style: core.Style{Gap: 12}, Children: children}
-			}),
+					if current.errMessage != "" {
+						return core.View{Style: core.Style{Gap: 8}, Children: []core.Node{
+							settingsError(cx, func() string { return current.errMessage }, "item-action-form-error"),
+							core.Text{Content: "读取不到表单字段，仍可按禅道页面默认值执行。", Style: ui.TypeCaption,
+								StyleFunc: ui.Colored(colors.Muted)},
+							ui.Button{Text: "按默认值执行", TestID: "item-action-defaults", Variant: ui.ButtonOutline,
+								OnPress: func() { submit(nil) }},
+						}}
+					}
+					children := make([]core.Node, 0, len(current.form.Fields)+1)
+					if len(current.form.Fields) == 0 {
+						children = append(children, core.Text{Content: "该操作没有可填字段，将按禅道页面默认值执行。",
+							Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+					}
+					for _, field := range current.form.Fields {
+						children = append(children, c.fieldNode(cx, field))
+					}
+					children = append(children, core.Dynamic(func(cx *core.Scope) core.Node {
+						if message := c.formErr.Get(); message != "" {
+							return settingsError(cx, func() string { return message }, "item-action-form-submit-error")
+						}
+						return core.View{}
+					}))
+					return core.View{TestID: "item-action-fields", Style: core.Style{Gap: 12}, Children: children}
+				}),
+			}},
 		},
 		Footer: []core.Node{
 			ui.Button{Text: "取消", TestID: "cancel-item-action", Variant: ui.ButtonGhost, OnPress: close},

@@ -131,3 +131,56 @@ func TestParseActionFieldsFallbackResolutionOptions(t *testing.T) {
 		t.Fatalf("resolution = %#v", fields[0])
 	}
 }
+
+// 22.x 的真实控件：severityPicker 的候选是字符串数组、priPicker 是映射，
+// zen-editor 的内容在 initial-content，远端候选与隐藏字段不生成表单。
+func TestParseActionFieldsZentaoWidgets(t *testing.T) {
+	page := `<html><body>
+<form action="/biz/index.php?m=bug&amp;f=edit&amp;bugID=1">
+  <div class="form-group required" data-name="severity">
+    <label class="form-label" for="severity"><span class="text">严重程度</span></label>
+    <div id zui-create zui-create-severityPicker='{"name":"severity","required":true,"items":["","1","2","3"],"defaultValue":3}'></div>
+  </div>
+  <div class="form-group" data-name="pri">
+    <label class="form-label" for="pri"><span class="text">优先级</span></label>
+    <div id zui-create zui-create-priPicker='{"name":"pri","items":{"1":"1","2":"2"},"defaultValue":2}'></div>
+  </div>
+  <div class="form-group" data-name="status">
+    <label class="form-label" for="status"><span class="text">状态</span></label>
+    <div id zui-create zui-create-picker='{"name":"status","disabled":true,"items":[{"text":"激活","value":"active"}]}'></div>
+  </div>
+  <div class="form-group" data-name="steps">
+    <label class="form-label" for="steps"><span class="text">重现步骤</span></label>
+    <zen-editor name="steps" initial-content="打开页面就白屏"></zen-editor>
+  </div>
+  <div class="form-group" data-name="duplicateBug">
+    <label class="form-label" for="duplicateBug"><span class="text">重复Bug</span></label>
+    <div id zui-create zui-create-picker='{"name":"duplicateBug","items":"/biz/index.php?m=bug&amp;f=ajaxGetProductBugs"}'></div>
+  </div>
+  <input class="form-control hidden" type="text" name="uid" value="token">
+</form></body></html>`
+	fields, err := ParseActionFields([]byte(page), "bug")
+	if err != nil {
+		t.Fatalf("ParseActionFields: %v", err)
+	}
+	if len(fields) != 5 {
+		t.Fatalf("fields = %d, want 5: %#v", len(fields), fields)
+	}
+	severity := fields[0]
+	if severity.Kind != domain.ActionFieldSelect || !severity.Required || severity.Value != "3" || len(severity.Options) != 3 {
+		t.Fatalf("severity = %#v", severity)
+	}
+	pri := fields[1]
+	if pri.Value != "2" || len(pri.Options) != 2 || pri.Options[1].Label != "2" {
+		t.Fatalf("pri = %#v", pri)
+	}
+	if !fields[2].ReadOnly {
+		t.Fatalf("status should be readonly: %#v", fields[2])
+	}
+	if fields[3].Kind != domain.ActionFieldTextarea || fields[3].Value != "打开页面就白屏" || fields[3].Label != "重现步骤" {
+		t.Fatalf("steps = %#v", fields[3])
+	}
+	if fields[4].Kind != domain.ActionFieldText {
+		t.Fatalf("remote duplicateBug should fall back to text: %#v", fields[4])
+	}
+}

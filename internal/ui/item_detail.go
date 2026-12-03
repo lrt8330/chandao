@@ -64,26 +64,33 @@ func newDetailState(cx *core.Scope, item func() domain.Item, loadDetail func(dom
 	errMessage := core.NewSignal(cx, "")
 	lastKey := ""
 	lastVersion := 0
+	var requestID int
 	cx.Effect(func() {
-		key := item().Key()
+		current := item()
+		key := current.Key()
 		version := 0
 		if reload != nil {
 			version = reload.Get()
 		}
-		if key == "" || key == lastKey && version == lastVersion {
+		if key == lastKey && version == lastVersion {
 			return
 		}
 		lastKey, lastVersion = key, version
+		requestID++
+		request := requestID
 		detail.Set(&domain.ItemDetail{})
 		errMessage.Set("")
+		loading.Set(false)
+		if current.ID == "" || current.Type == "" {
+			return
+		}
 		if loadDetail == nil {
 			errMessage.Set("当前版本暂不支持读取禅道详情。")
 			return
 		}
 		loading.Set(true)
-		current := item()
 		loadDetail(current, func(value domain.ItemDetail, message string) {
-			if item().Key() != key {
+			if cx.Disposed() || request != requestID || item().Key() != key {
 				return
 			}
 			loading.Set(false)

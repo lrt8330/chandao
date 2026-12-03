@@ -13,8 +13,9 @@ import (
 )
 
 const (
-	myDashboardWidth  = 1200
-	myDashboardHeight = 900
+	myDashboardWidth    = 1200
+	myDashboardHeight   = 900
+	myDashboardPageSize = 20
 )
 
 // MyDashboardWindow hosts the native /my overview in its own desktop window.
@@ -22,7 +23,7 @@ type MyDashboardWindow struct {
 	cx          *core.Scope
 	window      *desktop.Window
 	loadSummary func(done func(domain.MyDashboard, string))
-	loadPage    func(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string))
+	loadItems   func(kind domain.ItemType, done func([]domain.Item, string))
 	loadDetail  func(domain.Item, func(domain.ItemDetail, string))
 	loadImage   func(string, func([]byte, string))
 	exportItem  func(domain.Item, func(domain.ItemDetail, string))
@@ -30,8 +31,8 @@ type MyDashboardWindow struct {
 	openURL     func(string)
 }
 
-func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) *MyDashboardWindow {
-	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadPage: loadPage, loadDetail: loadDetail, loadImage: loadImage, exportItem: exportItem, dispatch: dispatch, openURL: openURL}
+func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) *MyDashboardWindow {
+	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadItems: loadItems, loadDetail: loadDetail, loadImage: loadImage, exportItem: exportItem, dispatch: dispatch, openURL: openURL}
 }
 
 func (w *MyDashboardWindow) Close() {
@@ -56,7 +57,7 @@ func (w *MyDashboardWindow) Open() {
 	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
 		Key: "my-dashboard", Title: "我的 · 禅道助手", Width: myDashboardWidth, Height: myDashboardHeight,
 	}, func(cx *core.Scope) core.Node {
-		return WindowChrome(cx, "我的 · 禅道助手", myDashboardWindowBody(cx, w.loadSummary, w.loadPage, w.loadDetail, w.loadImage, w.exportItem, w.dispatch, w.openURL))
+		return WindowChrome(cx, "我的 · 禅道助手", myDashboardWindowBody(cx, w.loadSummary, w.loadItems, w.loadDetail, w.loadImage, w.exportItem, w.dispatch, w.openURL))
 	})
 }
 
@@ -69,7 +70,7 @@ const (
 	myTabProjects myDashboardTab = "projects"
 )
 
-func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadPage func(domain.ItemType, int, int, func([]domain.Item, int, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
+func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	toaster := ui.NewToaster(cx)
@@ -77,10 +78,10 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 	summaryLoading := core.NewSignal(cx, true)
 	summaryError := core.NewSignal(cx, "")
 	active := core.NewSignal(cx, myTabStory)
-	rows := core.NewSignal(cx, &[]domain.Item{})
+	rows := core.NewSignal[*[]domain.Item](cx, nil)
 	tableLoading := core.NewSignal(cx, false)
 	tableError := core.NewSignal(cx, "")
-	total := core.NewSignal(cx, 0)
+	page := core.NewSignal(cx, 1)
 	selected := core.NewSignal[*domain.Item](cx, nil)
 	detailOpen := core.NewSignal(cx, false)
 	selectedView := func() domain.Item {
@@ -106,41 +107,57 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 		}
 		return *value
 	}
+	var listRequest int
 	loadKind := func(kind myDashboardTab) {
+		listRequest++
+		request := listRequest
 		active.Set(kind)
+		page.Set(1)
+		rows.Set(nil)
 		tableError.Set("")
+		tableLoading.Set(kind != myTabProjects)
 		if kind == myTabProjects {
 			return
 		}
-		tableLoading.Set(true)
-		loadPage(domain.ItemType(kind), 1, 100, func(items []domain.Item, count int, errMessage string) {
-			tableLoading.Set(false)
-			if errMessage != "" {
-				tableError.Set(errMessage)
+		loadItems(domain.ItemType(kind), func(items []domain.Item, errMessage string) {
+			if cx.Disposed() || request != listRequest {
 				return
 			}
-			rows.Set(&items)
-			total.Set(count)
+			tableLoading.Set(false)
+			tableError.Set(errMessage)
+			if errMessage == "" {
+				rows.Set(&items)
+			}
 		})
 	}
-	loadSummary(func(value domain.MyDashboard, errMessage string) {
-		summaryLoading.Set(false)
-		if errMessage != "" {
+	refreshSummary := func() {
+		summaryLoading.Set(true)
+		summaryError.Set("")
+		loadSummary(func(value domain.MyDashboard, errMessage string) {
+			if cx.Disposed() {
+				return
+			}
+			summaryLoading.Set(false)
 			summaryError.Set(errMessage)
-			return
-		}
-		dashboard.Set(&value)
-		switch {
-		case value.TaskCount > 0:
-			loadKind(myTabTask)
-		case value.StoryCount > 0:
-			loadKind(myTabStory)
-		case value.BugCount > 0:
-			loadKind(myTabBug)
-		default:
-			loadKind(myTabStory)
-		}
-	})
+			if errMessage != "" {
+				return
+			}
+			dashboard.Set(&value)
+			// Only the initial, untouched view follows the summary's default tab.
+			if listRequest != 0 {
+				return
+			}
+			switch {
+			case value.TaskCount > 0:
+				loadKind(myTabTask)
+			case value.StoryCount == 0 && value.BugCount > 0:
+				loadKind(myTabBug)
+			default:
+				loadKind(myTabStory)
+			}
+		})
+	}
+	refreshSummary()
 	return core.View{
 		TestID: "my-dashboard-window",
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(24), Gap: 16},
@@ -163,7 +180,7 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 				}},
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				return myDashboardWindowSummary(cx, data, summaryLoading.Get(), summaryError.Get(), loadKind)
+				return myDashboardWindowSummary(cx, data, summaryLoading.Get(), summaryError.Get(), loadKind, refreshSummary)
 			}),
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 				ui.Tabs[myDashboardTab]{
@@ -175,25 +192,45 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 						{Value: myTabProjects, Label: "项目", TestID: "my-tab-projects"},
 					},
 				},
-				core.Text{ContentFunc: func() string {
-					if active.Get() == myTabProjects {
-						return fmt.Sprintf("%d 个项目", len(data().Projects))
-					}
-					return fmt.Sprintf("%d 条记录", total.Get())
-				}, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			}},
-			core.Show{When: tableLoading.Get, Then: func(*core.Scope) core.Node {
-				return core.Text{Content: "正在读取列表…", TestID: "my-table-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
-			}},
-			core.Show{When: func() bool { return tableError.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-				return settingsError(cx, tableError.Get, "my-table-error")
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				return myDashboardTable(cx, active.Get(), data, rowsView(), openURL, func(item domain.Item) {
-					itemCopy := item
-					selected.Set(&itemCopy)
-					detailOpen.Set(true)
-				})
+				projects := active.Get() == myTabProjects
+				if projects && (summaryLoading.Get() || summaryError.Get() != "") {
+					return nil
+				}
+				if !projects && tableLoading.Get() {
+					return core.Text{Content: "正在读取列表…", TestID: "my-table-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
+				}
+				if !projects && tableError.Get() != "" {
+					return core.View{Style: core.Style{Gap: 8, AlignItems: core.AlignStart}, Children: []core.Node{
+						settingsError(cx, tableError.Get, "my-table-error"),
+						ui.Button{Text: "重试列表", TestID: "my-table-retry", Variant: ui.ButtonOutline, OnPress: func() { loadKind(active.Get()) }},
+					}}
+				}
+				if !projects && rows.Get() == nil {
+					return nil
+				}
+				items := rowsView()
+				pages, start, end := pageBounds(len(items), page.Get(), myDashboardPageSize)
+				rangeText := fmt.Sprintf("共 %d 条记录", len(items))
+				if projects {
+					rangeText = fmt.Sprintf("%d 个项目", len(data().Projects))
+				} else if pages > 1 {
+					rangeText = fmt.Sprintf("第 %d–%d 条 / 共 %d 条", start+1, end, len(items))
+				}
+				return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: []core.Node{
+					myDashboardTable(cx, active.Get(), data, items[start:end], openURL, func(item domain.Item) {
+						selected.Set(&item)
+						detailOpen.Set(true)
+					}),
+					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
+						core.Text{Content: rangeText, TestID: "my-page-range", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{When: func() bool { return !projects && pages > 1 }, Then: func(*core.Scope) core.Node {
+							return ui.Pagination{TestID: "my-pagination", Label: "我的事项分页", PreviousLabel: "上一页", NextLabel: "下一页",
+								Page: page.Get, TotalPages: func() int { return pages }, VisiblePages: 3, OnChange: page.Set}
+						}},
+					}},
+				}}
 			}),
 			myDashboardDetailDialog(cx, selectedView, detailOpen, detailData, detailLoading, detailError, exportItem, dispatch, openURL, toaster, loadImage),
 			TopToasts(toaster, "my-dashboard-toasts"),
@@ -255,18 +292,21 @@ func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core
 	}
 }
 
-func myDashboardWindowSummary(cx *core.Scope, data func() domain.MyDashboard, loading bool, errorMessage string, selectTab func(myDashboardTab)) core.Node {
+func myDashboardWindowSummary(cx *core.Scope, data func() domain.MyDashboard, loading bool, errorMessage string, selectTab func(myDashboardTab), retry func()) core.Node {
 	colors := ui.ColorsOf(cx)
+	if loading {
+		return settingsGroup(cx, []core.Node{core.Text{Content: "正在读取我的概览…", TestID: "my-summary-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}})
+	}
+	if errorMessage != "" {
+		return settingsGroup(cx, []core.Node{
+			settingsError(cx, func() string { return errorMessage }, "my-summary-error"),
+			ui.Button{Text: "重试概览", TestID: "my-summary-retry", Variant: ui.ButtonOutline, OnPress: retry},
+		})
+	}
 	return settingsGroup(cx, []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 			core.Text{ContentFunc: func() string { return data().Greeting }, Role: core.RoleHeader, Style: ui.TypeHeading},
 			core.Text{ContentFunc: func() string { return data().Date }, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
-		}},
-		core.Show{When: func() bool { return loading }, Then: func(*core.Scope) core.Node {
-			return core.Text{Content: "正在读取我的概览…", TestID: "my-summary-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
-		}},
-		core.Show{When: func() bool { return errorMessage != "" }, Then: func(cx *core.Scope) core.Node {
-			return settingsError(cx, func() string { return errorMessage }, "my-summary-error")
 		}},
 		core.View{Style: core.Style{Display: core.DisplayGrid, Gap: 8}, StyleFunc: func() core.Style {
 			columns := "repeat(4, minmax(0, 1fr))"

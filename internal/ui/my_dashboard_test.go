@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"testing"
 
 	"chandao/zentaotray/internal/domain"
@@ -15,19 +16,19 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 		TaskCount: 1, BugCount: 1, StoryCount: 1, Overdue: "已延期 1",
 		Projects: []domain.DashboardProject{{Name: "示例项目", Owner: "负责人", Status: "进行中", People: "16", Consumed: "0h", RemainingStory: 1}},
 	}
-	loadPage := func(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string)) {
+	loadItems := func(kind domain.ItemType, done func([]domain.Item, string)) {
 		items := map[domain.ItemType][]domain.Item{
 			domain.ItemTask:  {{ID: "1", Type: domain.ItemTask, Title: "示例任务", Project: "示例项目", Status: "doing"}},
 			domain.ItemStory: {{ID: "2", Type: domain.ItemStory, Title: "示例需求", Project: "示例项目", Status: "active"}},
 			domain.ItemBug:   {{ID: "3", Type: domain.ItemBug, Title: "示例缺陷", Project: "示例项目", Status: "active"}},
 		}
-		done(items[kind], 1, "")
+		done(items[kind], "")
 	}
 	loadDetail := func(item domain.Item, done func(domain.ItemDetail, string)) {
 		done(domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}, "")
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadPage, loadDetail, nil, nil, nil, nil)
+		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadItems, loadDetail, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 
 	app.Find("id:my-dashboard-window")
@@ -59,6 +60,86 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 	if bug.Origin.Y < task.Origin.Y+task.Size.Height || bug.Origin.X != task.Origin.X {
 		t.Fatalf("narrow dashboard should put the bug tile below tasks: task=%v bug=%v", task, bug)
 	}
+}
+
+func TestMyDashboardIgnoresOlderResponses(t *testing.T) {
+	var summaryDone func(domain.MyDashboard, string)
+	var requests []func([]domain.Item, string)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) {
+			summaryDone = done
+		}, func(_ domain.ItemType, done func([]domain.Item, string)) {
+			requests = append(requests, done)
+		}, nil, nil, nil, nil, nil)
+	}, workbenchTestOptions()...)
+	app.Press("id:my-tab-task")
+	app.Press("id:my-tab-bug")
+	app.Press("id:my-tab-task")
+	app.Post(func() { summaryDone(domain.MyDashboard{BugCount: 1}, "") })
+	app.Settle()
+	if len(requests) != 3 {
+		t.Fatalf("late summary changed the selected tab: got %d list requests, want 3", len(requests))
+	}
+	app.Post(func() {
+		requests[2]([]domain.Item{{ID: "3", Title: "当前任务"}}, "")
+		requests[1](nil, "旧错误")
+		requests[0]([]domain.Item{{ID: "1", Title: "旧任务"}}, "")
+	})
+	app.Settle()
+	app.Find("text:当前任务")
+	if app.Exists("text:旧任务") || app.Exists("id:my-table-error") {
+		t.Fatal("an older response replaced the active list")
+	}
+}
+
+func TestMyDashboardRetriesAndPagesLocally(t *testing.T) {
+	var summaryCalls, listCalls int
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) {
+			summaryCalls++
+			if summaryCalls == 1 {
+				done(domain.MyDashboard{}, "概览读取超时")
+				return
+			}
+			done(domain.MyDashboard{TaskCount: 21}, "")
+		}, func(kind domain.ItemType, done func([]domain.Item, string)) {
+			listCalls++
+			if listCalls == 1 {
+				done(nil, "列表读取超时")
+				return
+			}
+			if kind == domain.ItemBug {
+				done(nil, "")
+				return
+			}
+			var items []domain.Item
+			for i := 1; i <= 21; i++ {
+				items = append(items, domain.Item{ID: fmt.Sprint(i), Type: kind, Title: fmt.Sprintf("任务 %d", i)})
+			}
+			done(items, "")
+		}, nil, nil, nil, nil, nil)
+	}, workbenchTestOptions()...)
+	app.Find("id:my-summary-error")
+	if app.Exists("id:my-dashboard-table") || app.Exists("id:my-task-count-value") {
+		t.Fatal("failed summary displayed empty data")
+	}
+	app.Press("id:my-summary-retry")
+	app.Find("id:my-table-error")
+	app.Press("id:my-table-retry")
+	app.Find("text:第 1–20 条 / 共 21 条")
+	app.Press("label:下一页")
+	app.Find("text:第 21–21 条 / 共 21 条")
+	app.Find("text:任务 21")
+	if listCalls != 2 || summaryCalls != 2 {
+		t.Fatalf("unexpected reads after paging: lists=%d summaries=%d", listCalls, summaryCalls)
+	}
+	app.Press("id:my-tab-bug")
+	app.Find("text:暂无记录")
+	if app.Exists("id:my-pagination") {
+		t.Fatal("empty category still shows pagination")
+	}
+	app.Press("id:my-tab-task")
+	app.Find("text:第 1–20 条 / 共 21 条")
 }
 
 func TestMyDashboardDetailDialogShowsZentaoContent(t *testing.T) {

@@ -111,7 +111,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 			r.log.Infof("窗口边框保持系统默认：当前系统不支持自定义边框色（HRESULT=0x%X，需 Windows 11）", hr)
 		}
 	}()
-	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardPage, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
+	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardItems, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
 	return r
 }
 
@@ -133,24 +133,24 @@ func (r *workbenchRuntime) openMyDashboard() {
 	}
 }
 
-// loadDashboardPage loads one clickable /my-work list for the my-dashboard
+// loadDashboardItems loads one clickable /my-work list for the my-dashboard
 // window without touching the main workbench's page state.
-func (r *workbenchRuntime) loadDashboardPage(kind domain.ItemType, page, pageSize int, done func([]domain.Item, int, string)) {
+func (r *workbenchRuntime) loadDashboardItems(kind domain.ItemType, done func([]domain.Item, string)) {
 	if done == nil {
 		return
 	}
 	if r.data.Get().NeedsLogin {
-		done(nil, 0, "请先登录禅道账号。")
+		done(nil, "请先登录禅道账号。")
 		return
 	}
 	session := r.viewSession.Get()
 	if session == nil {
-		done(nil, 0, "请先登录禅道账号。")
+		done(nil, "请先登录禅道账号。")
 		return
 	}
 	gateway, ok := session.gateway.(application.MyWorkGateway)
 	if !ok {
-		done(nil, 0, "当前禅道版本暂不支持我的列表。")
+		done(nil, "当前禅道版本暂不支持我的列表。")
 		return
 	}
 	go func() {
@@ -165,10 +165,10 @@ func (r *workbenchRuntime) loadDashboardPage(kind domain.ItemType, page, pageSiz
 				return
 			}
 			if err != nil {
-				done(nil, 0, userMessage(err))
+				done(nil, userMessage(err))
 				return
 			}
-			done(items, len(items), "")
+			done(items, "")
 		})
 	}()
 }

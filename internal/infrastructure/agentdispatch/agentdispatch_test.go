@@ -421,6 +421,59 @@ func TestDispatchRejectsConcurrentRuns(t *testing.T) {
 	}
 }
 
+// 注入已返回、后台仍在等结果时，第二次调度必须被拒绝；跟踪收尾后恢复。
+func TestDispatchHoldsConcurrencyUntilTrackingEnds(t *testing.T) {
+	svc, _, root := dispatchFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	finished := make(chan string, 1)
+	settings := Settings{ProjectsRoot: root, Client: ClientZCode, ExePath: "zcode.exe", Timeout: 5 * time.Second}
+	_, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "108", Type: domain.ItemTask, Project: "Web 平台", Title: "长任务"},
+		RunsRoot: root,
+		Settings: settings,
+		Ctx:      ctx,
+		OnFinish: func(status, _ string) { finished <- status },
+	})
+	if err != nil {
+		t.Fatalf("first Dispatch: %v", err)
+	}
+	// Dispatch 已返回（注入完成），但 result.md 还没出现。
+	if _, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "109", Type: domain.ItemTask, Project: "Web 平台", Title: "第二个任务"},
+		RunsRoot: root,
+		Settings: settings,
+		Ctx:      context.Background(),
+	}); err == nil || !strings.Contains(err.Error(), "已有智能体任务在执行") {
+		t.Fatalf("second dispatch error = %v, want busy", err)
+	}
+	cancel()
+	select {
+	case status := <-finished:
+		if status != "timeout" {
+			t.Fatalf("first run status = %q, want timeout", status)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台结果跟踪没有收尾")
+	}
+	// 收尾后必须能再次调度；用短超时并等它结束，避免残留 goroutine。
+	second := make(chan struct{}, 1)
+	if _, _, err := svc.Dispatch(DispatchRequest{
+		Item:     domain.Item{ID: "110", Type: domain.ItemTask, Project: "Web 平台", Title: "第三个任务"},
+		RunsRoot: root,
+		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, ExePath: "zcode.exe", Timeout: 60 * time.Millisecond},
+		Ctx:      context.Background(),
+		OnFinish: func(string, string) { second <- struct{}{} },
+	}); err != nil {
+		t.Fatalf("dispatch after finish: %v", err)
+	}
+	select {
+	case <-second:
+	case <-time.After(3 * time.Second):
+		t.Fatal("第二次调度没有收尾")
+	}
+}
+
 // TestDispatchSkipsSelectAllWhenComposerEmpty 输入框本来就空时不该发 Ctrl+A：
 // 空输入框没有全选的必要，而按键一旦落到别的窗口就会全选用户的文字。
 func TestDispatchSkipsSelectAllWhenComposerEmpty(t *testing.T) {

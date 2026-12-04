@@ -217,10 +217,15 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 	}
 	s.running = true
 	s.mu.Unlock()
+
+	// 注入完成后 Dispatch 就返回，但结果跟踪还在后台；并发标志由
+	// trackResult 收尾释放。解析目录、建 run、写 prompt 失败属于早退，
+	// 在这里释放，避免一次失败把服务永久锁死。
+	handedOff := false
 	defer func() {
-		s.mu.Lock()
-		s.running = false
-		s.mu.Unlock()
+		if !handedOff {
+			s.releaseRunning()
+		}
 	}()
 
 	workdir, _, _, err := ResolveWorkdir(req.Settings.ProjectsRoot, req.Item.Project, req.Settings.ProjectPaths)
@@ -255,8 +260,16 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 		run.MarkDegraded(message)
 	}
 
+	handedOff = true
 	go s.trackResult(req, run, callback, injected, message)
 	return run, message, nil
+}
+
+// releaseRunning 释放全局并发标志；重复调用无害。
+func (s *Service) releaseRunning() {
+	s.mu.Lock()
+	s.running = false
+	s.mu.Unlock()
 }
 
 // attachmentsDirFor 返回提示词里展示的附件目录；无附件时为空。
@@ -648,7 +661,14 @@ func (s *Service) trackResult(req DispatchRequest, run *Run, callback *callbackS
 		ticker.Reset(time.Second)
 	}
 
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(s.releaseRunning) }
+	// 兜底：异常返回也不能把并发标志留在 true。
+	defer release()
+
 	finish := func(status, message string) {
+		// 先释放再回调：OnFinish 里可以直接发起下一次调度。
+		release()
 		if req.OnFinish != nil {
 			req.OnFinish(status, message)
 		}

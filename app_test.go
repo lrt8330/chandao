@@ -313,6 +313,26 @@ func TestConfiguredZentaoBaseURL(t *testing.T) {
 	}
 }
 
+func TestMyWorkPollDelayUsesCycleStartInterval(t *testing.T) {
+	interval := 60 * time.Second
+	tests := []struct {
+		name    string
+		elapsed time.Duration
+		want    time.Duration
+	}{
+		{name: "before first read", elapsed: 0, want: interval},
+		{name: "read took part of interval", elapsed: 20 * time.Second, want: 40 * time.Second},
+		{name: "read exceeded interval", elapsed: 70 * time.Second, want: 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := myWorkPollDelay(interval, test.elapsed); got != test.want {
+				t.Fatalf("myWorkPollDelay(%v, %v) = %v, want %v", interval, test.elapsed, got, test.want)
+			}
+		})
+	}
+}
+
 func TestSnapshotItemsSortsByStableKey(t *testing.T) {
 	items := map[string]domain.Item{
 		"bug:2":  {ID: "2", Type: domain.ItemBug, Title: "Bug"},

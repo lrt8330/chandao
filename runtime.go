@@ -1410,16 +1410,24 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 		defer r.guardPanic("我的工作轮询")
 		var previous map[string]domain.Item
 		first := true
+		var lastCycleStart time.Time
 		for {
 			interval := time.Duration(r.data.Get().PollSeconds) * time.Second
 			if interval <= 0 {
 				interval = time.Minute
 			}
+			delay := interval
+			if !lastCycleStart.IsZero() {
+				delay = myWorkPollDelay(interval, time.Since(lastCycleStart))
+			}
+			timer := time.NewTimer(delay)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				return
-			case <-time.After(interval):
+			case <-timer.C:
 			}
+			lastCycleStart = time.Now()
 			if r.viewSession.Get() != session || r.data.Get().NeedsLogin {
 				continue
 			}
@@ -1459,6 +1467,10 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 			})
 		}
 	}()
+}
+
+func myWorkPollDelay(interval, cycleElapsed time.Duration) time.Duration {
+	return max(interval-cycleElapsed, 0)
 }
 
 func (r *workbenchRuntime) stopMyWorkWatcher() {

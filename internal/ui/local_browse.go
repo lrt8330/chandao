@@ -157,7 +157,12 @@ func (b *localBrowse) overview(cx *core.Scope, data func() WorkbenchData, reques
 						return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{core.Text{Content: p.name, MaxLines: 1, Style: ui.TypeLabel}, core.Text{Content: fmt.Sprintf("任务 %d · 需求 %d · Bug %d", p.tasks, p.stories, p.bugs), Style: ui.TypeCaption, StyleFunc: ui.Colored(ui.ColorsOf(cx).Muted)}}}
 					})
 				}},
-		}, Footer: []core.Node{ui.Button{Text: "关闭", Variant: ui.ButtonOutline, OnPress: func() { b.projectsOpen.Set(false) }}}}
+		}, Footer: []core.Node{
+			core.Show{When: func() bool { return paged && data().AllError != "" && !data().AllLoading }, Then: func(*core.Scope) core.Node {
+				return ui.Button{Text: "重试完整统计", TestID: "retry-project-overview", Variant: ui.ButtonOutline, OnPress: requestAll}
+			}},
+			ui.Button{Text: "关闭", Variant: ui.ButtonOutline, OnPress: func() { b.projectsOpen.Set(false) }},
+		}}
 	}}
 }
 

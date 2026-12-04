@@ -400,14 +400,14 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		return core.View{
 			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 			Children: []core.Node{
-				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef, useFullSet),
+				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef, useFullSet, props.OnLoadAll),
 				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage, props.OnAddItemComment, reload),
 			},
 		}
 	})
 }
 
-func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData, listRef *core.Ref, useFullSet func() bool) core.Node {
+func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData, listRef *core.Ref, useFullSet func() bool, retryAll func()) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{
 		TestID: "list-panel",
@@ -429,28 +429,41 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 			core.Show{When: func() bool { return data().PageLoading }, Then: func(*core.Scope) core.Node {
 				return core.Text{Content: "正在加载分页数据…", TestID: "page-loading", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
 			}},
-			core.Text{ContentFunc: func() string {
-				scope := snapshotScope(data())
-				if project := browse.project.Get(); project != "" {
-					scope += " · 项目：" + project
-				}
-				if q := browse.query.Get(); q != "" {
-					scope += " · 搜索：" + q
-				}
-				if loadPage != nil {
-					switch {
-					case data().AllLoading:
-						scope += " · 正在加载全部未完成记录…"
-					case useFullSet():
-						scope += fmt.Sprintf(" · 项目/搜索覆盖全部未完成记录（共 %d 条）", len(data().AllItems))
-					case data().AllError != "":
-						scope += " · 全部记录加载失败，项目/搜索仅筛选当前页"
-					case browse.project.Get() != "" || browse.query.Get() != "":
-						scope += " · 项目/搜索仅筛选当前页"
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
+				core.Text{ContentFunc: func() string {
+					scope := snapshotScope(data())
+					if project := browse.project.Get(); project != "" {
+						scope += " · 项目：" + project
 					}
-				}
-				return scope
-			}, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+					if q := browse.query.Get(); q != "" {
+						scope += " · 搜索：" + q
+					}
+					if loadPage != nil {
+						switch {
+						case data().AllLoading:
+							scope += " · 正在加载全部未完成记录…"
+						case useFullSet():
+							scope += fmt.Sprintf(" · 项目/搜索覆盖全部未完成记录（共 %d 条）", len(data().AllItems))
+						case data().AllError != "":
+							scope += " · 全部记录加载失败，项目/搜索仅筛选当前页"
+						case browse.project.Get() != "" || browse.query.Get() != "":
+							scope += " · 项目/搜索仅筛选当前页"
+						}
+					}
+					return scope
+				}, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				core.Show{When: func() bool {
+					return retryAll != nil && loadPage != nil && (browse.project.Get() != "" || browse.query.Get() != "") && data().AllError != "" && !data().AllLoading
+				}, Then: func(*core.Scope) core.Node {
+					return ui.Button{Text: "重试完整筛选", TestID: "retry-full-filter", Variant: ui.ButtonGhost, OnPress: func() {
+						if data().AllError != "" {
+							// The effect intentionally avoids automatic retries after a
+							// failure. This button is the explicit retry entry point.
+							retryAll()
+						}
+					}}
+				}},
+			}},
 
 			ui.List{
 				TestID: "item-list", Label: "禅道待办事项", Selection: selection, OnSelectionChange: onSelectionChange, Ref: listRef,

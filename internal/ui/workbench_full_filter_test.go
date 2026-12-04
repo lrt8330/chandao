@@ -199,6 +199,90 @@ func TestWorkbenchProjectFilterFallsBackWhenFullLoadFails(t *testing.T) {
 	}
 }
 
+func TestProjectOverviewRetriesFullLoadAfterFailure(t *testing.T) {
+	var app *nsgotest.App
+	var data *core.Signal[WorkbenchData]
+	var calls int
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{
+			Connected: true,
+			Totals:    map[domain.ItemType]int{domain.ItemTask: 1},
+			Total:     1,
+		}, nil)
+		return Workbench(cx, WorkbenchProps{
+			DataFunc: data.Get,
+			OnLoadPage: func(_ domain.ItemType, _, _ int, done func([]domain.Item, int, string)) {
+				done([]domain.Item{{ID: "1", Type: domain.ItemTask, Title: "本机任务", Project: "本机项目"}}, 1, "")
+			},
+			OnLoadAll: func() {
+				calls++
+				next := data.Get()
+				next.AllLoading = false
+				next.AllError = ""
+				if calls == 1 {
+					next.AllError = "模拟读取失败"
+				} else {
+					next.AllLoaded = true
+					next.AllItems = []domain.Item{{ID: "2", Type: domain.ItemTask, Title: "完整列表任务", Project: "本机项目"}}
+				}
+				data.Set(next)
+			},
+		})
+	}, workbenchTestOptions()...)
+	app.Press("id:open-projects")
+	app.Settle()
+	app.Find("text:全部记录加载失败，暂按当前页统计")
+	app.Press("id:retry-project-overview")
+	app.Settle()
+	app.Find("text:全部未完成指派 1 条")
+	app.Find("id:local-projects >> text:任务 1 · 需求 0 · Bug 0")
+	if calls != 2 {
+		t.Fatalf("full-load attempts = %d, want 2", calls)
+	}
+}
+
+func TestSearchFullLoadFailureCanBeRetried(t *testing.T) {
+	var app *nsgotest.App
+	var data *core.Signal[WorkbenchData]
+	var calls int
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{
+			Connected: true,
+			Totals:    map[domain.ItemType]int{domain.ItemTask: 1},
+			Total:     1,
+		}, nil)
+		return Workbench(cx, WorkbenchProps{
+			DataFunc: data.Get,
+			OnLoadPage: func(_ domain.ItemType, _, _ int, done func([]domain.Item, int, string)) {
+				done([]domain.Item{{ID: "1", Type: domain.ItemTask, Title: "匹配任务", Project: "项目"}}, 1, "")
+			},
+			OnLoadAll: func() {
+				calls++
+				next := data.Get()
+				next.AllError = ""
+				next.AllLoading = false
+				if calls == 1 {
+					next.AllError = "模拟读取失败"
+				} else {
+					next.AllLoaded = true
+					next.AllItems = []domain.Item{{ID: "2", Type: domain.ItemTask, Title: "匹配任务", Project: "项目"}}
+				}
+				data.Set(next)
+			},
+		})
+	}, workbenchTestOptions()...)
+	app.Type("id:local-query", "匹配")
+	app.Press("id:local-search")
+	app.Settle()
+	app.Find("id:retry-full-filter")
+	app.Press("id:retry-full-filter")
+	app.Settle()
+	app.Find("text:1 条记录")
+	if calls != 2 {
+		t.Fatalf("full-load attempts = %d, want 2", calls)
+	}
+}
+
 func TestSortItemsForListOrdersByTypeThenNewestID(t *testing.T) {
 	items := []domain.Item{
 		{ID: "9", Type: domain.ItemTask},

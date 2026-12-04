@@ -210,6 +210,42 @@ func TestItemActionFormLoadsFieldsAndSubmits(t *testing.T) {
 	app.WaitForGone("id:item-action-form", time.Second)
 }
 
+func TestItemActionFormIgnoresResponseFromClosedRequest(t *testing.T) {
+	items := []domain.Item{
+		{ID: "110", Type: domain.ItemBug, Title: "竞态测试", Status: "active"},
+	}
+	var callbacks []func(domain.ActionForm, string)
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemActionForm = func(_ domain.Item, _ string, done func(domain.ActionForm, string)) {
+		callbacks = append(callbacks, done)
+	}
+	app := startWorkbench(t, props)
+	app.Press("id:item-list >> text:竞态测试")
+	app.Settle()
+	app.Press("id:item-action-resolve")
+	app.Settle()
+	app.Find("id:item-action-form-loading")
+	app.Press("id:cancel-item-action")
+	app.Press("id:item-action-resolve")
+	app.Settle()
+	if len(callbacks) != 2 {
+		t.Fatalf("form-load requests = %d, want 2", len(callbacks))
+	}
+	app.Post(func() {
+		callbacks[1](domain.ActionForm{Action: "resolve", Fields: []domain.ActionField{
+			{Name: "latest", Label: "最新表单", Kind: domain.ActionFieldText, Value: "new"},
+		}}, "")
+		callbacks[0](domain.ActionForm{Action: "resolve", Fields: []domain.ActionField{
+			{Name: "stale", Label: "过期表单", Kind: domain.ActionFieldText, Value: "old"},
+		}}, "")
+	})
+	app.Settle()
+	app.Find("text:最新表单")
+	if app.Exists("text:过期表单") {
+		t.Fatal("late response from the closed form replaced the active form")
+	}
+}
+
 // 读取不到操作表单时，仍可按页面默认值执行。
 func TestItemActionFormFallsBackToDefaults(t *testing.T) {
 	items := []domain.Item{

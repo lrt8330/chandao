@@ -91,13 +91,14 @@ func actionValuesFromForm(form domain.ActionForm) itemActionValues {
 
 // itemActionController 承载操作按钮、字段表单与提交状态。
 type itemActionController struct {
-	props    WorkbenchProps
-	selected func() domain.Item
-	pending  *core.Signal[itemActionRequest]
-	form     *core.Signal[itemActionFormState]
-	values   *core.Signal[itemActionValues]
-	formErr  *core.Signal[string]
-	feedback *core.Signal[itemActionFeedback]
+	props       WorkbenchProps
+	selected    func() domain.Item
+	pending     *core.Signal[itemActionRequest]
+	form        *core.Signal[itemActionFormState]
+	values      *core.Signal[itemActionValues]
+	formErr     *core.Signal[string]
+	feedback    *core.Signal[itemActionFeedback]
+	formRequest uint64
 	// running 记录正在执行的事项；同一事项在完成前不接受重复提交。
 	running *core.Signal[string]
 	// reload 在写操作成功后自增，通知详情重新拉取正文与历史。
@@ -187,6 +188,8 @@ func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core
 
 // open 先读取操作页字段；通道不支持表单时退回原来的确认框。
 func (c *itemActionController) open(item domain.Item, def itemActionDef) {
+	c.formRequest++
+	request := c.formRequest
 	c.feedback.Set(itemActionFeedback{})
 	c.formErr.Set("")
 	if c.props.OnLoadItemActionForm == nil {
@@ -196,7 +199,7 @@ func (c *itemActionController) open(item domain.Item, def itemActionDef) {
 	c.form.Set(itemActionFormState{item: item, action: def, loading: true})
 	c.props.OnLoadItemActionForm(item, def.id, func(form domain.ActionForm, errMessage string) {
 		current := c.form.Get()
-		if current.item.Key() != item.Key() || current.action.id != def.id {
+		if request != c.formRequest || current.item.Key() != item.Key() || current.action.id != def.id {
 			return
 		}
 		if errMessage != "" {
@@ -216,6 +219,7 @@ func (c *itemActionController) bumpReload() {
 }
 
 func (c *itemActionController) closeForm() {
+	c.formRequest++
 	c.form.Set(itemActionFormState{})
 	c.values.Set(itemActionValues{})
 	c.formErr.Set("")

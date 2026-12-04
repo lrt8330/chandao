@@ -184,6 +184,7 @@ func TestItemActionFormLoadsFieldsAndSubmits(t *testing.T) {
 	app.Press("id:item-action-resolve")
 	app.Settle()
 	app.Find("id:item-action-form")
+	app.Find("text:请核对预填内容与必填项，提交时沿用未修改字段的当前值。")
 	app.Find("text:解决方案")
 	app.Find("id:action-field-row-comment")
 	app.Type("id:action-field-comment", "已修复并自测")
@@ -243,6 +244,42 @@ func TestItemActionFormIgnoresResponseFromClosedRequest(t *testing.T) {
 	app.Find("text:最新表单")
 	if app.Exists("text:过期表单") {
 		t.Fatal("late response from the closed form replaced the active form")
+	}
+}
+
+// 提交失败后修改任一字段就清掉错误提示，避免用户改完仍看到旧错误。
+func TestItemActionFormErrorClearsWhenFieldChanges(t *testing.T) {
+	items := []domain.Item{
+		{ID: "111", Type: domain.ItemBug, Title: "错误清除", Status: "active"},
+	}
+	var done func(string)
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemActionForm = func(_ domain.Item, _ string, callback func(domain.ActionForm, string)) {
+		callback(domain.ActionForm{Action: "resolve", Fields: []domain.ActionField{
+			{Name: "comment", Label: "备注", Kind: domain.ActionFieldText},
+		}}, "")
+	}
+	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, callback func(string)) {
+		done = callback
+	}
+	app := startWorkbench(t, props)
+	app.Press("id:item-list >> text:错误清除")
+	app.Settle()
+	app.Press("id:item-action-resolve")
+	app.Settle()
+	app.Find("id:item-action-form")
+	app.Press("id:confirm-item-action")
+	app.Settle()
+	if done == nil {
+		t.Fatal("OnRunItemAction not called")
+	}
+	app.Post(func() { done("模拟提交失败") })
+	app.Settle()
+	app.Find("id:item-action-form >> text:模拟提交失败")
+	app.Type("id:action-field-comment", "补充说明")
+	app.Settle()
+	if app.Exists("id:item-action-form >> text:模拟提交失败") {
+		t.Fatal("stale form error still shown after editing a field")
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"chandao/zentaotray/internal/domain"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
@@ -233,6 +234,7 @@ func (c *itemActionController) setSingle(name, value string) {
 	}
 	next.single[name] = value
 	c.values.Set(next)
+	c.formErr.Set("")
 }
 
 func (c *itemActionController) toggleMulti(name, value string, checked bool) {
@@ -257,6 +259,7 @@ func (c *itemActionController) toggleMulti(name, value string, checked bool) {
 	}
 	next.multi[name] = list
 	c.values.Set(next)
+	c.formErr.Set("")
 }
 
 // formDialog 渲染操作表单：字段来自禅道操作页，未修改的保持页面默认值。
@@ -334,7 +337,17 @@ func (c *itemActionController) formDialog(cx *core.Scope) core.Node {
 								OnPress: func() { submit(nil) }},
 						}}
 					}
-					children := make([]core.Node, 0, len(current.form.Fields)+1)
+					children := make([]core.Node, 0, len(current.form.Fields)+2)
+					children = append(children, core.View{
+						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(8, 10), CornerRadius: 8},
+						StyleFunc: func() core.Style {
+							return core.Style{Background: core.RGBA(cobalt, 0.07), BorderWidth: 1, BorderColor: core.RGBA(cobaltChipLine, 0.7)}
+						},
+						Children: []core.Node{
+							core.Icon{SVG: lucide.Info(), Label: "", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},
+							core.Text{Content: "请核对预填内容与必填项，提交时沿用未修改字段的当前值。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						},
+					})
 					if len(current.form.Fields) == 0 {
 						children = append(children, core.Text{Content: "该操作没有可填字段，将按禅道页面默认值执行。",
 							Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})

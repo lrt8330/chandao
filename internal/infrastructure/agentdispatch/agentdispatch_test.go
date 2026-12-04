@@ -15,6 +15,7 @@ import (
 	"chandao/zentaotray/internal/domain"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 )
 
 func writeProject(t *testing.T, root, name string) {
@@ -761,6 +762,108 @@ func TestDispatchToleratesAttachmentFailure(t *testing.T) {
 	events, _ := os.ReadFile(filepath.Join(run.Dir(), "events.jsonl"))
 	if !strings.Contains(string(events), "attachment-error") {
 		t.Fatal("attachment failure not recorded")
+	}
+}
+
+func TestSaveAttachmentsLimitsAttemptsEvenWhenDownloadsFail(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "task:79", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachments := make([]domain.DetailAttachment, maxAttachments+2)
+	for i := range attachments {
+		attachments[i] = domain.DetailAttachment{Name: fmt.Sprintf("%d.txt", i), URL: fmt.Sprintf("https://example.invalid/%d", i)}
+	}
+	calls := 0
+	_, _, _ = SaveAttachments(context.Background(), run, domain.ItemDetail{Attachments: attachments}, func(context.Context, string) ([]byte, error) {
+		calls++
+		return nil, errors.New("simulated failure")
+	})
+	if calls != maxAttachments {
+		t.Fatalf("attachment attempts = %d, want capped at %d", calls, maxAttachments)
+	}
+}
+
+func TestCompleteFromReportReturnsPersistenceFailure(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "task:80", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(run.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	_, completed, err := run.CompleteFromReport("## 问题分析\n本地模拟", "测试")
+	if err == nil || completed {
+		t.Fatalf("completion = %v, error = %v, want persistence error", completed, err)
+	}
+	if status := run.Status(); status.Status == "done" || status.ResultFound {
+		t.Fatalf("failed persistence marked run complete: %+v", status)
+	}
+}
+
+func TestCompleteFromReportDoesNotMarkDoneWhenStatusCannotBeSaved(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "task:81", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(run.Dir(), "status.json")
+	if err := os.Remove(statusPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(statusPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, completed, err := run.CompleteFromReport("## 问题分析\n本地模拟", "测试")
+	if err == nil || completed {
+		t.Fatalf("completion = %v, error = %v, want status persistence error", completed, err)
+	}
+	if status := run.Status(); status.Status == "done" || status.ResultFound {
+		t.Fatalf("failed status persistence marked run complete: %+v", status)
+	}
+}
+
+func TestMarkInjectedReportsStatusPersistenceFailure(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "task:83", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(run.Dir(), "status.json")
+	if err := os.Remove(statusPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(statusPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.MarkInjected("本地模拟"); err == nil {
+		t.Fatal("MarkInjected error = nil, want status persistence error")
+	}
+	if status := run.Status(); status.Status != "launched" {
+		t.Fatalf("failed transition changed in-memory status to %q", status.Status)
+	}
+}
+
+func TestCallbackRejectsResultWhenPersistenceFails(t *testing.T) {
+	run, err := CreateRun(t.TempDir(), "task:82", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	callback := startCallbackServer(run)
+	if callback == nil {
+		t.Fatal("callback server did not start")
+	}
+	defer callback.close()
+	if err := os.RemoveAll(run.Dir()); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"runId":%q,"token":%q,"type":"completed","message":"## 问题分析\n模拟结果"}`, callback.runID, callback.token)
+	request := httptest.NewRequest(http.MethodPost, "/agent/events", strings.NewReader(body))
+	response := httptest.NewRecorder()
+	callback.handleEvent(response, request)
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("callback status = %d, want %d", response.Code, http.StatusInternalServerError)
+	}
+	if status := run.Status(); status.Status == "done" || status.ResultFound {
+		t.Fatalf("failed callback persistence marked run complete: %+v", status)
 	}
 }
 

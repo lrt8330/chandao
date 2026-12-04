@@ -33,7 +33,7 @@ func SaveAttachments(parent context.Context, run *Run, detail domain.ItemDetail,
 	saved := make([]string, 0, len(detail.Attachments))
 	var firstErr error
 	for index, att := range detail.Attachments {
-		if len(saved) >= maxAttachments {
+		if index >= maxAttachments {
 			_ = run.Event(time.Now(), "attachments", fmt.Sprintf("附件超过 %d 个，其余跳过", maxAttachments))
 			break
 		}

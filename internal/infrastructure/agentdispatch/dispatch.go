@@ -254,10 +254,14 @@ func (s *Service) Dispatch(req DispatchRequest) (*Run, string, error) {
 	}
 
 	message, injected := s.inject(req.Settings, run, prompt, workdir)
+	var statusError error
 	if injected {
-		run.MarkInjected(message)
+		statusError = run.MarkInjected(message)
 	} else {
-		run.MarkDegraded(message)
+		statusError = run.MarkDegraded(message)
+	}
+	if statusError != nil {
+		message += "（运行状态保存失败：" + statusError.Error() + "）"
 	}
 
 	handedOff = true
@@ -636,7 +640,10 @@ func (s *Service) ImportClipboard(run *Run) (string, error) {
 	if !ok {
 		return "", errors.New("无法读取剪贴板内容")
 	}
-	completion, ok := run.CompleteFromReport(text, "剪贴板导入")
+	completion, ok, err := run.CompleteFromReport(text, "剪贴板导入")
+	if err != nil {
+		return "", err
+	}
 	if !ok {
 		return "", errors.New("剪贴板里没有以「## 问题分析」开头的回报")
 	}
@@ -685,7 +692,10 @@ func (s *Service) trackResult(req DispatchRequest, run *Run, callback *callbackS
 			if !injected {
 				message = "任务未成功注入客户端且未出现 result.md。"
 			}
-			run.Finish("timeout", message, "", false, time.Now())
+			if err := run.Finish("timeout", message, "", false, time.Now()); err != nil {
+				finish("error", "运行超时状态未能保存："+err.Error())
+				return
+			}
 			finish("timeout", message)
 			return
 		case <-ticker.C:
@@ -702,7 +712,14 @@ func (s *Service) trackResult(req DispatchRequest, run *Run, callback *callbackS
 			if !ok {
 				continue
 			}
-			completion, _ := run.CompleteFromReport(report, "result.md")
+			completion, completed, err := run.CompleteFromReport(report, "result.md")
+			if err != nil {
+				finish("error", "结果已读取，但运行记录保存失败："+err.Error())
+				return
+			}
+			if !completed {
+				continue
+			}
 			finish("done", "已在 result.md 收到回报（完成程度："+completion+"）")
 			return
 		}

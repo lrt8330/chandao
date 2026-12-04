@@ -91,9 +91,20 @@ func (cs *callbackServer) handleEvent(w http.ResponseWriter, r *http.Request) {
 			text = event.Message
 		}
 		// 无论回报是否带正式标记，都把内容落进 result.md，保证 run 目录自洽。
-		if _, ok := cs.run.CompleteFromReport(text, "回传 API"); !ok {
-			_ = cs.run.WriteResult(text)
-			cs.run.Finish("done", message, event.Completion, true, now)
+		_, completed, err := cs.run.CompleteFromReport(text, "回传 API")
+		if err != nil {
+			http.Error(w, "failed to persist agent result", http.StatusInternalServerError)
+			return
+		}
+		if !completed {
+			if err := cs.run.WriteResult(text); err != nil {
+				http.Error(w, "failed to persist agent result", http.StatusInternalServerError)
+				return
+			}
+			if err := cs.run.Finish("done", message, event.Completion, true, now); err != nil {
+				http.Error(w, "failed to persist agent status", http.StatusInternalServerError)
+				return
+			}
 		}
 	default:
 		_ = cs.run.Event(now, event.Type, message)

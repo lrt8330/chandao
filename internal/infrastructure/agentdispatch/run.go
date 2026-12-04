@@ -119,68 +119,88 @@ func (r *Run) WriteResult(text string) error {
 // CompleteFromReport 把一段回报文本（剪贴板导入或回传 API）记为完成：
 // 写入 result.md、更新 status 并追加事件。已完成的 run 保持原状。
 // 返回解析出的完成程度；文本没有正式回报标记时返回 false 且不动状态。
-func (r *Run) CompleteFromReport(text, source string) (string, bool) {
+func (r *Run) CompleteFromReport(text, source string) (string, bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.finished {
-		return r.status.Completion, true
+		return r.status.Completion, true, nil
 	}
 	report, ok := ExtractReport(text)
 	if !ok {
-		return "", false
+		return "", false, nil
 	}
 	if err := os.WriteFile(r.ResultPath(), []byte(report), 0o644); err != nil {
-		return "", false
+		return "", false, fmt.Errorf("write agent result: %w", err)
 	}
 	completion := parseCompletion(report)
 	now := time.Now()
-	r.status.Status = "done"
-	r.status.Message = "已收到回报（来源：" + source + "）。"
-	r.status.Completion = completion
-	r.status.ResultFound = true
-	r.status.Suggest = parseSuggestAction(report)
-	r.status.ItemKey, r.status.ItemType, r.status.ItemID = r.itemFields()
-	r.status.FinishedAt = now
+	next := r.status
+	next.Status = "done"
+	next.Message = "已收到回报（来源：" + source + "）。"
+	next.Completion = completion
+	next.ResultFound = true
+	next.Suggest = parseSuggestAction(report)
+	next.ItemKey, next.ItemType, next.ItemID = r.itemFields()
+	next.FinishedAt = now
+	if err := r.appendEvent(now, "done", next.Message); err != nil {
+		return "", false, fmt.Errorf("record completed agent result: %w", err)
+	}
+	if err := r.saveStatusValueLocked(next); err != nil {
+		return "", false, fmt.Errorf("save completed agent status: %w", err)
+	}
+	r.status = next
 	r.finished = true
-	_ = r.appendEvent(now, "done", r.status.Message)
-	_ = r.saveStatusLocked()
-	return completion, true
+	return completion, true, nil
 }
 
-// MarkInjected / MarkDegraded / Finish 更新 status.json。
-func (r *Run) MarkInjected(message string) {
-	r.transition("injected", message)
+// MarkInjected / MarkDegraded 更新 status.json。
+func (r *Run) MarkInjected(message string) error {
+	return r.transition("injected", message)
 }
 
-func (r *Run) MarkDegraded(message string) {
-	r.transition("degraded", message)
+func (r *Run) MarkDegraded(message string) error {
+	return r.transition("degraded", message)
 }
 
 // Finish 在发现 result.md、回传 API 或超时时收尾；已完成则保持原状。
-func (r *Run) Finish(status, message, completion string, resultFound bool, at time.Time) {
-	r.mu.Lock()
-	if r.finished {
-		r.mu.Unlock()
-		return
-	}
-	r.finished = true
-	r.status.Status = status
-	r.status.Message = message
-	r.status.Completion = completion
-	r.status.ResultFound = resultFound
-	r.status.FinishedAt = at
-	_ = r.appendEvent(at, status, message)
-	r.saveStatusLocked()
-	r.mu.Unlock()
-}
-
-func (r *Run) transition(status, message string) {
+func (r *Run) Finish(status, message, completion string, resultFound bool, at time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.status.Status = status
-	r.status.Message = message
-	_ = r.appendEvent(time.Now(), status, message)
-	r.saveStatusLocked()
+	if r.finished {
+		return nil
+	}
+	next := r.status
+	next.Status = status
+	next.Message = message
+	next.Completion = completion
+	next.ResultFound = resultFound
+	next.FinishedAt = at
+	if err := r.appendEvent(at, status, message); err != nil {
+		return fmt.Errorf("record agent run finish: %w", err)
+	}
+	if err := r.saveStatusValueLocked(next); err != nil {
+		return fmt.Errorf("save agent run finish: %w", err)
+	}
+	r.status = next
+	r.finished = true
+	return nil
+}
+
+func (r *Run) transition(status, message string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	next := r.status
+	next.Status = status
+	next.Message = message
+	now := time.Now()
+	if err := r.appendEvent(now, status, message); err != nil {
+		return fmt.Errorf("record agent run transition: %w", err)
+	}
+	if err := r.saveStatusValueLocked(next); err != nil {
+		return fmt.Errorf("save agent run transition: %w", err)
+	}
+	r.status = next
+	return nil
 }
 
 func (r *Run) saveStatus() error {
@@ -190,7 +210,11 @@ func (r *Run) saveStatus() error {
 }
 
 func (r *Run) saveStatusLocked() error {
-	data, err := json.MarshalIndent(r.status, "", "  ")
+	return r.saveStatusValueLocked(r.status)
+}
+
+func (r *Run) saveStatusValueLocked(status runStatus) error {
+	data, err := json.MarshalIndent(status, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -312,12 +336,24 @@ func CreateExternalRun(root, itemKey, source, result string) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
-	_ = run.WritePrompt("# 外部智能体来源\n\n来源：" + source + "\n事项：" + itemKey + "\n本运行由 MCP/外部通道上报，无注入提示词。\n")
-	_ = run.Event(now, source+"-start", "外部来源开始")
-	if _, ok := run.CompleteFromReport(result, source); !ok {
+	if err := run.WritePrompt("# 外部智能体来源\n\n来源：" + source + "\n事项：" + itemKey + "\n本运行由 MCP/外部通道上报，无注入提示词。\n"); err != nil {
+		return nil, fmt.Errorf("write external run prompt: %w", err)
+	}
+	if err := run.Event(now, source+"-start", "外部来源开始"); err != nil {
+		return nil, fmt.Errorf("record external run start: %w", err)
+	}
+	_, completed, err := run.CompleteFromReport(result, source)
+	if err != nil {
+		return nil, err
+	}
+	if !completed {
 		// 回报没有正式标记时也接受：原文落盘并收尾。
-		_ = run.WriteResult(result)
-		run.Finish("done", "已收到外部回报（来源："+source+"）。", parseCompletion(result), true, time.Now())
+		if err := run.WriteResult(result); err != nil {
+			return nil, fmt.Errorf("write external run result: %w", err)
+		}
+		if err := run.Finish("done", "已收到外部回报（来源："+source+"）。", parseCompletion(result), true, time.Now()); err != nil {
+			return nil, err
+		}
 	}
 	return run, nil
 }

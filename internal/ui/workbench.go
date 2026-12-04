@@ -485,6 +485,14 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					if loading() {
 						return loadingState(cx)
 					}
+					clearFilters := filter.Get() != itemFilterAll || changesOnly.Get() || browse.query.Get() != "" || browse.project.Get() != ""
+					clear := func() {
+						filter.Set(itemFilterAll)
+						changesOnly.Set(false)
+						browse.draft.Set("")
+						browse.query.Set("")
+						browse.project.Set("")
+					}
 					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter, CornerRadius: 10}, StyleFunc: func() core.Style {
 						return core.Style{
 							Background:  colors.Inset(),
@@ -494,6 +502,9 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					}, Children: []core.Node{
 						illustration("empty-list-art", inboxAtRest, 162, 105),
 						core.Text{ContentFunc: emptyMessage, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{When: func() bool { return clearFilters }, Then: func(*core.Scope) core.Node {
+							return ui.Button{Text: "清除全部筛选", TestID: "clear-all-filters", Variant: ui.ButtonOutline, OnPress: clear}
+						}},
 					}}
 				}),
 				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0)},
@@ -906,15 +917,15 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 		return "上次刷新 " + value.Local().Format("2006-01-02 15:04")
 	}
 
-	headerActions := []core.Node{}
+	workspaceActions := []core.Node{}
 	if !props.data().NeedsLogin {
-		headerActions = append(headerActions, ui.Button{
+		workspaceActions = append(workspaceActions, ui.Button{
 			Text: "我的", TestID: "open-my", Variant: ui.ButtonOutline,
 			Icon: lucide.LayoutDashboard, OnPress: openMyDashboard,
 		})
 	}
 	if props.NotifyHistory != nil {
-		headerActions = append(headerActions,
+		workspaceActions = append(workspaceActions,
 			ui.Button{
 				Text: "报表", TestID: "open-report", Variant: ui.ButtonOutline,
 				Icon: lucide.ChartLine, OnPress: func() {
@@ -923,23 +934,14 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 					}
 				},
 			},
-			ui.Button{
-				Text: "通知", TestID: "open-notify-history", Variant: ui.ButtonOutline,
-				Icon: lucide.Bell, OnPress: func() { notifyHistoryOpen.Set(true) },
-			})
+		)
 	}
-	if props.OnLoadLogs != nil {
-		headerActions = append(headerActions, ui.Button{
-			Text: "日志", TestID: "open-logs", Variant: ui.ButtonOutline,
-			Icon: lucide.ScrollText, OnPress: func() { logsOpen.Set(true) },
-		})
-	}
-	headerActions = append(headerActions, ui.Button{
+	activityActions := []core.Node{ui.Button{
 		Text: "智能体", TestID: "open-agent-runs", Variant: ui.ButtonOutline,
 		Icon: lucide.Bot, OnPress: func() { agentRunsOpen.Set(true) },
-	})
+	}}
 	if props.OnStartCLIFlow != nil {
-		headerActions = append(headerActions, ui.Button{
+		activityActions = append(activityActions, ui.Button{
 			Text: "CLI 流程", TestID: "open-cli-flows", Variant: ui.ButtonOutline,
 			Icon: lucide.Activity,
 			TextFunc: func() string {
@@ -955,6 +957,19 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 				return "CLI 流程"
 			},
 			OnPress: func() { cliFlowsOpen.Set(true) },
+		})
+	}
+	systemActions := []core.Node{}
+	if props.NotifyHistory != nil {
+		systemActions = append(systemActions, ui.Button{
+			Text: "通知", TestID: "open-notify-history", Variant: ui.ButtonOutline,
+			Icon: lucide.Bell, OnPress: func() { notifyHistoryOpen.Set(true) },
+		})
+	}
+	if props.OnLoadLogs != nil {
+		systemActions = append(systemActions, ui.Button{
+			Text: "日志", TestID: "open-logs", Variant: ui.ButtonOutline,
+			Icon: lucide.ScrollText, OnPress: func() { logsOpen.Set(true) },
 		})
 	}
 	settings := ui.Button{
@@ -996,10 +1011,27 @@ func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyH
 					core.Text{ContentFunc: lastSuccess, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 				}},
 			}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: append([]core.Node{
-				settings,
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
+				workbenchToolGroup(cx, "工作区", workspaceActions),
+				workbenchToolGroup(cx, "处理", activityActions),
+				workbenchToolGroup(cx, "系统", append(systemActions, settings)),
 				refresh,
-			}, headerActions...)},
+			}},
+		},
+	}
+}
+
+func workbenchToolGroup(cx *core.Scope, label string, actions []core.Node) core.Node {
+	if len(actions) == 0 {
+		return core.View{}
+	}
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap, Padding: core.Symmetric(4, 6), BorderWidth: 1, CornerRadius: 10, FlexShrink: 1},
+		StyleFunc: func() core.Style { return core.Style{Background: colors.Inset(), BorderColor: colors.Border()} },
+		Children: []core.Node{
+			core.Text{Content: label, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Muted)},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Wrap: core.Wrap}, Children: actions},
 		},
 	}
 }

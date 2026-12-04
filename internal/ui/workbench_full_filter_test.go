@@ -283,6 +283,47 @@ func TestSearchFullLoadFailureCanBeRetried(t *testing.T) {
 	}
 }
 
+func TestEmptyFilteredListCanClearAllFilters(t *testing.T) {
+	item := domain.Item{ID: "7", Type: domain.ItemTask, Title: "可见任务", Project: "示例项目", Status: "wait"}
+	var app *nsgotest.App
+	var data *core.Signal[WorkbenchData]
+	app = nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{
+			Connected: true,
+			Totals:    map[domain.ItemType]int{domain.ItemTask: 1},
+			Total:     1,
+		}, nil)
+		return Workbench(cx, WorkbenchProps{
+			DataFunc: data.Get,
+			OnLoadPage: func(_ domain.ItemType, page, size int, done func([]domain.Item, int, string)) {
+				next := data.Get()
+				next.Items = []domain.Item{item}
+				next.Page, next.PageSize = page, size
+				next.PageLoading = false
+				next.Total = 1
+				data.Set(next)
+				done([]domain.Item{item}, 1, "")
+			},
+			OnLoadAll: func() {
+				next := data.Get()
+				next.AllItems = []domain.Item{item}
+				next.AllLoaded = true
+				next.AllLoading = false
+				data.Set(next)
+			},
+		})
+	}, workbenchTestOptions()...)
+	app.Settle()
+	app.Type("id:local-query", "不存在的事项")
+	app.Press("id:local-search")
+	app.Settle()
+	app.Find("id:empty-state")
+	app.Press("id:clear-all-filters")
+	app.Settle()
+	app.Find("text:1 条记录")
+	app.Find("label:可见任务")
+}
+
 func TestSortItemsForListOrdersByTypeThenNewestID(t *testing.T) {
 	items := []domain.Item{
 		{ID: "9", Type: domain.ItemTask},

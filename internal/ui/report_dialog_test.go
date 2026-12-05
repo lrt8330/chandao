@@ -37,7 +37,7 @@ func TestReportWindowShowsTrendAndEvents(t *testing.T) {
 	}
 
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return reportWindowBody(cx, store, func() {})
+		return reportBody(cx, store)
 	}, nsgotest.Size(960, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Locale: "zh-CN"}))
 
 	app.Find("id:report")

@@ -100,10 +100,10 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 - 全量和增量扫描可使用没有分页总数的已验证列表。仅提供按产品查询的 Bug 或需求 API 时，在扫描预算内分产品读取并过滤指派人，日常轮询和翻页仍走网页。
 - 同一类两条读取通道都失败时，本轮返回错误，控制器保留上次成功基线。后续读取仍会使用已验证的 API。
 - 「我的工作」、概览统计和完整详情采用各自的网页口径。写操作继续独立判断路由。
-- 「我的」窗口的 Bug 列表保留已解决的 Bug：它们被指回创建者验证，禅道把它们计入
+- 「我的」页的 Bug 列表保留已解决的 Bug：它们被指回创建者验证，禅道把它们计入
   「待处理」数量，列表条数才和概览卡对得上。列表行里没有现成项目名（只有产品/
   项目编号）时先写「产品 #12」占位，网关再用 API 的产品/项目目录换成真实名称。
-- 「我的」窗口的三类列表按页读到 `recTotal` 为止（「我的工作」轮询也用它）。
+- 「我的」页的三类列表按页读到 `recTotal` 为止（「我的工作」轮询也用它）。
   路由是 `my::work($mode, $browseType, $param, $orderBy, $recTotal, $recPerPage,
   $pageID)`：企业版写成 `my-work-{mode}-assignedTo-0-id_desc-{recTotal}-{recPerPage}-
   {pageID}.html`（两种写法都试，按类别记住能解析出列表的那一种），普通版按名字
@@ -116,7 +116,7 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
   分别试）或 `index.php?m=my&f=story&browseType=reviewBy&…`，用需求的列表
   解析器，写法与总数记在单独的键上。**尚未实机验证**：列表的表格与列、评审
   表单（`story-review-{需求}-{来源}-{需求类型}.html`）都要先抓真实页面核对；
-  解析失败时窗口给出重试，应用日志里是「待我评审列表读取失败」。
+  解析失败时页面给出重试，应用日志里是「待我评审列表读取失败」。
 - API 说某类首页为空、网页复核又失败时，通道仍按 API 的空结果继续轮询，复核失败的
   原因写入应用日志（`API 报告 bug 首页为空，网页复核失败: …`）。
 - API 动作路由不存在或不是 POST-only → 只有该动作改用网页表单；明确拒绝
@@ -341,7 +341,7 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
    解决 / 关闭 / 激活，需求的 提交评审 / 评审 / 指派 / 关闭 / 激活 / 变更；
    重点看企业版的 `task-assignTo-{执行}-{任务}.html`、
    `story-review-{需求}-{来源}-{类型}.html` 是否按详情页链接提交
-2. **普通版「我的」窗口**：`index.php?m=my&f=work&mode=…` 路由下三类列表
+2. **普通版「我的」页**：`index.php?m=my&f=work&mode=…` 路由下三类列表
    是否都能读出，并且按页读到 `recTotal`（超过 20 条时最后一页不丢）
 3. **待我评审**：`my-story-reviewBy-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html`
    列表能否解析；评审表单字段与提交
@@ -364,7 +364,7 @@ go run ./cmd/zentaoctl -base http://192.168.2.225/biz/ \
 ```
 
 工具会：登录 → 抓取任务/Bug/需求三个指派列表首页（企业版两种伪静态写法逐个抓，
-分别存为 `my-bug.html`、`my-bug-2.html`）与「我的」窗口用的
+分别存为 `my-bug.html`、`my-bug-2.html`）与「我的」页用的
 `my-work-{task|bug|story}.html` → 用仓库解析器即时解析 → 存原始页面到
 `testdata/live/` → 逐项报告 ✓/✗（解析失败时输出原始错误，应用界面只会显示
 归类后的固定文案）。
@@ -408,10 +408,10 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
   对象不支持或页面结构变化）；先确认该事项在网页端可以评论，再对照
   `zentao/comment.go` 的选择器调整。
 - **某一类一直是 0 条（或数量明显偏多）而界面不报错**：先在禅道网页端打开
-  `/biz/my-work-{task|bug|story}.html`（「我的」窗口读的就是它）核对数量。两者对
+  `/biz/my-work-{task|bug|story}.html`（「我的」页读的就是它）核对数量。两者对
   不上，多半是指派列表的伪静态路径写法与服务端的形参表对不上：看应用日志里有没有
   `网页复核失败` / `刷新失败`，再跑 `zentaoctl` 确认两种写法各自返回了什么。
-- **「我的」窗口列表提示「网络连接异常或禅道暂时不可用」**：界面文案是按错误
+- **「我的」页列表提示「网络连接异常或禅道暂时不可用」**：界面文案是按错误
   类别给的固定文案，禅道网页能打开时更可能是列表页解析失败，真实原因在应用
   日志的 `我的列表读取失败` 一行里。
 - **附件下载失败**：仅支持详情页里的同源 URL，单文件上限 20 MiB；单个失败
@@ -430,7 +430,7 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 附件下载 | `internal/infrastructure/zentao/comment.go`（DownloadAttachment）、`internal/infrastructure/agentdispatch/attachments.go` |
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
-| 待我评审窗口 | `internal/ui/review_window.go`、`runtime.go`（loadReviewItems） |
+| 待我评审页 | `internal/ui/review_panel.go`、`runtime.go`（loadReviewItems） |
 | 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
 | MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
 | 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |

@@ -11,7 +11,6 @@ func TestCommandPaletteOpensAndRunsCommands(t *testing.T) {
 	refreshed := false
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true}}
 	props.OnRefresh = func() { refreshed = true }
-	props.OnOpenReport = func() { t.Fatal("report must not open in this test") }
 
 	app := startWorkbench(t, props)
 
@@ -22,7 +21,7 @@ func TestCommandPaletteOpensAndRunsCommands(t *testing.T) {
 	app.Settle()
 	app.Find("id:command-palette")
 	app.Find(`id:command-palette >> text:"立即刷新"`)
-	app.Find(`id:command-palette >> text:"打开报表"`)
+	app.Find(`id:command-palette >> text:"查看报表"`)
 	app.Find(`id:command-palette >> text:"仅看本轮变化"`)
 
 	// Return 执行高亮的首项（操作组的立即刷新）。

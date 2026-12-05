@@ -6,17 +6,11 @@ import (
 	"chandao/zentaotray/internal/domain"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-const (
-	reviewWindowWidth  = 1100
-	reviewWindowHeight = 760
-)
-
-// ReviewCallbacks 是「待我评审」窗口用到的主工作台能力：读详情与操作页、
+// ReviewCallbacks 是「待我评审」页用到的主工作台能力：读详情与操作页、
 // 提交操作、写备注、交给桌面智能体、在浏览器打开。操作页链接（pagePath）
 // 原样透传，任务指派、需求的评审这类地址才拼得对。
 type ReviewCallbacks struct {
@@ -29,47 +23,9 @@ type ReviewCallbacks struct {
 	OpenURL        func(string)
 }
 
-// ReviewWindow 是「待我评审」的独立窗口：列出等我评审的需求，选中后详情里
-// 直接评审。禅道操作、备注与主工作台走同一套表单与回调。
-type ReviewWindow struct {
-	cx        *core.Scope
-	window    *desktop.Window
-	loadItems func(done func([]domain.Item, string))
-	callbacks ReviewCallbacks
-}
-
-func NewReviewWindow(cx *core.Scope, loadItems func(done func([]domain.Item, string)), callbacks ReviewCallbacks) *ReviewWindow {
-	return &ReviewWindow{cx: cx, loadItems: loadItems, callbacks: callbacks}
-}
-
-func (w *ReviewWindow) Close() {
-	if w == nil {
-		return
-	}
-	if w.window != nil && !w.window.Closed() {
-		w.window.Close()
-	}
-	w.window = nil
-}
-
-func (w *ReviewWindow) Open() {
-	if w == nil {
-		return
-	}
-	if w.window != nil && !w.window.Closed() {
-		w.window.Show()
-		w.window.Focus()
-		return
-	}
-	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
-		Key: "story-review", Title: "待我评审 · 禅道助手", Width: reviewWindowWidth, Height: reviewWindowHeight,
-	}, func(cx *core.Scope) core.Node {
-		return WindowChrome(cx, "待我评审 · 禅道助手", reviewWindowBody(cx, w.loadItems, w.callbacks))
-	})
-}
-
-// reviewWindowBody 是「待我评审」窗口的内容：说明行、列表与带禅道操作的详情。
-func reviewWindowBody(cx *core.Scope, loadItems func(func([]domain.Item, string)), callbacks ReviewCallbacks) core.Node {
+// reviewBody 是「待我评审」页：说明行、列表与带禅道操作的详情。内边距与
+// 背景由右侧内容区提供，每次进入这一页时重新读列表。
+func reviewBody(cx *core.Scope, loadItems func(func([]domain.Item, string)), callbacks ReviewCallbacks) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	toaster := ui.NewToaster(cx)
@@ -151,18 +107,8 @@ func reviewWindowBody(cx *core.Scope, loadItems func(func([]domain.Item, string)
 		})
 	}
 	return core.View{
-		TestID: "review-window",
-		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(24), Gap: 16},
-		StyleFunc: func() core.Style {
-			return core.Style{
-				Background: colors.Background(),
-				Gradients: []core.Gradient{core.LinearGradient(180,
-					core.RGBA(accent, 0.05),
-					core.RGBA(surfaceWhite, 0),
-					core.RGBA(surfaceWhite, 0),
-				)},
-			}
-		},
+		TestID: "review-panel",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 16},
 		Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
 				core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{

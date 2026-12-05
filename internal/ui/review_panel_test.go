@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// 「待我评审」窗口：列出等我评审的需求，选中后详情里给出评审等操作，操作
+// 「待我评审」页：列出等我评审的需求，选中后详情里给出评审等操作，操作
 // 页链接与提交走主工作台同一套回调；评审成功后列表重读，评审掉的需求移出。
 func TestReviewWindowListsAndReviewsStories(t *testing.T) {
 	stories := []domain.Item{
@@ -41,7 +41,7 @@ func TestReviewWindowListsAndReviewsStories(t *testing.T) {
 		OpenURL: func(string) {},
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return reviewWindowBody(cx, func(done func([]domain.Item, string)) {
+		return reviewBody(cx, func(done func([]domain.Item, string)) {
 			loads++
 			if loads > 1 {
 				// 评审成功后重读：2340 已经评审完，禅道把它移出了待我评审。
@@ -52,7 +52,7 @@ func TestReviewWindowListsAndReviewsStories(t *testing.T) {
 		}, callbacks)
 	}, workbenchTestOptions()...)
 
-	app.Find("id:review-window")
+	app.Find("id:review-panel")
 	app.Find("id:review-item-story-2340")
 	app.Find("id:review-item-story-2341")
 	if got := app.Find("id:review-count").Text; got != "共 2 条" {
@@ -97,7 +97,7 @@ func TestReviewWindowErrorRetryAndEmptyStates(t *testing.T) {
 	var calls int
 	callbacks := ReviewCallbacks{OpenURL: func(string) {}}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return reviewWindowBody(cx, func(done func([]domain.Item, string)) {
+		return reviewBody(cx, func(done func([]domain.Item, string)) {
 			calls++
 			switch calls {
 			case 1:
@@ -123,21 +123,16 @@ func TestReviewWindowErrorRetryAndEmptyStates(t *testing.T) {
 	app.Find("id:review-item-story-9")
 }
 
-// 登录后导航栏「工作台」分组里有「待我评审」入口；未登录时不出现。
+// 登录且配了读取回调时，导航栏「工作台」分组里才有「待我评审」；未登录时
+// 不出现。点击后右侧内容区的切换见 TestSidebarSwitchesRightPanel。
 func TestSidebarOffersReviewEntry(t *testing.T) {
-	opened := 0
-	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}, OnOpenReview: func() { opened++ }}
-	app := startWorkbench(t, props)
-	app.Find("id:open-review")
-	app.Press("id:open-review")
-	app.Settle()
-	if opened != 1 {
-		t.Fatalf("review window opened %d times, want 1", opened)
-	}
+	load := func(done func([]domain.Item, string)) { done(nil, "") }
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}, OnLoadReviewItems: load})
+	app.Find("id:nav-review")
 
-	signedOut := WorkbenchProps{Data: WorkbenchData{NeedsLogin: true}, OnOpenReview: func() {}}
+	signedOut := WorkbenchProps{Data: WorkbenchData{NeedsLogin: true}, OnLoadReviewItems: load}
 	app = startWorkbench(t, signedOut)
-	if app.Exists("id:open-review") {
+	if app.Exists("id:nav-review") {
 		t.Fatal("review entry offered before login")
 	}
 }

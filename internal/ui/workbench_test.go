@@ -731,7 +731,8 @@ func TestWorkbenchShellShowsSidebarHeaderAndStatus(t *testing.T) {
 			{Kind: domain.ChangeStatus},
 		},
 	}, OnRefresh: func() { refreshed = true }}
-	props.OnOpenMyDashboard = func() {}
+	props.OnLoadMyDashboard = func(func(domain.MyDashboard, string)) {}
+	props.OnLoadMyDashboardItems = func(domain.ItemType, func([]domain.Item, string)) {}
 	props.OnLoadLogs = func(func([]LogEntryView, string)) {}
 	app := startWorkbench(t, props)
 
@@ -760,7 +761,7 @@ func TestWorkbenchShellShowsSidebarHeaderAndStatus(t *testing.T) {
 			t.Errorf("section %q is not below %q", label, sections[i-1])
 		}
 	}
-	for _, id := range []string{"nav-assigned", "nav-changes", "open-my", "open-project-picker", "open-projects",
+	for _, id := range []string{"nav-assigned", "nav-changes", "nav-my", "open-project-picker", "open-projects",
 		"open-agent-runs", "open-logs", "open-settings"} {
 		app.Find("id:" + id)
 	}
@@ -2302,19 +2303,6 @@ func TestSettingsSendKeyOption(t *testing.T) {
 	app.Settle()
 	if saved.SendKey != "ctrl+enter" {
 		t.Fatalf("saved send key = %q, want ctrl+enter", saved.SendKey)
-	}
-}
-
-func TestWorkbenchMyDashboardButtonOpensWindow(t *testing.T) {
-	opened := 0
-	app := startWorkbench(t, WorkbenchProps{
-		Data:              WorkbenchData{Connected: true, Account: "tester", PollSeconds: 60},
-		OnOpenMyDashboard: func() { opened++ },
-	})
-	app.Press("id:open-my")
-	app.Settle()
-	if opened != 1 {
-		t.Fatalf("open-my callbacks = %d, want 1", opened)
 	}
 }
 

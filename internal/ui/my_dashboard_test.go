@@ -28,10 +28,10 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 		done(domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}, "")
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadItems, loadDetail, nil, nil, nil, nil)
+		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadItems, loadDetail, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 
-	app.Find("id:my-dashboard-window")
+	app.Find("id:my-dashboard")
 	app.Find("text:示例用户，中午好！")
 	if got := app.Find("id:my-task-count-value").Text; got != "1" {
 		t.Fatalf("task count = %q", got)
@@ -66,7 +66,7 @@ func TestMyDashboardIgnoresOlderResponses(t *testing.T) {
 	var summaryDone func(domain.MyDashboard, string)
 	var requests []func([]domain.Item, string)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) {
+		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) {
 			summaryDone = done
 		}, func(_ domain.ItemType, done func([]domain.Item, string)) {
 			requests = append(requests, done)
@@ -95,7 +95,7 @@ func TestMyDashboardIgnoresOlderResponses(t *testing.T) {
 func TestMyDashboardRetriesAndPagesLocally(t *testing.T) {
 	var summaryCalls, listCalls int
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardWindowBody(cx, func(done func(domain.MyDashboard, string)) {
+		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) {
 			summaryCalls++
 			if summaryCalls == 1 {
 				done(domain.MyDashboard{}, "概览读取超时")

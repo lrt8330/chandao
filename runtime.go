@@ -44,23 +44,20 @@ type workbenchRuntime struct {
 	// cliFlows 保存 CLI 自动处理的记录与单并发状态。
 	cliFlows   *cliFlowState
 	showWindow func()
-	// viewSession selects which account's history and report window the
-	// workbench mounts. It is written only from the UI goroutine.
+	// viewSession selects which account's history the workbench mounts. It is
+	// written only from the UI goroutine.
 	viewSession *core.Signal[*accountSession]
 	popups      *ui.MessagePopupManager
-	report      *ui.ReportWindow
 	credentials application.CredentialStore
 	dataDir     string
 	baseURL     string
 	edition     string
 
-	agent        *agentdispatch.Service
-	latestRun    *agentdispatch.Run
-	runsMu       sync.Mutex
-	log          *applog.Logger
-	lockRelease  func()
-	myWindow     *ui.MyDashboardWindow
-	reviewWindow *ui.ReviewWindow
+	agent       *agentdispatch.Service
+	latestRun   *agentdispatch.Run
+	runsMu      sync.Mutex
+	log         *applog.Logger
+	lockRelease func()
 
 	localAPI *localapi.Server
 
@@ -126,11 +123,6 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 			r.log.Infof("窗口边框保持系统默认：当前系统不支持自定义边框色（HRESULT=0x%X，需 Windows 11）", hr)
 		}
 	}()
-	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardItems, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
-	r.reviewWindow = ui.NewReviewWindow(cx, r.loadReviewItems, ui.ReviewCallbacks{
-		LoadDetail: r.loadItemDetail, LoadImage: r.loadImage, LoadActionForm: r.loadItemActionForm,
-		RunAction: r.runItemAction, AddComment: r.addItemComment, DispatchAgent: r.dispatchAgent, OpenURL: r.openURL,
-	})
 	return r
 }
 
@@ -143,21 +135,6 @@ func (r *workbenchRuntime) guardPanic(scope string) {
 	r.cx.Post(func() {
 		r.postError("后台任务异常，已记录日志。", false)
 	})
-}
-
-// openMyDashboard shows the independent /my overview window.
-func (r *workbenchRuntime) openMyDashboard() {
-	if r.myWindow != nil {
-		r.myWindow.Open()
-	}
-}
-
-// openReview 打开「待我评审」的独立窗口。
-func (r *workbenchRuntime) openReview() {
-	if r.reviewWindow == nil || r.data.Get().NeedsLogin {
-		return
-	}
-	r.reviewWindow.Open()
 }
 
 // loadReviewItems 读取「待我评审」的需求（my::story 的 reviewBy 浏览方式），
@@ -207,8 +184,8 @@ func (r *workbenchRuntime) loadReviewItems(done func([]domain.Item, string)) {
 	}()
 }
 
-// loadDashboardItems loads one clickable /my-work list for the my-dashboard
-// window without touching the main workbench's page state.
+// loadDashboardItems 读取「我的」里某一类的列表（/my-work），每次进入「我的」
+// 页或切换页签时调用，不动主工作台的列表分页状态。
 func (r *workbenchRuntime) loadDashboardItems(kind domain.ItemType, done func([]domain.Item, string)) {
 	if done == nil {
 		return
@@ -251,8 +228,7 @@ func (r *workbenchRuntime) loadDashboardItems(kind domain.ItemType, done func([]
 	}()
 }
 
-// openReport 打开独立报表窗体；重复打开时只显示并聚焦已有窗体。
-// loadDashboard reads /my on demand for the native overview dialog.
+// loadDashboard 按需读取 /my 概览，每次进入「我的」页时调用。
 func (r *workbenchRuntime) loadDashboard(done func(domain.MyDashboard, string)) {
 	if done == nil {
 		return
@@ -289,12 +265,6 @@ func (r *workbenchRuntime) loadDashboard(done func(domain.MyDashboard, string)) 
 			done(dashboard, "")
 		})
 	}()
-}
-
-func (r *workbenchRuntime) openReport() {
-	if r.report != nil && !r.data.Get().NeedsLogin {
-		r.report.Open()
-	}
 }
 
 // runItemAction 在后台对一条事项执行生命周期操作（开始/完成/解决/关闭
@@ -791,16 +761,6 @@ func (r *workbenchRuntime) stop() {
 // clearSessionView drops windows, timers, and the selected row that belonged
 // to the previous account. Call on the UI goroutine only.
 func (r *workbenchRuntime) clearSessionView() {
-	if r.myWindow != nil {
-		r.myWindow.Close()
-	}
-	if r.reviewWindow != nil {
-		r.reviewWindow.Close()
-	}
-	if r.report != nil {
-		r.report.Close()
-		r.report = nil
-	}
 	if r.popups != nil {
 		r.popups.Dispose()
 		r.popups = nil
@@ -1044,9 +1004,6 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 					}
 				}()
 			})
-			if s.history != nil {
-				r.report = ui.NewReportWindow(r.cx, s.history)
-			}
 			next := applyRefresh(ui.WorkbenchData{BaseURL: r.baseURL, Edition: r.edition, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
 			next.SyncMode = s.syncMode()
 			next.Items = nil

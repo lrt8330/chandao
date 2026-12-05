@@ -140,17 +140,21 @@ type WorkbenchProps struct {
 	OnRefresh  func()
 	OnLoadPage func(kind domain.ItemType, page, pageSize int, done func(items []domain.Item, total int, errMessage string))
 	// OnLoadAll 在按页模式下按需拉取全部未完成指派，供项目/搜索跨页筛选。
-	OnLoadAll    func()
-	OnOpenURL    func(string)
-	OnLogin      func(account, password string)
-	OnBaseURL    func(baseURL string, done func(errorMessage string))
-	OnEdition    func(edition string, done func(errorMessage string))
-	OnSettings   func(pollSeconds int, notificationsEnabled bool, popupSeconds int)
-	OnOpenReport func()
-	// OnOpenMyDashboard opens the independent native /my overview window.
-	OnOpenMyDashboard func()
-	// OnOpenReview 打开「待我评审」的独立窗口（等我评审的需求，可在详情里评审）。
-	OnOpenReview func()
+	OnLoadAll  func()
+	OnOpenURL  func(string)
+	OnLogin    func(account, password string)
+	OnBaseURL  func(baseURL string, done func(errorMessage string))
+	OnEdition  func(edition string, done func(errorMessage string))
+	OnSettings func(pollSeconds int, notificationsEnabled bool, popupSeconds int)
+	// 右侧内容区按左侧导航切换：「全部指派 / 本轮变化 / 其它 / 项目」是指派
+	// 列表的不同范围，另外三页的数据由下面三个回调读取；回调为空时导航栏
+	// 里不出现对应的入口。
+	// OnLoadReviewItems 读取「待我评审」：等我评审的需求。
+	OnLoadReviewItems func(done func([]domain.Item, string))
+	// OnLoadMyDashboard 读取「我的」概览；OnLoadMyDashboardItems 读取「我的」
+	// 里某一类的列表（我的任务 / 研发需求 / Bug）。
+	OnLoadMyDashboard      func(done func(domain.MyDashboard, string))
+	OnLoadMyDashboardItems func(kind domain.ItemType, done func([]domain.Item, string))
 	// OnOpenItemByID 按类型和编号打开一条不在已加载列表里的事项：搜索框里
 	// 写的是 bug:108 这类精确编号、而列表里没有它时，从空状态直接打开。
 	// done 在 UI 线程带回事项（标题、状态码、地址取自详情页）或错误文案。

@@ -8,8 +8,9 @@ import (
 )
 
 // commandDialog 是 Ctrl+K 命令面板：把工作台的全部动作收进一个可搜索
-// 的快速入口。条目分组展示，选中即执行并关闭。
-func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, changesOnly, othersOnly, open *core.Signal[bool]) core.Node {
+// 的快速入口。条目分组展示，选中即执行并关闭。导航类的条目改的是右侧
+// 内容区的当前页（panel）。
+func commandDialog(cx *core.Scope, props WorkbenchProps, panel *core.Signal[workbenchPanel], settingsOpen, notifyHistoryOpen, changesOnly, othersOnly, open *core.Signal[bool]) core.Node {
 	items := func() []base.CommandItem {
 		refresh := base.CommandItem{
 			ID: "refresh", Label: "立即刷新", Group: "操作",
@@ -21,8 +22,8 @@ func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHis
 		}
 		list := []base.CommandItem{
 			refresh,
-			{ID: "report", Label: "打开报表", Group: "导航",
-				Description: "趋势与事件明细（独立窗体）", Icon: lucide.ChartLine()},
+			{ID: "report", Label: "查看报表", Group: "导航",
+				Description: "趋势与事件明细", Icon: lucide.ChartLine()},
 			{ID: "history", Label: "通知历史", Group: "导航",
 				Description: "最近已通知的变化记录", Icon: lucide.Bell()},
 			{ID: "settings", Label: "设置", Group: "导航",
@@ -51,17 +52,20 @@ func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHis
 				props.OnRefresh()
 			}
 		case "report":
-			if props.OnOpenReport != nil {
-				props.OnOpenReport()
+			// 没有历史库时报表页没有数据可读，导航栏里也不给它入口。
+			if props.NotifyHistory != nil {
+				panel.Set(panelReport)
 			}
 		case "history":
 			notifyHistoryOpen.Set(true)
 		case "settings":
 			settingsOpen.Set(true)
 		case "changes-only":
+			panel.Set(panelList)
 			othersOnly.Set(false)
 			changesOnly.Set(!changesOnly.Get())
 		case "others":
+			panel.Set(panelList)
 			// 「其它」与「本轮变化」互斥，进去时项目筛选由工作台清掉。
 			if othersOnly.Get() {
 				othersOnly.Set(false)

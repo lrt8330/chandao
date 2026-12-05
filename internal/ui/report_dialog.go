@@ -9,66 +9,17 @@ import (
 
 	"chandao/zentaotray/internal/infrastructure/notifyhistory"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
 const (
-	reportWindowWidth  = 760
-	reportWindowHeight = 680
-
 	reportChartWidth  = 600
 	reportChartHeight = 220
 	reportMaxPoints   = 200
 	reportMaxDays     = 14
 	reportMaxEvents   = 100
 )
-
-// ReportWindow 是独立窗体承载的报表：生命周期不受主窗口控制，重复打开
-// 时只显示并聚焦已存在的窗体。
-type ReportWindow struct {
-	cx     *core.Scope
-	store  *notifyhistory.Store
-	window *desktop.Window
-}
-
-func NewReportWindow(cx *core.Scope, store *notifyhistory.Store) *ReportWindow {
-	return &ReportWindow{cx: cx, store: store}
-}
-
-// Close 关闭报表窗体（切换账号时丢弃旧账号的数据视图）。
-func (w *ReportWindow) Close() {
-	if w == nil {
-		return
-	}
-	if w.window != nil && !w.window.Closed() {
-		w.window.Close()
-	}
-	w.window = nil
-}
-
-// Open 显示报表窗体：不存在则创建，已存在则显示并聚焦。Key 机制保证
-// 同一时刻只有一个报表窗体。
-func (w *ReportWindow) Open() {
-	if w.window != nil && !w.window.Closed() {
-		w.window.Show()
-		w.window.Focus()
-		return
-	}
-	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
-		Key:    "report",
-		Title:  "报表 · 禅道助手",
-		Width:  reportWindowWidth,
-		Height: reportWindowHeight,
-	}, func(windowCx *core.Scope) core.Node {
-		return WindowChrome(windowCx, "报表 · 禅道助手", reportWindowBody(windowCx, w.store, func() {
-			if w.window != nil {
-				w.window.Close()
-			}
-		}))
-	})
-}
 
 type reportRange string
 
@@ -104,9 +55,9 @@ func (r reportRange) label() string {
 	return "全部"
 }
 
-// reportWindowBody 是报表窗体的全部内容：标题行、工具行、趋势卡、变化
-// 统计卡与事件明细卡。加载在组件构建与范围/类型/关键字变化时执行。
-func reportWindowBody(cx *core.Scope, store *notifyhistory.Store, onClose func()) core.Node {
+// reportBody 是「报表」页的全部内容：标题行、工具行、趋势卡、变化统计卡
+// 与事件明细卡。加载在进入这一页与范围/类型/关键字变化时执行。
+func reportBody(cx *core.Scope, store *notifyhistory.Store) core.Node {
 	useWorkbenchTheme(cx)
 	rangeSignal := core.NewSignal(cx, reportRange7)
 	// 比较内容而非只比条数：不同筛选可能返回同样多的行，只比长度会把
@@ -159,7 +110,7 @@ func reportWindowBody(cx *core.Scope, store *notifyhistory.Store, onClose func()
 		kindFilter.Set(kind)
 		load()
 	}
-	// 组件随窗体挂载构建：无条件加载一次，保证打开时数据是最新的。
+	// 每次进入这一页都构建一次：无条件加载，保证看到的数据是最新的。
 	load()
 
 	return core.View{
@@ -167,9 +118,8 @@ func reportWindowBody(cx *core.Scope, store *notifyhistory.Store, onClose func()
 		Style: core.Style{
 			FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 14,
 		},
-		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
-			// 标题行 + 工具行：范围 tabs、刷新、关闭
+			// 标题行 + 工具行：范围 tabs、刷新
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap}, Children: []core.Node{
 				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 					core.Show{When: func() bool { return cx.Env().Window().Width >= 720 && cx.Env().Window().Height >= 600 }, Then: func(*core.Scope) core.Node { return illustration("report-header-art", reportFolio, 72, 42) }},
@@ -185,10 +135,6 @@ func reportWindowBody(cx *core.Scope, store *notifyhistory.Store, onClose func()
 				ui.Button{
 					Text: "刷新数据", TestID: "report-reload", Variant: ui.ButtonOutline,
 					Icon: lucide.RefreshCw, OnPress: load,
-				},
-				ui.Button{
-					Text: "关闭", TestID: "close-report", Variant: ui.ButtonOutline,
-					OnPress: func() { onClose() },
 				},
 			}},
 			ui.ScrollView{

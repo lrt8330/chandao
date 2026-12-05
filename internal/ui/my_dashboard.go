@@ -8,58 +8,11 @@ import (
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/datatable"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-const (
-	myDashboardWidth    = 1200
-	myDashboardHeight   = 900
-	myDashboardPageSize = 20
-)
-
-// MyDashboardWindow hosts the native /my overview in its own desktop window.
-type MyDashboardWindow struct {
-	cx          *core.Scope
-	window      *desktop.Window
-	loadSummary func(done func(domain.MyDashboard, string))
-	loadItems   func(kind domain.ItemType, done func([]domain.Item, string))
-	loadDetail  func(domain.Item, func(domain.ItemDetail, string))
-	loadImage   func(string, func([]byte, string))
-	exportItem  func(domain.Item, func(domain.ItemDetail, string))
-	dispatch    func(domain.Item, func(string))
-	openURL     func(string)
-}
-
-func NewMyDashboardWindow(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) *MyDashboardWindow {
-	return &MyDashboardWindow{cx: cx, loadSummary: loadSummary, loadItems: loadItems, loadDetail: loadDetail, loadImage: loadImage, exportItem: exportItem, dispatch: dispatch, openURL: openURL}
-}
-
-func (w *MyDashboardWindow) Close() {
-	if w == nil {
-		return
-	}
-	if w.window != nil && !w.window.Closed() {
-		w.window.Close()
-	}
-	w.window = nil
-}
-
-func (w *MyDashboardWindow) Open() {
-	if w == nil {
-		return
-	}
-	if w.window != nil && !w.window.Closed() {
-		w.window.Show()
-		w.window.Focus()
-		return
-	}
-	w.window = desktop.OpenWindow(w.cx, desktop.WindowOptions{
-		Key: "my-dashboard", Title: "我的 · 禅道助手", Width: myDashboardWidth, Height: myDashboardHeight,
-	}, func(cx *core.Scope) core.Node {
-		return WindowChrome(cx, "我的 · 禅道助手", myDashboardWindowBody(cx, w.loadSummary, w.loadItems, w.loadDetail, w.loadImage, w.exportItem, w.dispatch, w.openURL))
-	})
-}
+// myDashboardPageSize 是「我的」里一类列表每页的行数。
+const myDashboardPageSize = 20
 
 type myDashboardTab string
 
@@ -70,7 +23,9 @@ const (
 	myTabProjects myDashboardTab = "projects"
 )
 
-func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
+// myDashboardBody 是「我的」页：概览卡与我的任务、研发需求、Bug、项目。
+// 内边距与背景由右侧内容区提供，每次进入这一页时重新读概览与列表。
+func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	toaster := ui.NewToaster(cx)
@@ -159,18 +114,8 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 	}
 	refreshSummary()
 	return core.View{
-		TestID: "my-dashboard-window",
-		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(24), Gap: 16},
-		StyleFunc: func() core.Style {
-			return core.Style{
-				Background: colors.Background(),
-				Gradients: []core.Gradient{core.LinearGradient(180,
-					core.RGBA(accent, 0.05),
-					core.RGBA(surfaceWhite, 0),
-					core.RGBA(surfaceWhite, 0),
-				)},
-			}
-		},
+		TestID: "my-dashboard",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 16},
 		Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
 				core.Show{When: func() bool { return cx.Env().Window().Width >= 720 && cx.Env().Window().Height >= 600 }, Then: func(*core.Scope) core.Node { return illustration("dashboard-planner", dayPlanner, 117, 57) }},

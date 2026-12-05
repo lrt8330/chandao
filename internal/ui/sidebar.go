@@ -38,15 +38,16 @@ type sidebarModel struct {
 	browse      *localBrowse
 	changesOnly *core.Signal[bool]
 	// othersOnly 是「其它」范围；others 是它的记录（计数用）。按页模式下才有。
-	othersOnly      *core.Signal[bool]
-	others          func() []domain.Item
-	settingsOpen    *core.Signal[bool]
-	notifyHistory   *core.Signal[bool]
-	agentRuns       *core.Signal[bool]
-	cliFlows        *core.Signal[bool]
-	logs            *core.Signal[bool]
-	pickerOpen      *core.Signal[bool]
-	openMyDashboard func()
+	othersOnly    *core.Signal[bool]
+	others        func() []domain.Item
+	settingsOpen  *core.Signal[bool]
+	notifyHistory *core.Signal[bool]
+	agentRuns     *core.Signal[bool]
+	cliFlows      *core.Signal[bool]
+	logs          *core.Signal[bool]
+	pickerOpen    *core.Signal[bool]
+	// panel 是右侧内容区当前显示的那一页：导航行改它，选中态也按它判断。
+	panel *core.Signal[workbenchPanel]
 	// afterPress 在任意一行按下后调用，窄窗口用它收起临时展开的导航栏。
 	afterPress func()
 }
@@ -103,18 +104,25 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 	base.SetScrollbarTheme(cx, bars)
 
 	data := m.props.data()
-	allScope := func() bool { return !m.changesOnly.Get() && !m.othersOnly.Get() && m.browse.project.Get() == "" }
+	onList := func() bool { return m.panel.Get() == panelList }
+	allScope := func() bool {
+		return onList() && !m.changesOnly.Get() && !m.othersOnly.Get() && m.browse.project.Get() == ""
+	}
 	// add 把一行导航项追加进滚动区。
 	rows := []core.Node{sidebarSection(cx, "工作台", 0)}
 	add := func(row sidebarRow) { rows = append(rows, sidebarNavRow(cx, row)) }
 	add(m.row(lucide.ListTodo, "全部指派", "nav-assigned", func() int { return m.kpis().total }, allScope, func() {
+		m.panel.Set(panelList)
 		m.changesOnly.Set(false)
 		m.othersOnly.Set(false)
 		m.browse.project.Set("")
 	}))
-	add(m.row(lucide.Clock, "本轮变化", "nav-changes", func() int { return len(m.props.data().Changes) }, m.changesOnly.Get, func() {
+	add(m.row(lucide.Clock, "本轮变化", "nav-changes", func() int { return len(m.props.data().Changes) }, func() bool { return onList() && m.changesOnly.Get() }, func() {
+		// 在别的页上按它：回到列表看本轮变化；已在列表上：切换只看变化。
+		toggle := onList() && m.changesOnly.Get()
+		m.panel.Set(panelList)
 		m.othersOnly.Set(false)
-		m.changesOnly.Set(!m.changesOnly.Get())
+		m.changesOnly.Set(!toggle)
 	}))
 	// 「其它」是本机留存、已不在当前指派里的记录，只有按页模式才分得出来
 	// （要靠全量集判断哪些还在指派里）。计数要等全量集到位，到位前只显示名称。
@@ -123,28 +131,27 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 		if data.AllLoaded {
 			count = func() int { return len(m.others()) }
 		}
-		add(m.row(lucide.Archive, "其它", "nav-others", count, m.othersOnly.Get, func() {
+		add(m.row(lucide.Archive, "其它", "nav-others", count, func() bool { return onList() && m.othersOnly.Get() }, func() {
+			m.panel.Set(panelList)
 			m.changesOnly.Set(false)
 			m.browse.project.Set("")
 			m.othersOnly.Set(true)
 		}))
 	}
-	// 「待我评审」是独立窗口：等我评审的需求在详情里直接评审。
-	if !data.NeedsLogin && m.props.OnOpenReview != nil {
-		add(m.row(lucide.BookOpenCheck, "待我评审", "open-review", nil, nil, m.props.OnOpenReview))
+	// 下面三页在右侧内容区里切换，数据在进入页面时读取。
+	if !data.NeedsLogin && m.props.OnLoadReviewItems != nil {
+		add(m.row(lucide.BookOpenCheck, "待我评审", "nav-review", nil, func() bool { return m.panel.Get() == panelReview }, func() {
+			m.panel.Set(panelReview)
+		}))
 	}
-	if !data.NeedsLogin {
-		add(m.row(lucide.LayoutDashboard, "我的", "open-my", nil, nil, func() {
-			if m.openMyDashboard != nil {
-				m.openMyDashboard()
-			}
+	if !data.NeedsLogin && m.props.OnLoadMyDashboard != nil && m.props.OnLoadMyDashboardItems != nil {
+		add(m.row(lucide.LayoutDashboard, "我的", "nav-my", nil, func() bool { return m.panel.Get() == panelMine }, func() {
+			m.panel.Set(panelMine)
 		}))
 	}
 	if m.props.NotifyHistory != nil {
-		add(m.row(lucide.ChartLine, "报表", "open-report", nil, nil, func() {
-			if m.props.OnOpenReport != nil {
-				m.props.OnOpenReport()
-			}
+		add(m.row(lucide.ChartLine, "报表", "nav-report", nil, func() bool { return m.panel.Get() == panelReport }, func() {
+			m.panel.Set(panelReport)
 		}))
 	}
 
@@ -162,7 +169,10 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 			count = func() int { return total }
 		}
 		add(m.row(lucide.Tag, project.name, "nav-project-"+project.name, count,
-			func() bool { return m.browse.project.Get() == project.name }, func() { m.browse.project.Set(project.name) }))
+			func() bool { return onList() && m.browse.project.Get() == project.name }, func() {
+				m.panel.Set(panelList)
+				m.browse.project.Set(project.name)
+			}))
 	}
 	add(m.row(lucide.ListChecks, "选择显示的项目", "open-project-picker", nil, m.pickerOpen.Get, func() { m.pickerOpen.Set(true) }))
 	add(m.row(lucide.FolderSearch, "项目概览", "open-projects", nil, m.browse.projectsOpen.Get, func() { m.browse.projectsOpen.Set(true) }))

@@ -118,6 +118,24 @@ projects/                             智能体项目目录：模板、项目对
 `Controller.FetchItemDetail`（会话过期自动重登录）→ 网关
 `FetchItemDetail` → 网页详情页解析（API 模式同样走网页详情页）。
 
+### 3.4.1 待我评审（独立窗口 `ui/review_window.go`）
+
+- 入口：登录后导航栏「工作台」分组的「待我评审」（`id:open-review`）
+- 数据：`my::story` 的 `reviewBy` 浏览方式——我是评审人、还没评审的需求
+  （`my-story-reviewBy-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html`，普通版
+  按名字传参），按页读到 `recTotal` 为止（`Gateway.FetchReviewItems`）
+- 列表：类型与编号、标题与项目、状态；打开窗口、点「刷新」、读取失败后重试、
+  以及一次操作成功之后都会重读
+- 详情与操作：复用主工作台的详情弹窗与操作控制器，评审、指派、关闭、编辑走
+  同一套操作表单（操作页链接来自详情页操作栏）；备注、交给桌面智能体、在
+  禅道打开同样可用，没有导出
+- 基线：这些需求不在「指派给我」的基线里，`Controller.SetReviewBaseline` 把
+  列表的最新结果记为评审基线，读详情、做操作前按它复核状态；两张基线里都
+  没有的事项一律拒绝（`ErrItemChanged`）
+- 评审成功后列表重读，禅道已移出的需求从列表消失，选中的详情随之收起
+- 尚未实机验证（按禅道 22.7 源码的路由与状态规则实现）：`reviewBy` 列表的
+  页面结构、评审表单字段都需要用 `zentaoctl` 抓真实页面核对
+
 ### 3.5 通知与历史
 
 - 检出的变化写 SQLite 历史（与弹窗开关解耦，静音仍记录）

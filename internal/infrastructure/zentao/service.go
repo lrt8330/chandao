@@ -139,6 +139,18 @@ func (s *Service) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([
 	return first, nil
 }
 
+// FetchReviewItems 读取「待我评审」的需求：my::story 的 reviewBy 浏览方式
+// （我是评审人、还没评审的需求），按页取到 recTotal 为止。
+func (s *Service) FetchReviewItems(ctx context.Context) ([]domain.Item, error) {
+	parse := func(body []byte, pageURL string) ([]domain.Item, error) {
+		return parseMyWorkPage(body, pageURL, domain.ItemStory)
+	}
+	return s.collectPages(ctx, func(ctx context.Context, pageID, perPage int) (assignedPageResult, error) {
+		return s.fetchPageCandidates(ctx, reviewStyleKey, pageID, "review story",
+			fmt.Sprintf("review-story-p%d", pageID), s.client.reviewPageCandidates(pageID, perPage), parse)
+	}, "review story", myWorkRecPerPage, true)
+}
+
 // parseMyWorkPage 按类别解析「我的」列表页。
 func parseMyWorkPage(body []byte, pageURL string, kind domain.ItemType) ([]domain.Item, error) {
 	switch kind {

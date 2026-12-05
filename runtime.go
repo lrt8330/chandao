@@ -49,12 +49,13 @@ type workbenchRuntime struct {
 	baseURL     string
 	edition     string
 
-	agent       *agentdispatch.Service
-	latestRun   *agentdispatch.Run
-	runsMu      sync.Mutex
-	log         *applog.Logger
-	lockRelease func()
-	myWindow    *ui.MyDashboardWindow
+	agent        *agentdispatch.Service
+	latestRun    *agentdispatch.Run
+	runsMu       sync.Mutex
+	log          *applog.Logger
+	lockRelease  func()
+	myWindow     *ui.MyDashboardWindow
+	reviewWindow *ui.ReviewWindow
 
 	localAPI *localapi.Server
 
@@ -117,6 +118,10 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		}
 	}()
 	r.myWindow = ui.NewMyDashboardWindow(cx, r.loadDashboard, r.loadDashboardItems, r.loadItemDetail, r.loadImage, r.exportItem, r.dispatchAgent, r.openURL)
+	r.reviewWindow = ui.NewReviewWindow(cx, r.loadReviewItems, ui.ReviewCallbacks{
+		LoadDetail: r.loadItemDetail, LoadImage: r.loadImage, LoadActionForm: r.loadItemActionForm,
+		RunAction: r.runItemAction, AddComment: r.addItemComment, DispatchAgent: r.dispatchAgent, OpenURL: r.openURL,
+	})
 	return r
 }
 
@@ -136,6 +141,61 @@ func (r *workbenchRuntime) openMyDashboard() {
 	if r.myWindow != nil {
 		r.myWindow.Open()
 	}
+}
+
+// openReview 打开「待我评审」的独立窗口。
+func (r *workbenchRuntime) openReview() {
+	if r.reviewWindow == nil || r.data.Get().NeedsLogin {
+		return
+	}
+	r.reviewWindow.Open()
+}
+
+// loadReviewItems 读取「待我评审」的需求（my::story 的 reviewBy 浏览方式），
+// 并把结果记为控制器的评审基线：这些需求不在指派列表里，读详情和做操作前
+// 都按这份基线复核状态。
+func (r *workbenchRuntime) loadReviewItems(done func([]domain.Item, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	session := r.viewSession.Get()
+	if session == nil {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	gateway, ok := session.gateway.(application.ReviewGateway)
+	if !ok {
+		done(nil, "当前禅道版本暂不支持待我评审列表。")
+		return
+	}
+	go func() {
+		if r.viewSession.Get() != session {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		items, err := gateway.FetchReviewItems(ctx)
+		cancel()
+		if err != nil {
+			// 界面只显示归类后的文案，具体是哪一步解析失败记在这里。
+			r.log.Errorf("待我评审列表读取失败: %v", err)
+		} else {
+			session.controller.SetReviewBaseline(items)
+		}
+		r.cx.Post(func() {
+			if r.viewSession.Get() != session {
+				return
+			}
+			if err != nil {
+				done(nil, userMessage(err))
+				return
+			}
+			done(items, "")
+		})
+	}()
 }
 
 // loadDashboardItems loads one clickable /my-work list for the my-dashboard
@@ -558,6 +618,9 @@ func (r *workbenchRuntime) stop() {
 func (r *workbenchRuntime) clearSessionView() {
 	if r.myWindow != nil {
 		r.myWindow.Close()
+	}
+	if r.reviewWindow != nil {
+		r.reviewWindow.Close()
 	}
 	if r.report != nil {
 		r.report.Close()

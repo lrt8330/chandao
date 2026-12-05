@@ -129,6 +129,10 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 			m.othersOnly.Set(true)
 		}))
 	}
+	// 「待我评审」是独立窗口：等我评审的需求在详情里直接评审。
+	if !data.NeedsLogin && m.props.OnOpenReview != nil {
+		add(m.row(lucide.BookOpenCheck, "待我评审", "open-review", nil, nil, m.props.OnOpenReview))
+	}
 	if !data.NeedsLogin {
 		add(m.row(lucide.LayoutDashboard, "我的", "open-my", nil, nil, func() {
 			if m.openMyDashboard != nil {

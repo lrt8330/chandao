@@ -550,11 +550,40 @@ func (c *Client) assignedPagePathForEdition(edition, objectType, orderBy string,
 // recTotal 用缓存值即可：未知时填 0 与填真实总数返回的行完全一致（服务端
 // 总会重新计数）。
 func (c *Client) assignedPagePathStyled(style assignedPathStyle, objectType, orderBy string, pageID, recPerPage int) string {
-	recTotal := c.cachedRecTotal(objectType)
+	return c.listPagePathStyled(style, objectType, objectType, "assignedTo", orderBy, pageID, recPerPage)
+}
+
+// listPagePathStyled 按指定写法生成 my::{objectType} 列表的伪静态路径，浏览
+// 方式（browseType）由调用方给。key 是记总数用的键。
+func (c *Client) listPagePathStyled(style assignedPathStyle, key, objectType, browseType, orderBy string, pageID, recPerPage int) string {
+	recTotal := c.cachedRecTotal(key)
 	if style == assignedPathWithoutParam {
-		return fmt.Sprintf("my-%s-assignedTo-%s-%d-%d-%d.html", objectType, orderBy, recTotal, recPerPage, pageID)
+		return fmt.Sprintf("my-%s-%s-%s-%d-%d-%d.html", objectType, browseType, orderBy, recTotal, recPerPage, pageID)
 	}
-	return fmt.Sprintf("my-%s-assignedTo-0-%s-%d-%d-%d.html", objectType, orderBy, recTotal, recPerPage, pageID)
+	return fmt.Sprintf("my-%s-%s-0-%s-%d-%d-%d.html", objectType, browseType, orderBy, recTotal, recPerPage, pageID)
+}
+
+// reviewStyleKey 是「待我评审」列表记住伪静态写法与总数用的键。
+const reviewStyleKey = "review:story"
+
+// reviewPageCandidates 返回「待我评审」需求列表页带分页参数的候选路径。
+// 它是 my::story 的 reviewBy 浏览方式（我是评审人、还没评审的需求），形参表
+// 与指派列表相同：my-story-reviewBy-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html。
+func (c *Client) reviewPageCandidates(pageID, recPerPage int) []assignedPathCandidate {
+	if c.Edition != EditionEnterprise {
+		query := fmt.Sprintf("index.php?m=my&f=story&browseType=reviewBy&param=0&orderBy=id_desc&recTotal=0&recPerPage=%d&pageID=%d", recPerPage, pageID)
+		return []assignedPathCandidate{{path: query}}
+	}
+	preferred := c.preferredPathStyle(reviewStyleKey)
+	candidates := make([]assignedPathCandidate, 0, int(assignedPathStyleCount))
+	for offset := 0; offset < int(assignedPathStyleCount); offset++ {
+		style := assignedPathStyle((int(preferred) + offset) % int(assignedPathStyleCount))
+		candidates = append(candidates, assignedPathCandidate{
+			path:  c.listPagePathStyled(style, reviewStyleKey, "story", "reviewBy", "id_desc", pageID, recPerPage),
+			style: style,
+		})
+	}
+	return candidates
 }
 
 // assignedPageCandidates 按尝试顺序返回列表页路径：普通版只有 query 形态；

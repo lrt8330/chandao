@@ -300,6 +300,16 @@ func (g *Gateway) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([
 	return items, nil
 }
 
+// FetchReviewItems reads the stories that wait for the current account's review.
+func (g *Gateway) FetchReviewItems(ctx context.Context) ([]domain.Item, error) {
+	items, err := g.web.FetchReviewItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g.resolvePlaceholderProjects(ctx, items)
+	return items, nil
+}
+
 // resolvePlaceholderProjects 把网页列表解析器留下的「产品 #12」这类占位换成
 // 目录里的真实名称。目录拿不到就保留占位，事项照常展示，不影响本轮结果。
 func (g *Gateway) resolvePlaceholderProjects(ctx context.Context, items []domain.Item) {
@@ -384,6 +394,7 @@ var (
 	_ application.DetailGateway     = (*Gateway)(nil)
 	_ application.DashboardGateway  = (*Gateway)(nil)
 	_ application.MyWorkGateway     = (*Gateway)(nil)
+	_ application.ReviewGateway     = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

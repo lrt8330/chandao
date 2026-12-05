@@ -111,6 +111,12 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
   `recPerPage` 重翻。带参数的路径换不来列表时退回不带参数的首页（20 行），
   并在本次登录内记住，不再多发请求。只读首页时，第 21 条起看不到，新增一条
   还会把首页末尾那条挤到下一页，被轮询当成「已离开」。
+- 「待我评审」是 `my::story` 的 `reviewBy` 浏览方式，形参表与指派列表相同：
+  `my-story-reviewBy-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html`（两种写法
+  分别试）或 `index.php?m=my&f=story&browseType=reviewBy&…`，用需求的列表
+  解析器，写法与总数记在单独的键上。**尚未实机验证**：列表的表格与列、评审
+  表单（`story-review-{需求}-{来源}-{需求类型}.html`）都要先抓真实页面核对；
+  解析失败时窗口给出重试，应用日志里是「待我评审列表读取失败」。
 - API 说某类首页为空、网页复核又失败时，通道仍按 API 的空结果继续轮询，复核失败的
   原因写入应用日志（`API 报告 bug 首页为空，网页复核失败: …`）。
 - API 动作路由不存在或不是 POST-only → 只有该动作改用网页表单；明确拒绝

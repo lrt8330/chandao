@@ -1136,6 +1136,48 @@ func TestRunItemActionRejectsStaleItemBeforeGatewayCall(t *testing.T) {
 	}
 }
 
+// 「待我评审」的需求不在指派基线里：读详情、做操作前按最近一次评审列表复核
+// 状态；列表里已经没有它（评审完了）或从没见过的事项仍然拒绝。
+func TestReviewBaselineAllowsDetailAndActionForReviewItems(t *testing.T) {
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap()
+	gateway := &fakeLazyGateway{fakeGateway: &fakeGateway{loginErrors: []error{nil}}}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	story := testItem("2340", domain.ItemStory, "reviewing")
+	if _, err := controller.FetchItemDetail(context.Background(), story); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("detail before the review list loaded: %v, want ErrItemChanged", err)
+	}
+
+	controller.SetReviewBaseline([]domain.Item{story})
+	gateway.detail = domain.ItemDetail{Main: "需求正文"}
+	if detail, err := controller.FetchItemDetail(context.Background(), story); err != nil || detail.Main != "需求正文" {
+		t.Fatalf("FetchItemDetail() = %#v, %v", detail, err)
+	}
+	if err := controller.RunItemAction(context.Background(), story, "review"); err != nil {
+		t.Fatalf("RunItemAction: %v", err)
+	}
+	if gateway.actionCalls != 1 || gateway.lastAction != "review" || gateway.lastActionItem.ID != "2340" {
+		t.Fatalf("actions = %d, last = %s %v", gateway.actionCalls, gateway.lastAction, gateway.lastActionItem)
+	}
+
+	// 状态以评审列表为准：禅道里已经评审掉的需求不能再提交。
+	controller.SetReviewBaseline(nil)
+	if err := controller.RunItemAction(context.Background(), story, "review"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction after the story left the review list: %v, want ErrItemChanged", err)
+	}
+	unknown := testItem("9999", domain.ItemStory, "reviewing")
+	if _, err := controller.FetchItemDetail(context.Background(), unknown); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("detail of an item in neither baseline: %v, want ErrItemChanged", err)
+	}
+	if gateway.actionCalls != 1 {
+		t.Fatalf("actions = %d, want 1", gateway.actionCalls)
+	}
+}
+
 // TestControllerRunsItemActionWithSessionRetry 会话过期时重登录并重试一次。
 func TestControllerRunsItemActionWithSessionRetry(t *testing.T) {
 	snapshot := application.DefaultSnapshot()

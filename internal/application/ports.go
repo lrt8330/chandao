@@ -83,6 +83,11 @@ type MyWorkGateway interface {
 	FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([]domain.Item, error)
 }
 
+// ReviewGateway loads the stories that wait for the current account's review.
+type ReviewGateway interface {
+	FetchReviewItems(ctx context.Context) ([]domain.Item, error)
+}
+
 // SnapshotStore loads and saves the local application state.
 type SnapshotStore interface {
 	Load(ctx context.Context) (Snapshot, error)

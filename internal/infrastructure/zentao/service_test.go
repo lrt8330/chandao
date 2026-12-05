@@ -816,6 +816,46 @@ func TestServiceMyWorkParseFailureIsClassifiedAsParseFailure(t *testing.T) {
 	}
 }
 
+// 「待我评审」是 my::story 的 reviewBy 浏览方式：企业版按位置写成
+// my-story-reviewBy-0-id_desc-{总数}-{页大小}-{页码}.html，普通版按名字传参。
+func TestServiceFetchReviewItems(t *testing.T) {
+	listPage := `<div zui-create-dtable="{&quot;data&quot;:[{&quot;id&quot;:2340,&quot;title&quot;:&quot;待我评审的需求&quot;,&quot;status&quot;:&quot;评审中&quot;,&quot;rawStatus&quot;:&quot;reviewing&quot;,&quot;productName&quot;:&quot;示例产品&quot;}],&quot;recTotal&quot;:1,&quot;recPerPage&quot;:100}"></div>`
+	for _, tc := range []struct {
+		name     string
+		edition  string
+		wantPath string
+	}{
+		{"企业版", EditionEnterprise, "/biz/my-story-reviewBy-0-id_desc-0-100-1.html"},
+		{"普通版", EditionStandard, "/biz/index.php?m=my&f=story&browseType=reviewBy&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, requests := myWorkRequests(t, func(w http.ResponseWriter, r *http.Request, page, perPage int) {
+				if r.URL.RequestURI() != tc.wantPath {
+					t.Errorf("unexpected request: %s", r.URL.RequestURI())
+					http.NotFound(w, r)
+					return
+				}
+				fmt.Fprint(w, listPage)
+			})
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Edition = tc.edition
+			items, err := NewService(client).FetchReviewItems(context.Background())
+			if err != nil {
+				t.Fatalf("FetchReviewItems: %v", err)
+			}
+			if len(items) != 1 || items[0].ID != "2340" || items[0].Status != "reviewing" || items[0].Type != domain.ItemStory {
+				t.Fatalf("items = %#v", items)
+			}
+			if len(*requests) != 1 {
+				t.Fatalf("requests = %#v, want only %q", *requests, tc.wantPath)
+			}
+		})
+	}
+}
+
 // myWorkBugTable 生成「我的 Bug」列表页：企业版真实结构没有状态列，总数与
 // 页大小写在隐藏域里。
 func myWorkBugTable(firstID, rows, total, perPage int) string {

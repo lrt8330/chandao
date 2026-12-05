@@ -66,6 +66,10 @@ type Controller struct {
 	done            chan struct{}
 	settingsChanged chan struct{}
 	pageCache       map[string]ItemPage
+	// reviewItems 是「待我评审」列表最近一次的结果。不在指派基线里的事项
+	// （等我评审的需求）读详情、做操作前用它复核状态；两张表里都没有的
+	// 一律拒绝。
+	reviewItems map[string]domain.Item
 }
 
 // NewController loads the persisted baseline before polling can begin.
@@ -825,11 +829,31 @@ func (c *Controller) FetchItemDetail(ctx context.Context, item domain.Item) (dom
 	if err := ctx.Err(); err != nil {
 		return domain.ItemDetail{}, err
 	}
-	current, ok := c.snapshot.Items[item.Key()]
-	if !ok || current.Status != item.Status {
+	if status, ok := c.currentStatus(item); !ok || status != item.Status {
 		return domain.ItemDetail{}, fmt.Errorf("%s: %w", item.Key(), ErrItemChanged)
 	}
 	return c.fetchItemDetailLocked(ctx, item.Type, item.ID)
+}
+
+// SetReviewBaseline 记下「待我评审」列表的最新结果，供读详情与做操作前复核
+// 状态。传空表表示当前没有等我评审的需求。
+func (c *Controller) SetReviewBaseline(items []domain.Item) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	c.reviewItems = make(map[string]domain.Item, len(items))
+	for _, item := range items {
+		c.reviewItems[item.Key()] = item
+	}
+}
+
+// currentStatus 返回事项在最新基线里的状态：先看指派基线，再看「待我评审」。
+// 调用方必须已持有 refreshMu。
+func (c *Controller) currentStatus(item domain.Item) (string, bool) {
+	if current, ok := c.snapshot.Items[item.Key()]; ok {
+		return current.Status, true
+	}
+	current, ok := c.reviewItems[item.Key()]
+	return current.Status, ok
 }
 
 // FetchItemDetailByID 读取任意事项的完整详情，不要求它仍在当前基线里
@@ -931,7 +955,7 @@ func (c *Controller) runItemAction(ctx context.Context, item domain.Item, action
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if current, ok := c.snapshot.Items[item.Key()]; !ok || current.Status != item.Status {
+	if status, ok := c.currentStatus(item); !ok || status != item.Status {
 		return fmt.Errorf("%s: %w", item.Key(), ErrItemChanged)
 	}
 	if !c.loggedIn {

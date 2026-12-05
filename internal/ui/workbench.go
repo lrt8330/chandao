@@ -787,7 +787,7 @@ func (m *workbenchModel) scopeSubtitle() string {
 }
 
 // workbenchHeaderCard 是内容区顶部的深松色标题卡：范围名、说明行，右侧是
-// 与卡面同底的插画。
+// 动效插画（header_art.go）。
 func workbenchHeaderCard(cx *core.Scope, m *workbenchModel) core.Node {
 	return core.View{
 		TestID: "workbench-header",
@@ -807,10 +807,7 @@ func workbenchHeaderCard(cx *core.Scope, m *workbenchModel) core.Node {
 				},
 			}},
 			// 插画宽度固定，窗口放不下时让位给标题与说明。
-			core.Show{When: func() bool { return cx.Env().Window().Width >= 900 }, Then: func(*core.Scope) core.Node {
-				return core.Image{Source: headerArt, ResizeMode: core.Contain, ElementsHidden: true,
-					Style: core.Style{Width: core.Pt(264), Height: core.Pt(98), FlexShrink: 0}}
-			}},
+			core.Show{When: func() bool { return cx.Env().Window().Width >= 900 }, Then: headerArtView},
 		},
 	}
 }

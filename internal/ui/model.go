@@ -41,6 +41,8 @@ type WorkbenchData struct {
 	Agent    application.AgentSettings
 	// CLI 是「CLI 自动处理」配置；默认关闭。
 	CLI application.CLISettings
+	// Sidebar 是左侧导航栏的个性化设置：标识了显示哪些项目。
+	Sidebar application.SidebarSettings
 	// CLIFlows 是 CLI 自动处理记录（按更新时间倒序）。
 	CLIFlows []CLIFlowView
 	// StartupLaunch 开机启动（读取系统实际生效状态）。
@@ -163,6 +165,8 @@ type WorkbenchProps struct {
 	OnAgentSettings func(agent application.AgentSettings)
 	// OnCLISettings 保存「CLI 自动处理」的配置。
 	OnCLISettings func(cli application.CLISettings)
+	// OnSidebarProjects 保存「在导航栏显示的项目」标识（即 Save 后的 Projects）。
+	OnSidebarProjects func(projects []string)
 	// OnTestCLI 用草稿配置试跑一次 CLI；done 收到输出或错误说明。
 	OnTestCLI func(cli application.CLISettings, done func(output string, errMessage string))
 	// OnStartCLIFlow 把一条事项交给 CLI 流程（分诊→执行/出方案→审核→写回）。

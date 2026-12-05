@@ -145,7 +145,7 @@ func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry, 
 	}
 	return core.View{
 		Style: core.Style{Gap: 6, Padding: core.All(12), CornerRadius: 12, Background: colors.Surface(),
-			BorderWidth: 1, BorderColor: core.RGB(cloudLine)},
+			BorderWidth: 1, BorderColor: core.RGB(borderLine)},
 		Children: details,
 	}
 }

@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
   <defs>
     <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6C97FF"/>
-      <stop offset="0.52" stop-color="#3A63DC"/>
-      <stop offset="1" stop-color="#1D347E"/>
+      <stop offset="0" stop-color="#3F9680"/>
+      <stop offset="0.52" stop-color="#1B6E59"/>
+      <stop offset="1" stop-color="#0E4034"/>
     </linearGradient>
     <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.32"/>
@@ -21,8 +21,8 @@
   <g transform="translate(5.1152 16.0275) scale(0.006844 -0.006844)">
     <path d="M648 249H1268V501H916V425H776V1383H1076Q1004 1503 916 1619L1028 1697Q1146 1555 1214 1453L1114 1383H1458Q1554 1541 1636 1693L1772 1617Q1700 1515 1610 1383H1904V423H1764V501H1412V249H2024V115H1412V-257H1268V115H648ZM44 1141V1281H638V1135Q558 965 452 807V-259H308V617Q194 481 60 357Q34 467 12 527Q302 765 482 1141ZM916 1247V1007H1268V1247ZM1764 1247H1412V1007H1764ZM1412 637H1764V875H1412ZM916 637H1268V875H916ZM220 1629 354 1699Q428 1571 506 1425L364 1349Q286 1515 220 1629ZM462 671 566 751Q634 671 732 533L618 443Q532 577 462 671Z" fill="#FFFFFF" fill-rule="evenodd"/>
     <circle cx="1340" cy="942" r="548" fill="#FFFFFF"/>
-    <path d="M1340 394 A548 548 0 0 1 1340 1490 A274.0 274.0 0 0 1 1340 942 A274.0 274.0 0 0 0 1340 394 Z" fill="#1D347E"/>
-    <circle cx="1340" cy="668.0" r="109.6" fill="#1D347E"/>
+    <path d="M1340 394 A548 548 0 0 1 1340 1490 A274.0 274.0 0 0 1 1340 942 A274.0 274.0 0 0 0 1340 394 Z" fill="#0E4034"/>
+    <circle cx="1340" cy="668.0" r="109.6" fill="#0E4034"/>
     <circle cx="1340" cy="1216.0" r="109.6" fill="#FFFFFF"/>
   </g>
 </svg>

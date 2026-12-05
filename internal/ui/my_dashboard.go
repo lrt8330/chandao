@@ -165,9 +165,9 @@ func myDashboardWindowBody(cx *core.Scope, loadSummary func(func(domain.MyDashbo
 			return core.Style{
 				Background: colors.Background(),
 				Gradients: []core.Gradient{core.LinearGradient(180,
-					core.RGBA(cobalt, 0.05),
-					core.RGBA(cloudSurface, 0),
-					core.RGBA(cloudSurface, 0),
+					core.RGBA(accent, 0.05),
+					core.RGBA(surfaceWhite, 0),
+					core.RGBA(surfaceWhite, 0),
 				)},
 			}
 		},
@@ -323,7 +323,7 @@ func myDashboardWindowSummary(cx *core.Scope, data func() domain.MyDashboard, lo
 					return "0"
 				}
 				return data().Overdue
-			}, "my-overdue", chipTone{0xFCF1DA, 0xDBC497, cloudWarning}, func() { selectTab(myTabTask) }),
+			}, "my-overdue", chipTone{0xFCF1DA, 0xDBC497, warningInk}, func() { selectTab(myTabTask) }),
 		}},
 	})
 }
@@ -334,11 +334,11 @@ func myDashboardTile(label string, value func() string, testID string, tone chip
 		Style: core.Style{
 			Padding: core.All(12), Gap: 4, CornerRadius: 10,
 			Background: core.RGB(tone.fill), BorderWidth: 1, BorderColor: core.RGB(tone.line),
-			Gradients: []core.Gradient{core.LinearGradient(120, core.RGBA(cloudSurface, 0.7), core.RGBA(cloudSurface, 0))},
+			Gradients: []core.Gradient{core.LinearGradient(120, core.RGBA(surfaceWhite, 0.7), core.RGBA(surfaceWhite, 0))},
 			Shadows:   []core.BoxShadow{cardShadow()},
 			Cursor:    core.CursorPointer,
-			Hover:     &core.Style{BorderColor: core.RGB(cobalt), Shadows: []core.BoxShadow{ui.Shadow(0, 6, 18, -4, core.RGBA(cobalt, 0.28))}},
-			Pressed:   &core.Style{BorderColor: core.RGB(cobaltDark)},
+			Hover:     &core.Style{BorderColor: core.RGB(accent), Shadows: []core.BoxShadow{ui.Shadow(0, 6, 18, -4, core.RGBA(accent, 0.28))}},
+			Pressed:   &core.Style{BorderColor: core.RGB(accentDeep)},
 		},
 		Children: []core.Node{
 			core.Text{Content: label, Style: ui.TypeCaption.Merge(core.Style{Color: core.RGB(tone.ink)})},
@@ -447,7 +447,7 @@ func myDashboardTableStyles(colors ui.Colors) datatable.Styles {
 	cell := core.Style{Padding: core.Symmetric(7, 10), FontSize: 13}
 	return datatable.Styles{
 		Header: core.Style{Background: p.Inset,
-			Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(cobalt, 0.06), core.RGBA(cloudSurface, 0))},
+			Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(accent, 0.06), core.RGBA(surfaceWhite, 0))},
 			BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},
 		HeaderCell: cell.Merge(core.Style{FontWeight: ui.Medium}), HeaderContent: cell,
 		Row:         core.Style{BorderColor: p.Border, Borders: core.Edges{Bottom: 1}},

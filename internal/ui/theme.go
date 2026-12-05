@@ -7,34 +7,45 @@ import (
 	nsgoui "github.com/nsgo-dev/nsgo/ui"
 )
 
-// 云白钴蓝主题，对齐 imgSaas /tv 现行 cloud-cobalt 皮肤的颜色角色：
-// 云白画布、白卡描边、钴蓝主操作与软芯片、小字等宽代号、衬线大数字。
-// 参考皮肤声明 color-scheme: light，因此这里把浅色调色板同时应用到
-// Light 和 Dark 外观，应用不随系统深色模式变黑。
-// 大数字与代号的字体族在此统一定义，供各视图取用。
+// 松绿主题，对齐「工作助手」（officedestop）界面的颜色角色：灰绿画布、白色
+// 侧栏与卡面、松绿主操作与胶囊、深松色标题卡。
+// 参考应用跟随系统外观；这里的窗口金线、消息弹窗都按浅色绘制，因此把浅色
+// 调色板同时应用到 Light 和 Dark 外观，应用不随系统深色模式变黑。
+// 事项类型（任务 / Bug / 需求）另有各自的识别色，与主色无关。
 const (
-	cloudCanvas      = 0xEEF2F8
-	cloudSurface     = 0xFFFFFF
-	cloudSoft        = 0xF4F6FA
-	cloudInk         = 0x1C2C47
-	cloudMuted       = 0x495A73
-	cloudDim         = 0x5B6880
-	cloudLine        = 0xD3DCE9
-	cloudLineHard    = 0x99ABC3
-	cobalt           = 0x3558B2
-	cobaltDark       = 0x29478E
-	cobaltSoft       = 0xEAF0FF
-	cobaltChipLine   = 0xAFBFE9
-	cloudSuccess     = 0x216848
-	cloudSuccessSoft = 0xE8F6EF
-	cloudWarning     = 0x875719
-	cloudDanger      = 0xA03E38
-	bugInk           = 0x994536
-	bugSoftFill      = 0xFBEEE7
-	bugSoftLine      = 0xDAB4A6
-	storyInk         = 0x24675C
-	storySoftFill    = 0xE5F3ED
-	storySoftLine    = 0xA2C9BB
+	pageCanvas   = 0xF3F5F1
+	surfaceWhite = 0xFFFFFF
+	insetGray    = 0xEAF0EB
+	textInk      = 0x192E29
+	mutedInk     = 0x455C54
+	faintInk     = 0x566A61
+	accent       = 0x14634F
+	accentDeep   = 0x185942
+	accentDown   = 0x104936
+	accentSoft   = 0xE5EEE7
+	accentLine   = 0xACBDB2
+	borderLine   = 0xC9D5CD
+	hairline     = 0xDDE5DD
+	successInk   = 0x237048
+	successSoft  = 0xE8F6EF
+	warningInk   = 0x845716
+	dangerInk    = 0xA83931
+
+	// pine 是内容区顶部标题卡的深松色底，卡内文字用偏米的白与灰绿。
+	pine      = 0x173E38
+	pineText  = 0xFAF8ED
+	pineMuted = 0xC6DCD2
+
+	taskInk       = 0x3558B2
+	taskSoftFill  = 0xEAF0FF
+	taskSoftLine  = 0xAFBFE9
+	bugInk        = 0x994536
+	bugSoftFill   = 0xFBEEE7
+	bugSoftLine   = 0xDAB4A6
+	storyInk      = 0x24675C
+	storySoftFill = 0xE5F3ED
+	storySoftLine = 0xA2C9BB
+
 	// champagneLine 是「尊贵」描边用的香槟金：比纯金灰一点，压在白卡上不刺眼。
 	champagneLine = 0xDCC49A
 
@@ -52,12 +63,16 @@ func itemTone(kind domain.ItemType) chipTone {
 	case domain.ItemBug:
 		return chipTone{bugSoftFill, bugSoftLine, bugInk}
 	default:
-		return chipTone{cobaltSoft, cobaltChipLine, cobaltDark}
+		return chipTone{taskSoftFill, taskSoftLine, taskInk}
 	}
 }
 
 func workbenchTheme() *core.Theme {
 	theme := core.DefaultTheme().Clone()
+	// 圆角、字体与参考应用一致，两个应用放在一起是同一套观感。
+	theme.Radius = 8
+	theme.Sans = "Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI, sans-serif"
+	theme.Mono = "Cascadia Mono, Consolas, monospace"
 	applyWorkbenchPalette(&theme.Light)
 	applyWorkbenchPalette(&theme.Dark)
 	return theme
@@ -73,36 +88,36 @@ func useWorkbenchTheme(cx *core.Scope) {
 }
 
 func applyWorkbenchPalette(palette *core.Palette) {
-	palette.Background = core.RGB(cloudCanvas)
-	palette.Surface = core.RGB(cloudSurface)
-	palette.SurfaceHover = core.RGB(cobaltSoft)
-	palette.SurfacePressed = core.RGB(0xDBE3FF)
-	palette.Border = core.RGB(cloudLine)
-	palette.Text = core.RGB(cloudInk)
-	palette.TextMuted = core.RGB(cloudMuted)
-	palette.Accent = core.RGB(cobalt)
-	palette.AccentHover = core.RGB(cobaltDark)
-	palette.AccentPressed = core.RGB(0x20386F)
-	palette.AccentText = core.RGB(cloudSurface)
-	palette.Success = core.RGB(cloudSuccess)
-	palette.Warning = core.RGB(cloudWarning)
-	palette.Danger = core.RGB(cloudDanger)
-	palette.Selection = core.RGBA(cobalt, 0.10)
-	palette.Focus = core.RGBA(cobalt, 0.78)
-	palette.Scrollbar = core.RGB(cloudMuted).Faded(0.24)
+	palette.Background = core.RGB(pageCanvas)
+	palette.Surface = core.RGB(surfaceWhite)
+	palette.SurfaceHover = core.RGB(accentSoft)
+	palette.SurfacePressed = core.RGB(0xD7E6DD)
+	palette.Border = core.RGB(borderLine)
+	palette.Text = core.RGB(textInk)
+	palette.TextMuted = core.RGB(mutedInk)
+	palette.Accent = core.RGB(accent)
+	palette.AccentHover = core.RGB(accentDeep)
+	palette.AccentPressed = core.RGB(accentDown)
+	palette.AccentText = core.RGB(surfaceWhite)
+	palette.Success = core.RGB(successInk)
+	palette.Warning = core.RGB(warningInk)
+	palette.Danger = core.RGB(dangerInk)
+	palette.Selection = core.RGBA(accent, 0.16)
+	palette.Focus = core.RGBA(accent, 0.70)
+	palette.Scrollbar = core.RGB(mutedInk).Faded(0.28)
 
-	palette.SetColor("inset", core.RGB(cloudSoft))
-	palette.SetColor("raised", core.RGB(cloudSurface))
-	palette.SetColor("field", core.RGB(cloudSurface))
-	palette.SetColor("fieldBorder", core.RGB(cloudLineHard))
-	palette.SetColor("line", core.RGB(cloudLine))
-	palette.SetColor("faint", core.RGB(cloudDim))
-	palette.SetColor("accentFill", core.RGB(cobalt))
-	palette.SetColor("light", core.RGB(cobalt))
-	palette.SetColor("onLight", core.RGB(cloudSurface))
-	palette.SetColor("track", core.RGBA(cloudInk, 0.14))
-	palette.SetColor("knob", core.RGB(cloudSurface))
-	palette.SetColor("code", core.RGB(cloudInk))
-	palette.SetColor("info", core.RGB(cobaltDark))
-	palette.SetColor("down", core.RGB(bugInk))
+	palette.SetColor("inset", core.RGB(insetGray))
+	palette.SetColor("raised", core.RGB(surfaceWhite))
+	palette.SetColor("field", core.RGB(surfaceWhite))
+	palette.SetColor("fieldBorder", core.RGB(accentLine))
+	palette.SetColor("line", core.RGB(hairline))
+	palette.SetColor("faint", core.RGB(faintInk))
+	palette.SetColor("accentFill", core.RGB(accent))
+	palette.SetColor("light", core.RGB(accent))
+	palette.SetColor("onLight", core.RGB(surfaceWhite))
+	palette.SetColor("track", core.RGBA(textInk, 0.18))
+	palette.SetColor("knob", core.RGB(surfaceWhite))
+	palette.SetColor("code", core.RGB(textInk))
+	palette.SetColor("info", core.RGB(accent))
+	palette.SetColor("down", core.RGB(dangerInk))
 }

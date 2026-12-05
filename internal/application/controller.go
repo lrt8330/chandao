@@ -147,6 +147,24 @@ func (c *Controller) UpdateCLISettings(ctx context.Context, cli CLISettings) err
 	return nil
 }
 
+// UpdateSidebarSettings 保存左侧导航栏的个性化设置（标识显示的项目）；保存
+// 前去掉空白项与重复项，失败不落盘。
+func (c *Controller) UpdateSidebarSettings(ctx context.Context, sidebar SidebarSettings) error {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	snapshot := c.snapshot
+	snapshot.Sidebar = sidebar.Normalized()
+	if err := snapshot.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidSettings, err)
+	}
+	if err := c.store.Save(ctx, snapshot); err != nil {
+		return fmt.Errorf("%w: save sidebar settings: %w", ErrStateSave, err)
+	}
+	c.snapshot = snapshot
+	return nil
+}
+
 // Start begins an immediate refresh followed by polling until stopped.
 func (c *Controller) Start(ctx context.Context, onResult func(RefreshResult), onError func(error)) {
 	c.start(ctx, true, onResult, onError)

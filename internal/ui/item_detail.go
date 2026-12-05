@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"chandao/zentaotray/internal/domain"
@@ -18,6 +19,8 @@ func singleViewLink(raw string) string {
 	return raw + "#_single"
 }
 
+// itemDetailDialog 是窄窗口的详情弹窗：窗口放不下左右两栏时，详情盖在
+// 整宽的列表上。
 func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string)), reload *core.Signal[int]) core.Node {
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail, reload)
 	commentOpen := core.NewSignal(cx, false)
@@ -40,19 +43,120 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 		StyleFunc: func() core.Style { return detailDialogChrome(cx) },
 		Children: []core.Node{
 			detailIdentity(cx, item), detailTitle(item), itemDetailBody(cx, item),
-			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
-				zentaoDetailSections(cx, detail, loading, errMessage, loadImage),
-			}},
+			detailScroll(cx, detail, loading, errMessage, loadImage),
 			itemCommentDialog(cx, item, commentOpen, addComment, toaster, actions.bumpReload),
 		},
 		Footer: []core.Node{
-			core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, JustifyContent: core.JustifyEnd, Width: core.Pct(100)}, Children: []core.Node{
-				core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
-				ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
-					Disabled: func() bool { return addComment == nil },
-					OnPress:  func() { commentOpen.Set(true) }},
-				ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close},
-				detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
+			detailActionRow(cx, item, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, close, core.JustifyEnd),
+		},
+	}
+}
+
+// itemDetailPane 是宽窗口右侧常驻的详情栏：选中事项时显示详情，没选中时
+// 提示去左侧选一条。详情按事项重建（Each），换一条事项时滚动位置和图片
+// 加载都从头开始，和弹窗每次重新打开一致。
+func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string)), reload *core.Signal[int]) core.Node {
+	selected := core.NewMemoFunc(cx, func() []domain.Item {
+		if current := item(); current.ID != "" {
+			return []domain.Item{current}
+		}
+		return nil
+	}, slices.Equal)
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		TestID: "detail-pane",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(18)},
+		Children: []core.Node{
+			core.Each(selected.Get, domain.Item.Key, func(rowCx *core.Scope, current func() domain.Item, _ func() int) core.Node {
+				commentOpen := core.NewSignal(rowCx, false)
+				detail, loading, errMessage := newDetailState(rowCx, current, loadDetail, reload)
+				return core.View{
+					TestID: "item-detail",
+					Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 12},
+					Children: []core.Node{
+						// 收起按钮放在栏的右上角，不占底部操作区的一行。
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
+							detailIdentity(rowCx, current),
+							ui.IconButton{Icon: lucide.X, Label: "收起详情", Size: 24, IconSize: 13, Tint: colors.Muted, TestID: "close-item-detail", OnPress: close},
+						}},
+						detailTitle(current), detailMetaLine(rowCx, current),
+						detailScroll(rowCx, detail, loading, errMessage, loadImage),
+						// 操作区压一条细线与正文分开，长文滚动时它始终留在栏底。
+						core.View{Style: core.Style{Borders: core.Edges{Top: 1}, Padding: core.Edges{Top: 10}}, StyleFunc: func() core.Style {
+							return core.Style{BorderColor: colors.Border()}
+						}, Children: []core.Node{
+							detailActionRow(rowCx, current, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, nil, core.JustifyStart),
+						}},
+						itemCommentDialog(rowCx, current, commentOpen, addComment, toaster, actions.bumpReload),
+					},
+				}
+			}),
+			core.Show{When: func() bool { return item().ID == "" }, Then: func(*core.Scope) core.Node { return detailEmptyState(cx) }},
+		},
+	}
+}
+
+// detailScroll 是可滚动的禅道正文。边缘渐隐铺白卡底色，而不是画布底色，
+// 否则白卡上下会各露出一道偏蓝的带子。
+func detailScroll(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, loadImage func(string, func([]byte, string))) core.Node {
+	colors := ui.ColorsOf(cx)
+	return ui.ScrollView{Style: ui.FillRest, EdgeColor: colors.Surface, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
+		zentaoDetailSections(cx, detail, loading, errorMessage, loadImage),
+	}}
+}
+
+// detailActionRow 是详情底部的操作区：禅道操作、备注与链接，放不下时自动
+// 换行。弹窗靠右对齐并在链接前带一个「关闭」；详情栏从左排起，收起按钮在
+// 右上角，所以 close 传 nil。
+func detailActionRow(cx *core.Scope, item func() domain.Item, actions *itemActionController, commentOpen *core.Signal[bool], addComment func(domain.Item, string, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
+	children := []core.Node{
+		core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
+		ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
+			Disabled: func() bool { return addComment == nil },
+			OnPress:  func() { commentOpen.Set(true) }},
+	}
+	if close != nil {
+		children = append(children, ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close})
+	}
+	return core.View{Style: core.Style{Direction: core.Row, Wrap: core.Wrap, Gap: 6, JustifyContent: justify, Width: core.Pct(100)}, Children: append(children,
+		detailLinks(cx, item, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster),
+	)}
+}
+
+// detailMetaLine 是详情栏头部的字段行：项目、状态、更新时间并排，放不下时
+// 换行。详情栏高度有限，不照搬弹窗里逐行加分隔线的排法，给正文多留高度。
+func detailMetaLine(cx *core.Scope, item func() domain.Item) core.Node {
+	colors := ui.ColorsOf(cx)
+	stat := func(label string, value func() string, testID string) core.Node {
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 5, MinWidth: core.Pt(0)}, Children: []core.Node{
+			core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			core.Text{ContentFunc: value, TestID: testID, Selectable: core.SelectableOn, MaxLines: 1,
+				Style: ui.TypeCaption.Merge(core.Style{FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
+		}}
+	}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Wrap: core.Wrap, RowGap: 4, ColumnGap: 14}, Children: []core.Node{
+		stat("项目", func() string { return item().Project }, "detail-project"),
+		stat("状态", func() string { return item().Status }, "detail-status"),
+		stat("更新", func() string { return formatUpdatedAt(item().UpdatedAt) }, "detail-updated"),
+	}}
+}
+
+// detailEmptyState 是详情栏没选中事项时的占位：插画加一句引导。
+func detailEmptyState(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
+	hint := func(content string) core.Node {
+		return core.Text{Content: content, Style: ui.TypeCaption.Merge(core.Style{TextAlign: core.TextAlignCenter}), StyleFunc: ui.Colored(colors.Muted)}
+	}
+	return core.View{
+		TestID: "detail-empty",
+		Style:  core.Style{FlexGrow: 1, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 12, Padding: core.All(24)},
+		Children: []core.Node{
+			illustration("detail-empty-art", popupLens, 80, 92),
+			core.View{Style: core.Style{AlignItems: core.AlignCenter, Gap: 3}, Children: []core.Node{
+				core.Text{Content: "未选择事项", Style: ui.TypeTitle},
+				// 引导语按语义分两行，避免在词中间折行。
+				hint("在左侧选择一条记录"),
+				hint("详情、禅道操作与备注会显示在这里"),
 			}},
 		},
 	}

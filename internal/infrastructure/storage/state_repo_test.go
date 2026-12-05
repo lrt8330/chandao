@@ -90,6 +90,7 @@ func TestStateJSONContainsOnlySnapshotFields(t *testing.T) {
 		"lastReconcile":        true,
 		"agent":                true,
 		"cli":                  true,
+		"sidebar":              true,
 	}
 	if len(fields) != len(want) {
 		t.Fatalf("state JSON has %d fields, want %d: %s", len(fields), len(want), data)

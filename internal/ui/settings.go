@@ -666,7 +666,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			ui.Button{Text: "取消", TestID: "cancel-settings", Variant: ui.ButtonOutline, OnPress: close},
 			ui.Button{
 				Text: "保存", TestID: "save-settings",
-				Color:     ui.Fixed(core.RGB(cobalt)),
+				Color:     ui.Fixed(core.RGB(accent)),
 				TextStyle: core.Style{Color: core.RGB(0xFFFFFF)},
 				OnPress:   save,
 			},

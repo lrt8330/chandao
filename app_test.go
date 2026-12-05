@@ -46,7 +46,6 @@ func TestAppStartsAndShowsLoginPanel(t *testing.T) {
 	window.Find("id:workbench")
 	window.Find("id:login-panel")
 	window.Find("text:请先登录禅道账号")
-	window.Find("text:未登录")
 	window.Find("id:login-account")
 	if !window.Find("id:login-password").Input.Masked {
 		t.Fatal("login password field is not masked")

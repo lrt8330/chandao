@@ -8,6 +8,7 @@ import (
 	"chandao/zentaotray/internal/domain"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
@@ -42,29 +43,54 @@ func matchesLocalQuery(item domain.Item, query string) bool {
 	return strings.Contains(strings.ToLower(item.Title), query) || strings.Contains(strings.ToLower(projectName(item.Project)), query) || strings.Contains(item.ID, query)
 }
 
-func (b *localBrowse) controls(cx *core.Scope) core.Node {
-	submit := func(s string) {
-		b.query.Set(strings.ToLower(strings.TrimSpace(s)))
-		showFeedback(b.toaster, ui.ToastSuccess, "筛选已更新", "按页模式会先加载全部未完成记录再筛选")
+// searchBox 是内容区的搜索框（对齐参考应用的圆角搜索框）：输入即筛选，有
+// 内容时右端出现清空按钮。按页模式下，输入条件会按需拉取全部未完成指派。
+func (b *localBrowse) searchBox(cx *core.Scope) core.Node {
+	colors := ui.ColorsOf(cx)
+	focused := core.NewSignal(cx, false)
+	set := func(text string) {
+		b.draft.Set(text)
+		b.query.Set(strings.ToLower(strings.TrimSpace(text)))
 	}
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
-		ui.Input{Label: "搜索本机待办", TestID: "local-query", Placeholder: "标题、项目、#编号", Value: b.draft.Get, OnChange: b.draft.Set, OnSubmit: submit, ReturnKeyType: core.ReturnKeySearch, Style: core.Style{Width: core.Pt(180), FlexShrink: 1, MaxWidth: core.Pct(100)}},
-		ui.Button{Text: "搜索", TestID: "local-search", Variant: ui.ButtonOutline, OnPress: func() { submit(b.draft.Get()) }},
-		ui.Button{Text: "项目概览", TestID: "open-projects", Variant: ui.ButtonOutline, OnPress: func() { b.projectsOpen.Set(true) }},
-		core.Show{When: func() bool { return b.query.Get() != "" || b.draft.Get() != "" }, Then: func(*core.Scope) core.Node {
-			return ui.Button{Text: "清除搜索", TestID: "clear-local-query", Variant: ui.ButtonGhost, OnPress: func() {
-				b.draft.Set("")
-				b.query.Set("")
-				showFeedback(b.toaster, ui.ToastSuccess, "已清除搜索", "列表回到分页视图")
-			}}
-		}},
-		core.Show{When: func() bool { return b.project.Get() != "" }, Then: func(*core.Scope) core.Node {
-			return ui.Button{Text: "取消项目限制", TestID: "clear-project", Variant: ui.ButtonGhost, OnPress: func() {
-				b.project.Set("")
-				showFeedback(b.toaster, ui.ToastSuccess, "已取消项目筛选", "列表回到分页视图")
-			}}
-		}},
-	}}
+	return core.View{
+		TestID: "search-box",
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+			FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0),
+			Height: core.Pt(42), Padding: core.Edges{Left: 12, Right: 10},
+			CornerRadius: 8, BorderWidth: 1,
+			Background: colors.Field(), BorderColor: colors.FieldBorder(),
+		},
+		StyleFunc: func() core.Style {
+			if focused.Get() {
+				return core.Style{BorderColor: colors.Accent(), OutlineWidth: 1, OutlineColor: colors.Accent()}
+			}
+			return core.Style{BorderColor: colors.FieldBorder()}
+		},
+		Children: []core.Node{
+			ui.Icon(lucide.Search, 17, colors.Accent),
+			ui.Input{
+				TestID: "local-query", Placeholder: "搜索标题、项目或 #编号",
+				Value: b.draft.Get, OnChange: set, ReturnKeyType: core.ReturnKeySearch,
+				OnFocus: func() { focused.Set(true) }, OnBlur: func() { focused.Set(false) },
+				Style: core.Style{
+					FlexGrow: 1, FlexShrink: 1, Height: core.Pt(30),
+					Background: core.Transparent, BorderWidth: core.Zero,
+					Padding: core.All(core.Zero), FontSize: 14,
+					PlaceholderColor: colors.Faint(),
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				if b.draft.Get() == "" && b.query.Get() == "" {
+					return core.View{}
+				}
+				return ui.IconButton{TestID: "clear-local-query", Icon: lucide.X, Label: "清空搜索", Size: 26, IconSize: 14, OnPress: func() {
+					set("")
+					showFeedback(b.toaster, ui.ToastSuccess, "已清除搜索", "列表回到分页视图")
+				}}
+			}),
+		},
+	}
 }
 
 type projectSummary struct {

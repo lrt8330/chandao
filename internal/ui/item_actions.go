@@ -341,7 +341,7 @@ func (c *itemActionController) formDialog(cx *core.Scope) core.Node {
 					children = append(children, core.View{
 						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Symmetric(8, 10), CornerRadius: 8},
 						StyleFunc: func() core.Style {
-							return core.Style{Background: core.RGBA(cobalt, 0.07), BorderWidth: 1, BorderColor: core.RGBA(cobaltChipLine, 0.7)}
+							return core.Style{Background: core.RGBA(accent, 0.07), BorderWidth: 1, BorderColor: core.RGBA(accentLine, 0.7)}
 						},
 						Children: []core.Node{
 							core.Icon{SVG: lucide.Info(), Label: "", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},

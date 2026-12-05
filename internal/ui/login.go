@@ -119,7 +119,7 @@ func loginCard(cx *core.Scope, account, password *core.Signal[string], props Wor
 			ui.Button{
 				Text: "登录", TestID: "login-submit", Size: ui.SizeLarge,
 				Icon:      lucide.LogIn,
-				Color:     ui.Fixed(core.RGB(cobalt)),
+				Color:     ui.Fixed(core.RGB(accent)),
 				TextStyle: core.Style{Color: core.RGB(0xFFFFFF)},
 				Tint:      ui.Fixed(core.RGB(0xFFFFFF)),
 				Disabled:  func() bool { return !canSubmit() }, OnPress: submit,

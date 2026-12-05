@@ -203,10 +203,9 @@ func TestWorkbenchOpensDetailForItemOutsideTheList(t *testing.T) {
 		selectedKey.Set(popupItem.Key())
 	})
 	app.Settle()
-	detail := app.Find("id:item-detail")
-	if detail.Props.Role != core.RoleDialog {
-		t.Fatalf("popup detail role = %v, want dialog", detail.Props.Role)
-	}
+	app.Find("id:item-detail")
+	// 宽窗口：弹窗点开的事项显示在右侧详情栏里，不盖住列表。
+	assertDetailBesideList(t, app)
 	if got := app.Find("id:detail-title").Text; got != popupItem.Title {
 		t.Fatalf("detail title = %q, want %q", got, popupItem.Title)
 	}

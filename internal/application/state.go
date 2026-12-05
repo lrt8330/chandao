@@ -97,7 +97,9 @@ type Snapshot struct {
 	LastReconcile        time.Time               `json:"lastReconcile"`
 	Agent                AgentSettings           `json:"agent"`
 	CLI                  CLISettings             `json:"cli"`
-	PendingNotifications []PendingNotification   `json:"pendingNotifications,omitempty"`
+	// Sidebar 是左侧导航栏的个性化设置（标识了显示哪些项目），按账号保存。
+	Sidebar              SidebarSettings       `json:"sidebar"`
+	PendingNotifications []PendingNotification `json:"pendingNotifications,omitempty"`
 }
 
 // Validate rejects settings that cannot be used safely.
@@ -183,6 +185,66 @@ func (c CLISettings) AutoProject(project string) bool {
 		}
 	}
 	return false
+}
+
+// SidebarSettings 是左侧导航栏的个性化设置。Projects 是用户在「选择显示的
+// 项目」面板里标识、要直接显示在导航栏「项目」分组里的项目；空表示还没
+// 标识过，导航栏只给出选择入口。
+type SidebarSettings struct {
+	Projects []string `json:"projects,omitempty"`
+}
+
+// Normalized 去掉空白项与重复项，保持原有先后顺序。
+func (s SidebarSettings) Normalized() SidebarSettings {
+	seen := make(map[string]struct{}, len(s.Projects))
+	out := make([]string, 0, len(s.Projects))
+	for _, project := range s.Projects {
+		project = strings.TrimSpace(project)
+		if project == "" {
+			continue
+		}
+		if _, dup := seen[project]; dup {
+			continue
+		}
+		seen[project] = struct{}{}
+		out = append(out, project)
+	}
+	if len(out) == 0 {
+		return SidebarSettings{}
+	}
+	return SidebarSettings{Projects: out}
+}
+
+// Marked 判断某个项目是否被标识为在导航栏显示。
+func (s SidebarSettings) Marked(project string) bool {
+	for _, name := range s.Projects {
+		if name == project {
+			return true
+		}
+	}
+	return false
+}
+
+// Toggle 返回把 project 标记或取消标记后的新设置。
+func (s SidebarSettings) Toggle(project string, marked bool) SidebarSettings {
+	next := s.Normalized()
+	if marked {
+		if next.Marked(project) {
+			return next
+		}
+		next.Projects = append(next.Projects, project)
+		return next
+	}
+	kept := make([]string, 0, len(next.Projects))
+	for _, name := range next.Projects {
+		if name != project {
+			kept = append(kept, name)
+		}
+	}
+	if len(kept) == 0 {
+		return SidebarSettings{}
+	}
+	return SidebarSettings{Projects: kept}
 }
 
 // DefaultSnapshot returns the settings for a first run.

@@ -138,7 +138,6 @@ func TestWorkbenchProjectFilterCoversAllPages(t *testing.T) {
 	app.Press("id:clear-project")
 	app.Settle()
 	app.Type("id:local-query", "广告平台")
-	app.Press("id:local-search")
 	app.Settle()
 	app.Find("text:5 条记录")
 	if loadAllCalls != 1 {
@@ -193,7 +192,8 @@ func TestWorkbenchProjectFilterFallsBackWhenFullLoadFails(t *testing.T) {
 	app.Settle()
 
 	app.Find("text:2 条记录")
-	app.Find(`id:list-panel >> text:本机快照 · 仅指派给我 · 项目：云平台 · 全部记录加载失败，项目/搜索仅筛选当前页`)
+	app.Find("text:本机快照 · 仅指派给我 · 项目：云平台 · 全部记录加载失败，项目/搜索仅筛选当前页")
+	app.Find("id:full-filter-error")
 	if !app.Exists("label:需求 1") || !app.Exists("label:需求 2") {
 		t.Fatal("fallback should still filter the loaded page")
 	}
@@ -272,7 +272,6 @@ func TestSearchFullLoadFailureCanBeRetried(t *testing.T) {
 		})
 	}, workbenchTestOptions()...)
 	app.Type("id:local-query", "匹配")
-	app.Press("id:local-search")
 	app.Settle()
 	app.Find("id:retry-full-filter")
 	app.Press("id:retry-full-filter")
@@ -315,7 +314,6 @@ func TestEmptyFilteredListCanClearAllFilters(t *testing.T) {
 	}, workbenchTestOptions()...)
 	app.Settle()
 	app.Type("id:local-query", "不存在的事项")
-	app.Press("id:local-search")
 	app.Settle()
 	app.Find("id:empty-state")
 	app.Press("id:clear-all-filters")

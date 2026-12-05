@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"hash/fnv"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"chandao/zentaotray/internal/domain"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -277,12 +279,11 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	}
 	return core.View{
 		TestID: "workbench",
-		Style: core.Style{
-			FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 18,
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: ui.ColorsOf(cx).Background()}
 		},
-		StyleFunc: workbenchCanvas(cx),
 		Children: []core.Node{
-			workbenchHeader(cx, props, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen, openMyDashboard, toaster),
 			settingsDialog(cx, props, settingsOpen),
 			cliFlowsDialog(cx, func() []CLIFlowView { return props.data().CLIFlows }, cliFlowsOpen,
 				props.OnApproveCLIFlow, props.OnRejectCLIFlow, props.OnRetryCLIFlow, props.OnCLIFlowDetail, toaster),
@@ -296,42 +297,14 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			browse.overview(cx, props.data, requestAll),
 			WindowFrameGlow(cx),
 			core.Show{
-				When: func() bool { return strings.TrimSpace(props.data().ErrorMessage) != "" },
-				Then: func(cx *core.Scope) core.Node {
-					return errorBanner(cx, func() string { return props.data().ErrorMessage })
-				},
-			},
-			workbenchSummary(cx, kpis.Get),
-			core.Show{
 				When: func() bool { return props.data().NeedsLogin },
-				Then: func(cx *core.Scope) core.Node { return loginPanel(cx, props) },
+				Then: func(cx *core.Scope) core.Node { return loginShell(cx, props, settingsOpen) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef, useFullSet, detailReload)
+					return workbenchBody(cx, props, kpis.Get, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef, useFullSet, detailReload, openMyDashboard)
 				},
 			},
 			TopToasts(toaster, "workbench-toasts"),
 		},
-	}
-}
-
-// cloudCanvas 铺云白画布（cloud-cobalt 的扁平底色），窄窗口收一档页边距。
-// 画布顶部叠一层极淡的钴蓝雾气渐变，给白卡留出层次，不改变留白与尺寸。
-func workbenchCanvas(cx *core.Scope) func() core.Style {
-	return func() core.Style {
-		padding := core.Points(28)
-		if cx.Env().Window().Width < 720 {
-			padding = 16
-		}
-		colors := ui.ColorsOf(cx)
-		return core.Style{
-			Background: colors.Background(),
-			Gradients: []core.Gradient{core.LinearGradient(180,
-				core.RGBA(cobalt, 0.05),
-				core.RGBA(cloudSurface, 0),
-				core.RGBA(cloudSurface, 0),
-			)},
-			Padding: core.All(padding),
-		}
 	}
 }
 
@@ -344,26 +317,115 @@ const (
 	itemFilterBug   itemFilter = "bug"
 )
 
-func workbenchFilters(cx *core.Scope, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool]) core.Node {
-	colors := ui.ColorsOf(cx)
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 16, Wrap: core.Wrap}, Children: []core.Node{
-		ui.Tabs[itemFilter]{
-			Label: "按类型筛选", Value: filter.Get, OnChange: filter.Set,
-			Options: []ui.Option[itemFilter]{
-				{Value: itemFilterAll, Label: "全部", TestID: "filter-all"},
-				{Value: itemFilterTask, Label: "任务", TestID: "filter-task"},
-				{Value: itemFilterStory, Label: "需求", TestID: "filter-story"},
-				{Value: itemFilterBug, Label: "Bug", TestID: "filter-bug"},
-			},
-		},
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-			ui.Switch{Label: "仅看本轮变化", TestID: "changes-only", Checked: changesOnly.Get, OnChange: changesOnly.Set},
-			core.Text{Content: "仅看本轮变化", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
-		}},
-	}}
+// viewMode 是内容区的两种看法：分栏是左列表、右详情；列表是整宽列表，
+// 详情走弹窗。
+type viewMode string
+
+const (
+	viewSplit viewMode = "split"
+	viewList  viewMode = "list"
+)
+
+const (
+	// splitWindowWidth 是窗口不窄于这个宽度才允许分栏：要放得下「导航栏 +
+	// 列表 + 详情」。更窄的窗口即使选了分栏也退回列表。
+	splitWindowWidth core.Points = 1100
+
+	// listPaneMinWidth / detailPaneMinWidth 是分栏时两栏各自能拖到的最窄宽度。
+	listPaneMinWidth   core.Points = 380
+	detailPaneMinWidth core.Points = 320
+	// detailPaneShare 是详情栏默认占内容区宽度的比例：正文读得开，列表也放得
+	// 下筛选和分页。
+	detailPaneShare = 0.4
+	// contentChrome 是内容区两侧页边距与列表卡描边之和，不算导航栏。
+	contentChrome core.Points = 20*2 + 2
+)
+
+// detailPaneWidth 是详情栏没被拖动时的宽度；avail 是内容区里可分的宽度。
+func detailPaneWidth(avail core.Points) core.Points {
+	// 取整到整点：布局引擎本来就按整点排，默认宽度也给整数值。
+	return core.Points(math.Round(float64(avail) * detailPaneShare))
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref, useFullSet func() bool, reload *core.Signal[int]) core.Node {
+// workbenchCanvas 铺灰绿画布，窄窗口收一档页边距；报表等独立窗口与工作台共用。
+func workbenchCanvas(cx *core.Scope) func() core.Style {
+	return func() core.Style {
+		padding := core.Points(20)
+		if cx.Env().Window().Width < 720 {
+			padding = 12
+		}
+		return core.Style{Background: ui.ColorsOf(cx).Background(), Padding: core.All(padding)}
+	}
+}
+
+// loginShell 是未登录时的内容区：没有可导航的侧栏，右上角留一个「设置」
+// （首次使用要在这里改禅道服务地址），下面是连接错误横幅与登录卡片。
+func loginShell(cx *core.Scope, props WorkbenchProps, settingsOpen *core.Signal[bool]) core.Node {
+	return core.View{
+		TestID:    "workbench-content",
+		Style:     core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 8},
+		StyleFunc: contentPadding,
+		Children: []core.Node{
+			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd}, Children: []core.Node{
+				ui.IconButton{TestID: "open-settings", Icon: lucide.Settings, Label: "设置", Size: 36, IconSize: 18,
+					Tint: ui.ColorsOf(cx).Muted, OnPress: func() { settingsOpen.Set(true) }},
+			}},
+			core.Show{
+				When: func() bool { return strings.TrimSpace(props.data().ErrorMessage) != "" },
+				Then: func(cx *core.Scope) core.Node {
+					return errorBanner(cx, func() string { return props.data().ErrorMessage })
+				},
+			},
+			loginPanel(cx, props),
+		},
+	}
+}
+
+// contentPadding 是内容区的页边距。
+func contentPadding() core.Style {
+	return core.Style{Padding: core.Edges{Top: 16, Bottom: 12, Left: 20, Right: 20}}
+}
+
+// workbenchModel 汇集内容区与导航栏共用的状态和回调，由 workbenchBody 装配。
+type workbenchModel struct {
+	props             WorkbenchProps
+	kpis              func() kpiCounts
+	entries           func() []listEntry
+	totalItems        func() int
+	loadPage          func(int, int)
+	page, pageSize    *core.Signal[int]
+	selection         *ui.Selection
+	onSelectionChange func(*ui.Selection)
+	selectedKey       *core.Signal[string]
+	filter            *core.Signal[itemFilter]
+	changesOnly       *core.Signal[bool]
+	settingsOpen      *core.Signal[bool]
+	notifyHistory     *core.Signal[bool]
+	agentRuns         *core.Signal[bool]
+	cliFlows          *core.Signal[bool]
+	logs              *core.Signal[bool]
+	pickerOpen        *core.Signal[bool]
+	actions           *itemActionController
+	browse            *localBrowse
+	exportItem        func(domain.Item)
+	dispatchItem      func(domain.Item)
+	dispatchLabel     func() string
+	toaster           *ui.Toaster
+	listRef           *core.Ref
+	useFullSet        func() bool
+	reload            *core.Signal[int]
+	view              *core.Signal[viewMode]
+	split             func() bool
+	sidebarShown      func() bool
+	sidebarPinned     *core.Signal[bool]
+	detailWidth       func() core.Points
+	emptyMessage      func() string
+	initialLoad       func() bool
+	closeDetail       func()
+	openMyDashboard   func()
+}
+
+func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref, useFullSet func() bool, reload *core.Signal[int], openMyDashboard func()) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -395,78 +457,415 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, entries func() []listEn
 		}
 		return len(entries()) == 0 && (data.PageLoading || data.Loading && data.LastSuccess.IsZero() && len(data.Items) == 0)
 	}
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		// 详情统一放在独立弹窗里，列表保持整宽，窄窗口也不挤压内容。
-		return core.View{
-			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
-			Children: []core.Node{
-				workbenchList(cx, entries, totalItems, loadPage, page, pageSize, selection, onSelectionChange, emptyMessage, initialLoad, filter, changesOnly, browse, props.data, listRef, useFullSet, props.OnLoadAll),
-				itemDetailDialog(cx, selectedItem, props.OnOpenURL, closeDetail, actions, exportItem, dispatchItem, dispatchLabel, toaster, props.OnLoadItemDetail, props.OnLoadImage, props.OnAddItemComment, reload),
-			},
-		}
+	// 视图与导航栏是会话内的临时状态：分栏 / 列表，窄窗口里导航栏是否展开。
+	// split、sidebarShown、detailWidth 都随窗口宽度变化，内容区靠 Dynamic
+	// 重建，所以这些 memo 放在 Dynamic 外面创建。
+	view := core.NewSignal(cx, viewSplit)
+	projectPickerOpen := core.NewSignal(cx, false)
+	sidebarPinned := core.NewSignal(cx, false)
+	split := core.NewMemo(cx, func() bool {
+		return view.Get() == viewSplit && cx.Env().Window().Width >= splitWindowWidth
 	})
+	sidebarShown := core.NewMemo(cx, func() bool {
+		return cx.Env().Window().Width >= sidebarWindowWidth || sidebarPinned.Get()
+	})
+	detailWidth := core.NewMemoFunc(cx, func() core.Points {
+		avail := cx.Env().Window().Width - contentChrome
+		if sidebarShown.Get() {
+			avail -= sidebarWidth
+		}
+		return detailPaneWidth(avail)
+	}, func(a, b core.Points) bool { return a == b })
+	model := &workbenchModel{
+		props: props, kpis: kpis, entries: entries, totalItems: totalItems, loadPage: loadPage,
+		page: page, pageSize: pageSize, selection: selection, onSelectionChange: onSelectionChange, selectedKey: selectedKey,
+		filter: filter, changesOnly: changesOnly, settingsOpen: settingsOpen, notifyHistory: notifyHistoryOpen,
+		agentRuns: agentRunsOpen, cliFlows: cliFlowsOpen, logs: logsOpen, actions: actions, browse: browse, pickerOpen: projectPickerOpen,
+		exportItem: exportItem, dispatchItem: dispatchItem, dispatchLabel: dispatchLabel, toaster: toaster,
+		listRef: listRef, useFullSet: useFullSet, reload: reload, view: view, split: split.Get,
+		sidebarShown: sidebarShown.Get, sidebarPinned: sidebarPinned, detailWidth: detailWidth.Get,
+		emptyMessage: emptyMessage, initialLoad: initialLoad, closeDetail: closeDetail, openMyDashboard: openMyDashboard,
+	}
+	sidebar := sidebarModel{
+		props: props, kpis: kpis, browse: browse, changesOnly: changesOnly, settingsOpen: settingsOpen,
+		notifyHistory: notifyHistoryOpen, agentRuns: agentRunsOpen, cliFlows: cliFlowsOpen, logs: logsOpen,
+		pickerOpen: projectPickerOpen, openMyDashboard: openMyDashboard,
+		// 窄窗口里导航栏是临时展开的，选完一行就收回去，把宽度让给内容。
+		afterPress: func() {
+			if cx.Env().Window().Width < sidebarWindowWidth {
+				sidebarPinned.Set(false)
+			}
+		},
+	}
+	return core.View{
+		TestID: "workbench-body",
+		Style:  core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
+		Children: []core.Node{
+			core.Show{When: sidebarShown.Get, Then: func(cx *core.Scope) core.Node {
+				return core.Dynamic(func(cx *core.Scope) core.Node { return workbenchSidebar(cx, sidebar) })
+			}},
+			workbenchContent(cx, model),
+		},
+	}
 }
 
-func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), emptyMessage func() string, loading func() bool, filter *core.Signal[itemFilter], changesOnly *core.Signal[bool], browse *localBrowse, data func() WorkbenchData, listRef *core.Ref, useFullSet func() bool, retryAll func()) core.Node {
-	colors := ui.ColorsOf(cx)
+// workbenchContent 是右侧内容区，自上而下：错误横幅、标题卡、搜索行、
+// 筛选胶囊、列表卡、状态栏。
+func workbenchContent(cx *core.Scope, m *workbenchModel) core.Node {
 	return core.View{
-		TestID: "list-panel",
-		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(18), Gap: 12},
+		TestID: "workbench-content",
+		Style: core.Style{
+			FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0),
+			Direction: core.Column, Gap: 12,
+		},
 		StyleFunc: func() core.Style {
-			return paperSurface(cx)
+			if cx.Env().Window().Width < sidebarWindowWidth {
+				return core.Style{Padding: core.Edges{Top: 12, Bottom: 8, Left: 12, Right: 12}}
+			}
+			return contentPadding()
 		},
 		Children: []core.Node{
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-					core.Icon{SVG: lucide.ListTodo(), Label: "", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},
-					core.Text{Content: "指派记录", Style: ui.TypeTitle},
-				}},
-				core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 条记录", totalItems()) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			}},
-			// 筛选和「仅看本轮变化」收进列表卡，靠近内容，参考页分区头的做法。
-			workbenchFilters(cx, filter, changesOnly),
-			browse.controls(cx),
-			core.Show{When: func() bool { return data().PageLoading }, Then: func(*core.Scope) core.Node {
-				return core.Text{Content: "正在加载分页数据…", TestID: "page-loading", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
-			}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				core.Text{ContentFunc: func() string {
-					scope := snapshotScope(data())
-					if project := browse.project.Get(); project != "" {
-						scope += " · 项目：" + project
-					}
-					if q := browse.query.Get(); q != "" {
-						scope += " · 搜索：" + q
-					}
-					if loadPage != nil {
-						switch {
-						case data().AllLoading:
-							scope += " · 正在加载全部未完成记录…"
-						case useFullSet():
-							scope += fmt.Sprintf(" · 项目/搜索覆盖全部未完成记录（共 %d 条）", len(data().AllItems))
-						case data().AllError != "":
-							scope += " · 全部记录加载失败，项目/搜索仅筛选当前页"
-						case browse.project.Get() != "" || browse.query.Get() != "":
-							scope += " · 项目/搜索仅筛选当前页"
-						}
-					}
-					return scope
-				}, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-				core.Show{When: func() bool {
-					return retryAll != nil && loadPage != nil && (browse.project.Get() != "" || browse.query.Get() != "") && data().AllError != "" && !data().AllLoading
-				}, Then: func(*core.Scope) core.Node {
-					return ui.Button{Text: "重试完整筛选", TestID: "retry-full-filter", Variant: ui.ButtonGhost, OnPress: func() {
-						if data().AllError != "" {
-							// The effect intentionally avoids automatic retries after a
-							// failure. This button is the explicit retry entry point.
-							retryAll()
-						}
-					}}
-				}},
-			}},
+			core.Show{
+				When: func() bool { return strings.TrimSpace(m.props.data().ErrorMessage) != "" },
+				Then: func(cx *core.Scope) core.Node {
+					return errorBanner(cx, func() string { return m.props.data().ErrorMessage })
+				},
+			},
+			core.Dynamic(func(cx *core.Scope) core.Node { return workbenchHeaderCard(cx, m) }),
+			workbenchSearchRow(cx, m),
+			core.Dynamic(func(cx *core.Scope) core.Node { return workbenchToolbar(cx, m) }),
+			core.Dynamic(func(cx *core.Scope) core.Node { return workbenchListCard(cx, m) }),
+			core.Dynamic(func(cx *core.Scope) core.Node { return workbenchFooter(cx, m) }),
+			sidebarProjectPicker(cx, m.props, m.pickerOpen, m.props.OnSidebarProjects),
+		},
+	}
+}
 
+// scopeTitle 是标题卡的大标题：当前看的是哪一范围。项目优先，其次是
+// 「本轮变化」，再按类型；都没有条件时就是全部指派记录。
+func (m *workbenchModel) scopeTitle() string {
+	switch {
+	case m.browse.project.Get() != "":
+		return m.browse.project.Get()
+	case m.changesOnly.Get():
+		return "本轮变化"
+	}
+	switch m.filter.Get() {
+	case itemFilterTask:
+		return "任务"
+	case itemFilterStory:
+		return "需求"
+	case itemFilterBug:
+		return "Bug"
+	}
+	return "指派记录"
+}
+
+// scopeSubtitle 是标题卡的说明行：条数、快照口径、项目 / 搜索与全量集状态、
+// 上次刷新，用「·」串成一句。
+func (m *workbenchModel) scopeSubtitle() string {
+	data := m.props.data()
+	parts := []string{fmt.Sprintf("%d 条记录", m.totalItems()), snapshotScope(data)}
+	if project := m.browse.project.Get(); project != "" {
+		parts = append(parts, "项目："+project)
+	}
+	if query := m.browse.query.Get(); query != "" {
+		parts = append(parts, "搜索："+query)
+	}
+	if m.loadPage != nil {
+		switch {
+		case data.AllLoading:
+			parts = append(parts, "正在加载全部未完成记录…")
+		case m.useFullSet():
+			parts = append(parts, fmt.Sprintf("项目/搜索覆盖全部未完成记录（共 %d 条）", len(data.AllItems)))
+		case data.AllError != "":
+			parts = append(parts, "全部记录加载失败，项目/搜索仅筛选当前页")
+		case m.browse.project.Get() != "" || m.browse.query.Get() != "":
+			parts = append(parts, "项目/搜索仅筛选当前页")
+		}
+	}
+	if !data.LastSuccess.IsZero() {
+		parts = append(parts, "上次刷新 "+data.LastSuccess.Local().Format("2006-01-02 15:04"))
+	}
+	return strings.Join(parts, " · ")
+}
+
+// workbenchHeaderCard 是内容区顶部的深松色标题卡：范围名、说明行，右侧是
+// 与卡面同底的插画。
+func workbenchHeaderCard(cx *core.Scope, m *workbenchModel) core.Node {
+	return core.View{
+		TestID: "workbench-header",
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(98), FlexShrink: 0,
+			Padding: core.Edges{Left: 24}, CornerRadius: 12, Background: core.RGB(pine), Overflow: core.Hidden,
+		},
+		Children: []core.Node{
+			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 5}, Children: []core.Node{
+				core.Text{
+					TestID: "workbench-title", ContentFunc: m.scopeTitle, Role: core.RoleHeader, MaxLines: 1,
+					Style: core.Style{FontSize: 27, FontWeight: ui.Semibold, Color: core.RGB(pineText)},
+				},
+				core.Text{
+					TestID: "workbench-subtitle", ContentFunc: m.scopeSubtitle, MaxLines: 1,
+					Style: core.Style{FontSize: 12.5, Color: core.RGB(pineMuted)},
+				},
+			}},
+			// 插画宽度固定，窗口放不下时让位给标题与说明。
+			core.Show{When: func() bool { return cx.Env().Window().Width >= 900 }, Then: func(*core.Scope) core.Node {
+				return core.Image{Source: headerArt, ResizeMode: core.Contain, ElementsHidden: true,
+					Style: core.Style{Width: core.Pt(264), Height: core.Pt(98), FlexShrink: 0}}
+			}},
+		},
+	}
+}
+
+// workbenchSearchRow 是标题卡下面的一行：搜索框占满剩余宽度，右边是本页的
+// 主操作「立即刷新」。窄窗口里导航栏默认收起，行首多一个展开按钮。
+func workbenchSearchRow(cx *core.Scope, m *workbenchModel) core.Node {
+	refreshing := func() bool { return m.props.data().Loading }
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{
+		core.Show{When: func() bool { return cx.Env().Window().Width < sidebarWindowWidth }, Then: func(cx *core.Scope) core.Node {
+			// 展开状态跟着 sidebarPinned 变，所以包在 Dynamic 里重建。
+			return core.Dynamic(func(cx *core.Scope) core.Node {
+				pinned := m.sidebarPinned.Get()
+				label := "展开导航栏"
+				if pinned {
+					label = "收起导航栏"
+				}
+				return ui.IconButton{
+					TestID: "toggle-sidebar", Icon: lucide.PanelLeft, Size: 42, IconSize: 17, Label: label,
+					Selected: m.sidebarPinned.Get,
+					Tint: func() core.Color {
+						if pinned {
+							return ui.ColorsOf(cx).Accent()
+						}
+						return ui.ColorsOf(cx).Muted()
+					},
+					OnPress: func() { m.sidebarPinned.Set(!m.sidebarPinned.Get()) },
+				}
+			})
+		}},
+		m.browse.searchBox(cx),
+		ui.Button{
+			Text: "立即刷新", TestID: "refresh", Icon: lucide.RefreshCw, Variant: ui.ButtonOutline,
+			Style: core.Style{Height: core.Pt(42), CornerRadius: 8, FlexShrink: 0},
+			Busy:  refreshing, BusyLabel: "刷新中…",
+			Disabled: func() bool { return refreshing() || m.props.data().NeedsLogin },
+			OnPress: func() {
+				if m.props.OnRefresh != nil {
+					showFeedback(m.toaster, ui.ToastInfo, "正在刷新", "后台读取最近变化和总数")
+					m.props.OnRefresh()
+				}
+			},
+		},
+	}}
+}
+
+// workbenchToolbar 是筛选行：类型胶囊、「本轮变化」、已选项目，右侧是
+// 「列表 / 分栏」视图切换（窗口放得下分栏时才出现）。
+func workbenchToolbar(cx *core.Scope, m *workbenchModel) core.Node {
+	toggle := func() { m.changesOnly.Set(!m.changesOnly.Get()) }
+	nodes := []core.Node{
+		filterChip(cx, "filter-all", "全部", func() int { return m.kpis().total }, func() bool { return m.filter.Get() == itemFilterAll && !m.changesOnly.Get() },
+			func() { m.filter.Set(itemFilterAll) }),
+		filterChip(cx, "filter-task", "任务", func() int { return m.kpis().tasks }, func() bool { return m.filter.Get() == itemFilterTask },
+			func() { m.filter.Set(itemFilterTask) }),
+		filterChip(cx, "filter-story", "需求", func() int { return m.kpis().stories }, func() bool { return m.filter.Get() == itemFilterStory },
+			func() { m.filter.Set(itemFilterStory) }),
+		filterChip(cx, "filter-bug", "Bug", func() int { return m.kpis().bugs }, func() bool { return m.filter.Get() == itemFilterBug },
+			func() { m.filter.Set(itemFilterBug) }),
+		filterChip(cx, "changes-only", "本轮变化", func() int { return len(m.props.data().Changes) }, m.changesOnly.Get, toggle),
+	}
+	if project := m.browse.project.Get(); project != "" {
+		nodes = append(nodes, projectChip(cx, project, func() {
+			m.browse.project.Set("")
+			showFeedback(m.toaster, ui.ToastSuccess, "已取消项目筛选", "列表回到分页视图")
+		}))
+	}
+	nodes = append(nodes, core.View{Style: core.Style{FlexGrow: 1}})
+	if cx.Env().Window().Width >= splitWindowWidth {
+		nodes = append(nodes, viewToggle(cx, m.view, m.closeDetail))
+	}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap}, Children: nodes}
+}
+
+// filterChip 是一枚筛选胶囊：文字 + 计数，选中时铺满强调色。
+func filterChip(cx *core.Scope, testID, label string, count func() int, selected func() bool, onPress func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	style := chipStyle(cx)
+	text := colors.Text
+	if selected() {
+		style.Background = colors.AccentFill()
+		style.BorderColor = colors.AccentFill()
+		style.Hover = &core.Style{Background: cx.Palette().AccentHover}
+		text = colors.OnAccent
+	}
+	return core.View{
+		TestID: testID, Role: core.RoleButton,
+		Label:    fmt.Sprintf("%s，%d 条", label, count()),
+		Selected: func() bool { return selected() },
+		OnPress:  func(core.PressEvent) { onPress() },
+		Style:    style,
+		Children: []core.Node{
+			core.Text{Content: label, MaxLines: 1, Style: core.Style{FontSize: 12}, StyleFunc: ui.Colored(text)},
+			core.Text{
+				TestID: testID + "-count", ContentFunc: func() string { return fmt.Sprintf("%d", count()) }, MaxLines: 1,
+				Style: core.Style{FontSize: 10.5}, StyleFunc: ui.Colored(text),
+			},
+		},
+	}
+}
+
+// projectChip 是已选项目的胶囊：按下取消项目筛选。
+func projectChip(cx *core.Scope, project string, clear func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		TestID: "clear-project", Role: core.RoleButton, Label: "取消项目筛选：" + project,
+		OnPress: func(core.PressEvent) { clear() },
+		Style:   chipStyle(cx),
+		Children: []core.Node{
+			ui.Icon(lucide.Folder, 13, colors.Accent),
+			core.Text{Content: project, MaxLines: 1, Style: core.Style{MaxWidth: core.Pt(220), FontSize: 12}, StyleFunc: ui.Colored(colors.Text)},
+			ui.Icon(lucide.X, 12, colors.Muted),
+		},
+	}
+}
+
+// chipStyle 是筛选胶囊的常态：白底细边、30 高，悬浮换一层浅底。
+func chipStyle(cx *core.Scope) core.Style {
+	colors := ui.ColorsOf(cx)
+	return core.Style{
+		Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+		Height: core.Pt(30), Padding: core.Edges{Left: 10, Right: 10},
+		CornerRadius: 7, BorderWidth: 1, FocusVisible: ui.FocusRing(cx, -2),
+		Background: colors.Surface(), BorderColor: colors.Border(),
+		Hover: &core.Style{Background: colors.Hover()},
+	}
+}
+
+// viewToggle 是「列表 / 分栏」切换，当前视图高亮；窗口放得下分栏时才出现。
+// 切换时调用 onSwitch 收起详情：否则从分栏切到列表，右栏里的详情会变成弹窗
+// 突然盖上来。
+func viewToggle(cx *core.Scope, view *core.Signal[viewMode], onSwitch func()) core.Node {
+	colors := ui.ColorsOf(cx)
+	segment := func(mode viewMode, label string, icon func() *core.SVG) core.Node {
+		// 选中态一律从信号里读：按钮不必靠外层重建才更新高亮。
+		active := func() bool { return view.Get() == mode }
+		tint := func() core.Color {
+			if active() {
+				return colors.Accent()
+			}
+			return colors.Muted()
+		}
+		return core.View{
+			TestID: "view-" + string(mode), Role: core.RoleButton, Label: label + "视图",
+			Selected: active,
+			OnPress: func(core.PressEvent) {
+				view.Set(mode)
+				onSwitch()
+			},
+			Style: core.Style{
+				Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Gap: 5,
+				Height: core.Pt(28), Padding: core.Symmetric(0, 9), CornerRadius: 5, FocusVisible: ui.FocusRing(cx, -2),
+			},
+			StyleFunc: func() core.Style {
+				if active() {
+					return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
+				}
+				return core.Style{Hover: &core.Style{Background: colors.Hover()}}
+			},
+			Children: []core.Node{
+				ui.Icon(icon, 15, tint),
+				core.Text{Content: label, Style: core.Style{FontSize: 12, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(tint)},
+			},
+		}
+	}
+	return core.View{
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 2, Padding: core.All(3),
+			Background: colors.Inset(), CornerRadius: 8, FlexShrink: 0},
+		Children: []core.Node{segment(viewList, "列表", lucide.List), segment(viewSplit, "分栏", lucide.PanelRight)},
+	}
+}
+
+// workbenchListCard 是内容区的列表卡：一张白卡，分栏时卡内再分「列表 |
+// 详情」，列表视图时详情走弹窗。
+func workbenchListCard(cx *core.Scope, m *workbenchModel) core.Node {
+	colors := ui.ColorsOf(cx)
+	card := core.View{
+		Style: core.Style{
+			FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Direction: core.Row,
+			Background: colors.Surface(), CornerRadius: 10, BorderWidth: 1, BorderColor: colors.Border(), Overflow: core.Hidden,
+		},
+	}
+	if m.split() {
+		card.TestID = "workbench-split"
+		card.Children = []core.Node{ui.ResizablePanelGroup{
+			TestID: "workbench-panes", HandleLabel: "调整列表与详情的宽度",
+			Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0)},
+			Panels: []base.ResizablePanel{
+				{MinSize: listPaneMinWidth, Children: []core.Node{workbenchListPart(cx, m)}},
+				{Size: m.detailWidth, MinSize: detailPaneMinWidth, Children: []core.Node{
+					itemDetailPane(cx, m.actions.selected, m.props.OnOpenURL, m.closeDetail, m.actions, m.exportItem, m.dispatchItem,
+						m.dispatchLabel, m.toaster, m.props.OnLoadItemDetail, m.props.OnLoadImage, m.props.OnAddItemComment, m.reload),
+				}},
+			},
+		}}
+		return card
+	}
+	card.Children = []core.Node{workbenchListPart(cx, m)}
+	// 弹窗只在列表视图里构造：读详情是构造弹窗时的副作用，分栏时若也构造
+	// 一份，每次选中都会多读一遍详情。
+	return core.Group{card, itemDetailDialog(cx, m.actions.selected, m.props.OnOpenURL, m.closeDetail, m.actions, m.exportItem, m.dispatchItem,
+		m.dispatchLabel, m.toaster, m.props.OnLoadItemDetail, m.props.OnLoadImage, m.props.OnAddItemComment, m.reload)}
+}
+
+// workbenchListPart 是列表卡里的列表部分：表头、加载与重试提示、事项列表、
+// 分页。
+func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
+	colors := ui.ColorsOf(cx)
+	data := m.props.data
+	entries, filter, changesOnly, browse := m.entries, m.filter, m.changesOnly, m.browse
+	return core.View{
+		TestID: "list-panel",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
+		Children: []core.Node{
+			// 表头与参考应用的表头同款：浅灰绿底、下压一条细线。
+			core.View{
+				TestID: "list-columns",
+				Style: core.Style{
+					Direction: core.Row, AlignItems: core.AlignCenter, Height: core.Pt(32), FlexShrink: 0,
+					Padding:    core.Edges{Left: 18, Right: 18},
+					Background: colors.Inset(), BorderColor: colors.Line(), Borders: core.Edges{Bottom: 1},
+				},
+				Children: []core.Node{
+					core.Text{Content: "事项", MaxLines: 1, Style: core.Style{FontSize: 12, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Accent)},
+					core.View{Style: core.Style{FlexGrow: 1}},
+					core.Text{Content: "状态 / 更新", MaxLines: 1, Style: core.Style{FontSize: 12, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Muted)},
+				},
+			},
+			core.Show{When: func() bool { return data().PageLoading }, Then: func(*core.Scope) core.Node {
+				return core.Text{Content: "正在加载分页数据…", TestID: "page-loading", MaxLines: 1,
+					Style:     core.Style{FontSize: 11.5, Padding: core.Edges{Left: 18, Top: 8}},
+					StyleFunc: ui.Colored(colors.Muted)}
+			}},
+			core.Show{When: func() bool {
+				return m.loadPage != nil && (browse.project.Get() != "" || browse.query.Get() != "") && data().AllError != "" && !data().AllLoading
+			}, Then: func(*core.Scope) core.Node {
+				// 全量集失败后不自动重试（避免反复打服务端），这里给一个明确的
+				// 重试入口。
+				return core.View{TestID: "full-filter-error", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap,
+					Padding: core.Symmetric(6, 18)}, Children: []core.Node{
+					core.Text{Content: "全部记录加载失败，项目/搜索仅筛选当前页", MaxLines: 2,
+						Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), FontSize: 12}, StyleFunc: ui.Colored(colors.Danger)},
+					ui.Button{Text: "重试完整筛选", TestID: "retry-full-filter", Variant: ui.ButtonOutline, OnPress: func() {
+						if data().AllError != "" && m.props.OnLoadAll != nil {
+							m.props.OnLoadAll()
+						}
+					}},
+				}}
+			}},
 			ui.List{
-				TestID: "item-list", Label: "禅道待办事项", Selection: selection, OnSelectionChange: onSelectionChange, Ref: listRef,
+				TestID: "item-list", Label: "禅道待办事项", Selection: m.selection, OnSelectionChange: m.onSelectionChange, Ref: m.listRef,
 				Count: func() int { return len(entries()) },
 				Key: func(i int) any {
 					if entry := entries()[i]; entry.header {
@@ -481,8 +880,9 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 					}
 					return entry.item.Title
 				}, EstimatedSize: 56, Gap: 6,
+				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), Padding: core.Edges{Left: 6, Right: 6}},
 				Empty: core.Dynamic(func(cx *core.Scope) core.Node {
-					if loading() {
+					if m.initialLoad() {
 						return loadingState(cx)
 					}
 					clearFilters := filter.Get() != itemFilterAll || changesOnly.Get() || browse.query.Get() != "" || browse.project.Get() != ""
@@ -493,21 +893,14 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 						browse.query.Set("")
 						browse.project.Set("")
 					}
-					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter, CornerRadius: 10}, StyleFunc: func() core.Style {
-						return core.Style{
-							Background:  colors.Inset(),
-							Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.06))},
-							BorderWidth: 1, BorderColor: core.RGBA(cobaltChipLine, 0.65),
-						}
-					}, Children: []core.Node{
+					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter}, Children: []core.Node{
 						illustration("empty-list-art", inboxAtRest, 162, 105),
-						core.Text{ContentFunc: emptyMessage, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{ContentFunc: m.emptyMessage, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 						core.Show{When: func() bool { return clearFilters }, Then: func(*core.Scope) core.Node {
 							return ui.Button{Text: "清除全部筛选", TestID: "clear-all-filters", Variant: ui.ButtonOutline, OnPress: clear}
 						}},
 					}}
 				}),
-				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0)},
 				Row: func(rowCx *core.Scope, row core.ListRow) core.Node {
 					current := core.NewMemo(rowCx, func() listEntry {
 						rows, i := entries(), row.Index()
@@ -521,40 +914,91 @@ func workbenchList(cx *core.Scope, entries func() []listEntry, totalItems func()
 						if entry.header {
 							return projectGroupHeader(cx, entry)
 						}
-						item := entry.item
-						if item.ID == "" {
+						if entry.item.ID == "" {
 							return core.View{}
 						}
-						allFilter := filter.Get() == itemFilterAll
-						idText := core.Text{Content: "#" + item.ID, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)}
-						// 状态为 active 是这里最常见的默认态，逐行重复没有信息量；
-						// 其它状态（doing/wait/closed…）仍保留徽标。
-						meta := make([]core.Node, 0, 2)
-						if strings.ToLower(strings.TrimSpace(item.Status)) != "active" {
-							meta = append(meta, statusBadge(func() string { return item.Status }))
-						}
-						if updated := formatUpdatedAt(item.UpdatedAt); updated != "—" {
-							meta = append(meta, core.Text{Content: updated, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)})
-						}
-						// 禅道 ID 与标题同一行（ID 在左），避免标题下面多出一行；
-						// 「全部」页保留类型标签并靠右对齐。
-						title := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 6, MinWidth: core.Pt(0)}, Children: []core.Node{
-							idText,
-							core.Text{Content: item.Title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)})},
-						}}
-						content := []core.Node{title}
-						if len(meta) > 0 {
-							content = append(content, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: meta})
-						}
-						children := []core.Node{core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: content}}
-						if allFilter {
-							children = append(children, typePill(cx, item.Type))
-						}
-						return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Cursor: core.CursorPointer}, Children: children}
+						return listItemRow(cx, entry.item, filter.Get() == itemFilterAll)
 					})
 				},
 			},
-			workbenchPagination(cx, totalItems, loadPage, page, pageSize, data, useFullSet),
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter}, StyleFunc: func() core.Style {
+				return core.Style{Padding: core.Edges{Left: 14, Right: 14, Top: 6, Bottom: 10}, BorderColor: colors.Line(), Borders: core.Edges{Top: 1}}
+			}, Children: []core.Node{
+				workbenchPagination(cx, m.totalItems, m.loadPage, m.page, m.pageSize, data, m.useFullSet),
+			}},
+		},
+	}
+}
+
+// listItemRow 是列表里的一条事项：禅道 ID 与标题同一行（ID 在左），状态
+// 徽标与更新时间在下一行；「全部」视图在行尾保留类型标签。
+func listItemRow(cx *core.Scope, item domain.Item, allFilter bool) core.Node {
+	colors := ui.ColorsOf(cx)
+	// 状态为 active 是最常见的默认态，逐行重复没有信息量；其它状态
+	// （doing/wait/closed…）仍保留徽标。
+	meta := make([]core.Node, 0, 2)
+	if strings.ToLower(strings.TrimSpace(item.Status)) != "active" {
+		meta = append(meta, statusBadge(cx, func() string { return item.Status }))
+	}
+	if updated := formatUpdatedAt(item.UpdatedAt); updated != "—" {
+		meta = append(meta, core.Text{Content: updated, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)})
+	}
+	content := []core.Node{core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignBaseline, Gap: 6, MinWidth: core.Pt(0)}, Children: []core.Node{
+		core.Text{Content: "#" + item.ID, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)},
+		core.Text{Content: item.Title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)})},
+	}}}
+	if len(meta) > 0 {
+		content = append(content, core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: meta})
+	}
+	children := []core.Node{core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: content}}
+	if allFilter {
+		children = append(children, typePill(cx, item.Type))
+	}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Cursor: core.CursorPointer}, Children: children}
+}
+
+// workbenchFooter 是内容区底部的状态栏：左侧账号、连接状态与上次刷新，右侧
+// 是快捷键提示。调用方放在 Dynamic 里，数据变化时重建。
+func workbenchFooter(cx *core.Scope, m *workbenchModel) core.Node {
+	colors := ui.ColorsOf(cx)
+	data := m.props.data()
+	account := strings.TrimSpace(data.Account)
+	if account == "" {
+		account = "未登录"
+	}
+	connection := "未连接"
+	statusColor := colors.Warn
+	if data.Connected {
+		connection = "已连接"
+		switch data.SyncMode {
+		case "api":
+			connection = "已连接 · API 同步"
+		case "hybrid":
+			connection = "已连接 · API + 网页"
+		case "web":
+			connection = "已连接 · 网页抓取"
+		}
+		statusColor = colors.Up
+	}
+	lastSuccess := "尚未刷新"
+	if !data.LastSuccess.IsZero() {
+		lastSuccess = "上次刷新 " + data.LastSuccess.Local().Format("2006-01-02 15:04")
+	}
+	note := core.Style{FontSize: 11}
+	return core.View{
+		TestID: "workbench-footer",
+		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0},
+		Children: []core.Node{
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+				core.View{Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: ui.RadiusFull, FlexShrink: 0},
+					StyleFunc: func() core.Style { return core.Style{Background: statusColor()} }},
+				core.Text{Content: account, MaxLines: 1, Style: note, StyleFunc: ui.Colored(colors.Muted)},
+				core.Text{Content: connection, MaxLines: 1, Style: note, StyleFunc: ui.Colored(statusColor)},
+				core.Text{Content: lastSuccess, MaxLines: 1, Style: note, StyleFunc: ui.Colored(colors.Muted)},
+			}},
+			core.Show{When: func() bool { return cx.Env().Window().Width >= sidebarWindowWidth }, Then: func(*core.Scope) core.Node {
+				return core.Text{Content: "Ctrl+K 命令　·　Ctrl+R 刷新", MaxLines: 1, Style: core.Style{FontSize: 11.5}, StyleFunc: ui.Colored(colors.Faint)}
+			}},
 		},
 	}
 }
@@ -714,7 +1158,7 @@ func projectEntries(items []domain.Item) []listEntry {
 // 分区的视觉锚点；不参与选中。色条与行首色点同色，滚动时也能分辨项目。
 func projectGroupHeader(cx *core.Scope, entry listEntry) core.Node {
 	colors := ui.ColorsOf(cx)
-	accent := projectAccent(entry.name)
+	tone := projectAccent(entry.name)
 	return core.View{
 		TestID: "project-group-" + entry.name,
 		Style: core.Style{
@@ -727,14 +1171,14 @@ func projectGroupHeader(cx *core.Scope, entry listEntry) core.Node {
 		},
 		Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pt(3), Height: core.Pt(14), CornerRadius: 2, FlexShrink: 0}, StyleFunc: func() core.Style {
-				return core.Style{Background: accent}
+				return core.Style{Background: tone}
 			}},
 			core.Text{Content: entry.name, MaxLines: 1, Style: ui.TypeLabel.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
 			core.View{Style: core.Style{Padding: core.Symmetric(1, 7), CornerRadius: 999, FlexShrink: 0}, StyleFunc: func() core.Style {
-				return core.Style{Background: ui.Alpha(accent, 0.10)}
+				return core.Style{Background: ui.Alpha(tone, 0.10)}
 			}, Children: []core.Node{
 				core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 项", entry.count) }, Style: ui.TypeCaption, StyleFunc: func() core.Style {
-					return core.Style{Color: accent}
+					return core.Style{Color: tone}
 				}},
 			}},
 		},
@@ -754,24 +1198,35 @@ func projectAccent(name string) core.Color {
 	return projectAccents[int(h.Sum32())%len(projectAccents)]
 }
 
-// statusBadge 是行内状态胶囊：语义色由状态映射（进行中钴蓝、活跃 Bug
+// statusBadge 是行内状态胶囊：语义色由状态映射（进行中任务蓝、活跃 Bug
 // 红、待处理琥珀、完结绿），文本保持禅道原词。
-func statusBadge(status func() string) core.Node {
-	return ui.Badge{
-		TextFunc: status,
-		VariantFunc: func() ui.BadgeVariant {
-			switch strings.ToLower(strings.TrimSpace(status())) {
-			case "doing":
-				return ui.BadgeAccent
-			case "active":
-				return ui.BadgeDanger
-			case "wait":
-				return ui.BadgeWarn
-			case "closed", "done", "completed", "cancelled", "resolved", "fixed":
-				return ui.BadgeSuccess
-			}
-			return ui.BadgeNeutral
+func statusBadge(cx *core.Scope, status func() string) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		switch strings.ToLower(strings.TrimSpace(status())) {
+		case "doing":
+			// 主色是松绿，和「已完结」的绿分不开，「进行中」单独用任务蓝。
+			return tintedBadge(cx, status, core.RGB(taskInk))
+		case "active":
+			return ui.Badge{TextFunc: status, Variant: ui.BadgeDanger}
+		case "wait":
+			return ui.Badge{TextFunc: status, Variant: ui.BadgeWarn}
+		case "closed", "done", "completed", "cancelled", "resolved", "fixed":
+			return ui.Badge{TextFunc: status, Variant: ui.BadgeSuccess}
+		}
+		return ui.Badge{TextFunc: status}
+	})
+}
+
+// tintedBadge 是按指定颜色染色的状态胶囊，观感与 ui.Badge 的染色变体一致，
+// 用于内置变体覆盖不到的语义色。
+func tintedBadge(cx *core.Scope, text func() string, tint core.Color) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{
+		Style: core.Style{Padding: core.Symmetric(2, 8), AlignSelf: core.AlignStart, CornerRadius: 12, JustifyContent: core.JustifyCenter, BorderWidth: 1},
+		StyleFunc: func() core.Style {
+			return core.Style{Background: ui.Mix(colors.Background(), tint, 0.12), BorderColor: ui.Mix(colors.Background(), tint, 0.3)}
 		},
+		Children: []core.Node{ui.Textf(text, 11, ui.Medium, func() core.Color { return ui.Mix(tint, colors.Text(), 0.3) })},
 	}
 }
 
@@ -807,7 +1262,7 @@ func loadingState(cx *core.Scope) core.Node {
 		StyleFunc: func() core.Style {
 			return core.Style{
 				Background:  colors.Inset(),
-				Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(cloudSurface, 0), core.RGBA(cobalt, 0.04))},
+				Gradients:   []core.Gradient{core.LinearGradient(180, core.RGBA(surfaceWhite, 0), core.RGBA(accent, 0.04))},
 				BorderWidth: 1, BorderColor: colors.Border(),
 			}
 		},
@@ -878,164 +1333,6 @@ func finishedStatus(status string) bool {
 	}
 }
 
-// workbenchHeader 是账户型头部：kicker、账号名主标题、连接与刷新元信息，
-// 右侧保留设置和唯一主操作「立即刷新」。
-func workbenchHeader(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen *core.Signal[bool], openMyDashboard func(), toaster *ui.Toaster) core.Node {
-	colors := ui.ColorsOf(cx)
-	account := func() string {
-		value := strings.TrimSpace(props.data().Account)
-		if value == "" {
-			return "未登录"
-		}
-		return value
-	}
-	connection := func() string {
-		if !props.data().Connected {
-			return "未连接"
-		}
-		switch props.data().SyncMode {
-		case "api":
-			return "已连接 · API 同步"
-		case "hybrid":
-			return "已连接 · API + 网页"
-		case "web":
-			return "已连接 · 网页抓取"
-		}
-		return "已连接"
-	}
-	statusColor := func() core.Color {
-		if props.data().Connected {
-			return colors.Up()
-		}
-		return colors.Warn()
-	}
-	lastSuccess := func() string {
-		value := props.data().LastSuccess
-		if value.IsZero() {
-			return "尚未刷新"
-		}
-		return "上次刷新 " + value.Local().Format("2006-01-02 15:04")
-	}
-
-	workspaceActions := []core.Node{}
-	if !props.data().NeedsLogin {
-		workspaceActions = append(workspaceActions, ui.Button{
-			Text: "我的", TestID: "open-my", Variant: ui.ButtonOutline,
-			Icon: lucide.LayoutDashboard, OnPress: openMyDashboard,
-		})
-	}
-	if props.NotifyHistory != nil {
-		workspaceActions = append(workspaceActions,
-			ui.Button{
-				Text: "报表", TestID: "open-report", Variant: ui.ButtonOutline,
-				Icon: lucide.ChartLine, OnPress: func() {
-					if props.OnOpenReport != nil {
-						props.OnOpenReport()
-					}
-				},
-			},
-		)
-	}
-	activityActions := []core.Node{ui.Button{
-		Text: "智能体", TestID: "open-agent-runs", Variant: ui.ButtonOutline,
-		Icon: lucide.Bot, OnPress: func() { agentRunsOpen.Set(true) },
-	}}
-	if props.OnStartCLIFlow != nil {
-		activityActions = append(activityActions, ui.Button{
-			Text: "CLI 流程", TestID: "open-cli-flows", Variant: ui.ButtonOutline,
-			Icon: lucide.Activity,
-			TextFunc: func() string {
-				pending := 0
-				for _, flow := range props.data().CLIFlows {
-					if flow.AwaitingApproval() {
-						pending++
-					}
-				}
-				if pending > 0 {
-					return fmt.Sprintf("CLI 流程 · %d 待批", pending)
-				}
-				return "CLI 流程"
-			},
-			OnPress: func() { cliFlowsOpen.Set(true) },
-		})
-	}
-	systemActions := []core.Node{}
-	if props.NotifyHistory != nil {
-		systemActions = append(systemActions, ui.Button{
-			Text: "通知", TestID: "open-notify-history", Variant: ui.ButtonOutline,
-			Icon: lucide.Bell, OnPress: func() { notifyHistoryOpen.Set(true) },
-		})
-	}
-	if props.OnLoadLogs != nil {
-		systemActions = append(systemActions, ui.Button{
-			Text: "日志", TestID: "open-logs", Variant: ui.ButtonOutline,
-			Icon: lucide.ScrollText, OnPress: func() { logsOpen.Set(true) },
-		})
-	}
-	settings := ui.Button{
-		Text: "设置", TestID: "open-settings", Variant: ui.ButtonOutline,
-		Icon: lucide.Settings, OnPress: func() { settingsOpen.Set(true) },
-	}
-	// 立即刷新是本页唯一主操作：cloud-cobalt 的钴蓝实心按钮。
-	refresh := ui.Button{
-		Text: "立即刷新", TestID: "refresh", Size: ui.SizeLarge,
-		Icon:      lucide.RefreshCw,
-		Color:     ui.Fixed(core.RGB(cobalt)),
-		TextStyle: core.Style{Color: core.RGB(0xFFFFFF)},
-		Tint:      ui.Fixed(core.RGB(0xFFFFFF)),
-		Busy:      func() bool { return props.data().Loading }, BusyLabel: "刷新中…",
-		Disabled: func() bool { return props.data().Loading || props.data().NeedsLogin },
-	}
-	if props.OnRefresh != nil {
-		refresh.OnPress = func() {
-			showFeedback(toaster, ui.ToastInfo, "正在刷新", "后台读取最近变化和总数")
-			props.OnRefresh()
-		}
-	}
-
-	return core.View{
-		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 16, Wrap: core.Wrap},
-		Children: []core.Node{
-			core.Show{When: func() bool { return cx.Env().Window().Width >= 1050 && cx.Env().Window().Height >= 620 }, Then: func(*core.Scope) core.Node { return illustration("workbench-planner", dayPlanner, 117, 57) }},
-			core.View{Style: core.Style{Gap: 5, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-				monoCap(cx, "禅道助手 · 工作台", colors.Accent),
-				core.Text{
-					ContentFunc: account, Role: core.RoleHeader,
-					Style: ui.TypeHeading.Merge(core.Style{FontSize: 26, LineHeight: 32, LetterSpacingEm: -0.02}),
-				},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap}, Children: []core.Node{
-					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{
-						core.View{Style: core.Style{Width: core.Pt(7), Height: core.Pt(7), CornerRadius: ui.RadiusFull}, StyleFunc: func() core.Style { return core.Style{Background: statusColor()} }},
-						core.Text{ContentFunc: connection, Style: ui.TypeCaption, StyleFunc: ui.Colored(statusColor)},
-					}},
-					core.Text{ContentFunc: lastSuccess, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-				}},
-			}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				workbenchToolGroup(cx, "工作区", workspaceActions),
-				workbenchToolGroup(cx, "处理", activityActions),
-				workbenchToolGroup(cx, "系统", append(systemActions, settings)),
-				refresh,
-			}},
-		},
-	}
-}
-
-func workbenchToolGroup(cx *core.Scope, label string, actions []core.Node) core.Node {
-	if len(actions) == 0 {
-		return core.View{}
-	}
-	colors := ui.ColorsOf(cx)
-	return core.View{
-		Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap, Padding: core.Symmetric(4, 6), BorderWidth: 1, CornerRadius: 10, FlexShrink: 1},
-		StyleFunc: func() core.Style { return core.Style{Background: colors.Inset(), BorderColor: colors.Border()} },
-		Children: []core.Node{
-			core.Text{Content: label, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Muted)},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Wrap: core.Wrap}, Children: actions},
-		},
-	}
-}
-
 // monoCap 是参考页 .cap/.code 的等宽小字代号角色：小号、加粗、字距排开。
 func monoCap(cx *core.Scope, content string, colored func() core.Color) core.Node {
 	return core.Text{
@@ -1049,40 +1346,10 @@ func monoCap(cx *core.Scope, content string, colored func() core.Color) core.Nod
 	}
 }
 
-func workbenchSummary(cx *core.Scope, kpis func() kpiCounts) core.Node {
-	colors := ui.ColorsOf(cx)
-	group := func(nodes ...core.Node) core.Node {
-		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap, MinWidth: core.Pt(0), FlexShrink: 1}, Children: nodes}
-	}
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Wrap: core.Wrap, Gap: 12, Padding: core.Symmetric(10, 16)}, StyleFunc: func() core.Style {
-		style := paperSurface(cx)
-		// 统计条右侧铺一层淡淡的钴蓝斜光，和画布雾气同向。
-		style.Gradients = []core.Gradient{core.LinearGradient(115, core.RGBA(cobalt, 0), core.RGBA(cobalt, 0.07))}
-		return style
-	}, Children: []core.Node{
-		group(ui.Tooltip{Text: "当前指派给我的全部记录，包含已完结事项", Trigger: monoCap(cx, "指派记录", colors.Muted)},
-			core.Text{TestID: "kpi-open-value", ContentFunc: func() string { k := kpis(); return strconv.Itoa(k.total) }, Style: ui.TypeHeading, StyleFunc: ui.Colored(colors.Accent)},
-			anchorStat(cx, "指派任务", func() int { return kpis().tasks }, "kpi-tasks-value"),
-			anchorStat(cx, "指派需求", func() int { return kpis().stories }, "kpi-stories-value"),
-			anchorStat(cx, "指派 Bug", func() int { return kpis().bugs }, "kpi-bugs-value")),
-		group(ui.Tooltip{Text: "相对上次刷新的变化；可用「仅看本轮变化」查看明细", Trigger: monoCap(cx, "本轮动态", colors.Muted)},
-			anchorStat(cx, "新增", func() int { return kpis().added }, "kpi-new-value"),
-			anchorStat(cx, "状态变化", func() int { return kpis().statusChanges }, "kpi-status-value")),
-	}}
-}
-
-func anchorStat(cx *core.Scope, label string, value func() int, testID string) core.Node {
-	colors := ui.ColorsOf(cx)
-	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignEnd, Gap: 5}, Children: []core.Node{
-		core.Text{ContentFunc: func() string { return strconv.Itoa(value()) }, TestID: testID, Style: ui.TypeTitle.Merge(core.Style{FontSize: 15, LineHeight: 20})},
-		core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-	}}
-}
-
-// accentChip 是参考页导航图标的钴蓝软座：浅钴底、钴边、钴蓝线性图标，
-// 夜色下换成半透明钴底保持对比，仅用于标签行，不承担操作。
+// accentChip 是标题行图标的松绿软座：浅松绿底、松绿边、松绿线性图标，仅用于
+// 标签行，不承担操作。
 func accentChip(cx *core.Scope, svg func() *core.SVG) core.Node {
-	tint, line, ink := core.RGB(cobaltSoft), core.RGB(cobaltChipLine), core.RGB(cobaltDark)
+	tint, line, ink := core.RGB(accentSoft), core.RGB(accentLine), core.RGB(accentDeep)
 	return core.View{
 		Style:     core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 7, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, BorderWidth: 1},
 		StyleFunc: func() core.Style { return core.Style{Background: tint, BorderColor: line} },
@@ -1094,7 +1361,7 @@ func accentChip(cx *core.Scope, svg func() *core.SVG) core.Node {
 }
 
 // paperSurface 是主内容卡面：白底、细描边、12px 圆角加两层很轻的投影，
-// 对应 cloud-cobalt 的白卡材质：近处一条硬边，远处一层钴调柔雾。
+// 对应 cloud-accent 的白卡材质：近处一条硬边，远处一层钴调柔雾。
 func paperSurface(cx *core.Scope) core.Style {
 	colors := ui.ColorsOf(cx)
 	return core.Style{
@@ -1106,15 +1373,15 @@ func paperSurface(cx *core.Scope) core.Style {
 
 // cardShadow 是白卡的贴地阴影，勾出卡片边缘。
 func cardShadow() core.BoxShadow {
-	return ui.Shadow(0, 1, 2, 0, core.RGBA(cloudInk, 0.05))
+	return ui.Shadow(0, 1, 2, 0, core.RGBA(textInk, 0.05))
 }
 
 // cardLift 是白卡的悬浮柔雾，用低饱和钴色代替灰黑，层次更干净。
 func cardLift() core.BoxShadow {
-	return ui.Shadow(0, 10, 28, -6, core.RGBA(cobalt, 0.10))
+	return ui.Shadow(0, 10, 28, -6, core.RGBA(accent, 0.10))
 }
 
-// dialogChrome 是 cloud-cobalt 的对话框壳：白底、细边、14px 圆角加一层
+// dialogChrome 是 cloud-accent 的对话框壳：白底、细边、14px 圆角加一层
 // 明确的深投影，设置弹窗和详情弹窗共用。
 func dialogChrome(cx *core.Scope) core.Style {
 	colors := ui.ColorsOf(cx)
@@ -1123,8 +1390,8 @@ func dialogChrome(cx *core.Scope) core.Style {
 		CornerRadius: 14, BorderCurve: core.BorderCurveContinuous,
 		// 阴影收薄：原来 0.22/72 的深阴影在边缘会糊成一条很重的黑边。
 		Shadows: []core.BoxShadow{
-			ui.Shadow(0, 2, 10, 0, core.RGBA(cloudInk, 0.06)),
-			ui.Shadow(0, 20, 52, -10, core.RGBA(cloudInk, 0.13)),
+			ui.Shadow(0, 2, 10, 0, core.RGBA(textInk, 0.06)),
+			ui.Shadow(0, 20, 52, -10, core.RGBA(textInk, 0.13)),
 		},
 	}
 }
@@ -1138,8 +1405,8 @@ func settingsDialogChrome(cx *core.Scope) core.Style {
 	return dialogChrome(cx).Merge(core.Style{Width: core.Pt(width), Height: core.Pt(height)})
 }
 
-// detailDialogChrome 是事项详情弹窗的尺寸与外壳：宽度按正文阅读放大到 760，
-// 长内容在固定高度内滚动，窄窗口自动让位给弹窗边距。
+// detailDialogChrome 是窄窗口里事项详情弹窗的尺寸与外壳：宽度按正文阅读
+// 放大到 760，长内容在固定高度内滚动，窄窗口自动让位给弹窗边距。
 func detailDialogChrome(cx *core.Scope) core.Style {
 	window := cx.Env().Window()
 	width := min(core.Points(760), max(core.Points(320), window.Width-80))

@@ -39,6 +39,12 @@ var popupMailSource []byte
 //go:embed art/brand-mark.svg
 var brandMarkSource []byte
 
+// headerArtSource 是内容区标题卡右侧的插画，与「工作助手」的标题卡同一张
+// 素材：深松色网格底上一只文件收纳盒，左缘与卡面同色、无缝衔接。
+//
+//go:embed art/header-archive.png
+var headerArtSource []byte
+
 var (
 	popupMail      = core.MustParseSVG(popupMailSource)
 	popupChecklist = core.MustParseSVG(popupChecklistSource)
@@ -51,6 +57,8 @@ var (
 	agentConsole   = core.MustParseSVG(agentConsoleSource)
 	reportFolio    = core.MustParseSVG(reportFolioSource)
 	brandMark      = core.MustParseSVG(brandMarkSource)
+	// headerArt 是标题卡插画，尺寸与卡面等高，靠右贴边。
+	headerArt = core.ImageSource{Data: headerArtSource}
 )
 
 // illustration 以固定尺寸嵌入矢量插画；不给尺寸时视图会随容器拉伸，放大后

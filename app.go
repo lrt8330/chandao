@@ -84,6 +84,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnDispatchAgent:      runtime.dispatchAgent,
 				OnAgentSettings:      runtime.updateAgentSettings,
 				OnCLISettings:        runtime.updateCLISettings,
+				OnSidebarProjects:    runtime.updateSidebarProjects,
 				OnTestCLI:            runtime.testCLI,
 				OnStartCLIFlow:       runtime.startCLIFlow,
 				OnApproveCLIFlow:     runtime.approveCLIFlow,
@@ -108,7 +109,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				view = ui.Workbench(viewCx, props)
 			})
 			return view
-		}))
+		}), ui.WindowSubtitle)
 	}
 
 	// WindowClosing has no Forced flag in NSGo v0.3.4. QuitRequest does, so

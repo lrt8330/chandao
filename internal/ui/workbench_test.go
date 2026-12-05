@@ -3,6 +3,7 @@ package ui
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,7 +20,6 @@ const settingsTestBaseURL = "http://zentao.example/biz/"
 func TestWorkbenchShowsLoginPanel(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{NeedsLogin: true, Items: testItems()}})
 
-	app.Find("text:未登录")
 	app.Find("id:login-panel")
 	app.Find("text:请先登录禅道账号")
 	app.Find("id:login-account")
@@ -33,8 +33,8 @@ func TestWorkbenchShowsLoginPanel(t *testing.T) {
 	if app.Exists("id:item-list") || app.Exists("id:filter-all") {
 		t.Fatal("workbench controls are visible before login")
 	}
-	if !app.Find("id:refresh").Props.Disabled {
-		t.Fatal("refresh is enabled before login")
+	if app.Exists("id:workbench-sidebar") {
+		t.Fatal("navigation sidebar is visible before login")
 	}
 }
 
@@ -230,15 +230,15 @@ func TestWorkbenchSelectsRowAndOpensZentao(t *testing.T) {
 	})
 
 	if app.Exists("id:item-detail") {
-		t.Fatal("detail dialog is visible before a row is selected")
+		t.Fatal("detail is visible before a row is selected")
 	}
+	app.Find("id:detail-empty")
 	app.Press("label:修复登录页")
-	detail := app.Find("id:item-detail")
-	if got := detail.Frame.Size.Width; got != 760 {
-		t.Fatalf("detail dialog width = %v, want 760", got)
-	}
-	if detail.Props.Role != core.RoleDialog {
-		t.Fatalf("detail role = %v, want dialog", detail.Props.Role)
+	app.Find("id:item-detail")
+	// 宽窗口：详情显示在列表右侧的常驻栏里，不盖住列表。
+	assertDetailBesideList(t, app)
+	if app.Exists("id:detail-empty") {
+		t.Fatal("empty hint remains after selecting a row")
 	}
 	for id, want := range map[string]string{
 		"detail-id":      "#1",
@@ -259,6 +259,7 @@ func TestWorkbenchSelectsRowAndOpensZentao(t *testing.T) {
 
 	app.Press("id:close-item-detail")
 	app.WaitForGone("id:item-detail", time.Second)
+	app.Find("id:detail-empty")
 	app.Press("label:登录后白屏")
 	if got := app.Find("id:detail-title").Text; got != items[1].Title {
 		t.Fatalf("detail title after selecting another row = %q, want %q", got, items[1].Title)
@@ -285,8 +286,8 @@ func TestWorkbenchFiltersChangesOnly(t *testing.T) {
 	if app.Exists("label:补充接口文档") {
 		t.Fatal("unchanged row remains after enabling changes-only")
 	}
-	if !app.Find("id:changes-only").Props.Checked {
-		t.Fatal("changes-only switch is not checked")
+	if !app.Find("id:changes-only").Props.Selected {
+		t.Fatal("changes-only chip is not selected")
 	}
 
 	app.Press("id:filter-task")
@@ -386,11 +387,12 @@ func TestWorkbenchDataFuncUpdatesWithoutResettingFilters(t *testing.T) {
 			t.Errorf("filtered row %q remains after refresh", label)
 		}
 	}
+	// 筛选胶囊上的计数跟着刷新后的数据走。
 	for id, want := range map[string]string{
-		"kpi-tasks-value":  "1",
-		"kpi-bugs-value":   "2",
-		"kpi-new-value":    "2",
-		"kpi-status-value": "1",
+		"filter-all-count":   "3",
+		"filter-task-count":  "1",
+		"filter-bug-count":   "2",
+		"changes-only-count": "3",
 	} {
 		if got := app.Find("id:" + id).Text; got != want {
 			t.Errorf("%s after refresh = %q, want %q", id, got, want)
@@ -398,7 +400,7 @@ func TestWorkbenchDataFuncUpdatesWithoutResettingFilters(t *testing.T) {
 	}
 	app.Find("text:refreshed.account")
 	app.Find("text:未连接")
-	app.Find("text:上次刷新 2026-11-27 19:30")
+	app.Find("id:workbench-footer >> text:上次刷新 2026-11-27 19:30")
 	if app.Exists("id:loading-state") {
 		t.Fatal("cached rows must stay visible without skeletons")
 	}
@@ -562,29 +564,125 @@ func TestWorkbenchRendersItemRows(t *testing.T) {
 	app.Find("label:登录后白屏")
 }
 
-func TestWorkbenchAlwaysUsesWideDetailDialog(t *testing.T) {
+// wideContent 是 1200 宽窗口里列表卡的可分宽度：去掉导航栏、内容区页边距与
+// 卡片描边。
+const wideContent = 1200 - contentChrome - sidebarWidth
+
+// 宽窗口分栏：内容区里左列表、右详情。窗口拖窄到放不下两栏时详情改用弹窗，
+// 再拉宽回到分栏，选中的事项不丢。
+func TestWorkbenchWideWindowSplitsAndNarrowWindowDialogs(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}})
+
+	app.Find("id:workbench-split")
+	app.Find("id:detail-empty")
 	app.Press("label:修复登录页")
-	if got := app.Find("id:item-detail").Frame.Size.Width; got != 760 {
-		t.Fatalf("wide detail width = %v, want 760", got)
-	}
-	if got := app.Find("id:item-detail").Props.Role; got != core.RoleDialog {
-		t.Fatalf("wide detail role = %v, want dialog", got)
+	assertDetailBesideList(t, app)
+	if got := app.Find("id:detail-pane").Bounds().Size.Width; got != detailPaneWidth(wideContent) {
+		t.Fatalf("detail pane width = %v, want %v", got, detailPaneWidth(wideContent))
 	}
 
+	// 分栏线下正好是阈值宽度。
+	app.Resize(splitWindowWidth-1, 900)
+	if app.Exists("id:workbench-split") || app.Find("id:item-detail").Props.Role != core.RoleDialog {
+		t.Fatal("window below the split width does not fall back to the detail dialog")
+	}
+	app.Resize(splitWindowWidth, 900)
+	assertDetailBesideList(t, app)
+
 	app.Resize(390, 844)
+	if app.Exists("id:workbench-split") {
+		t.Fatal("split remains in a narrow window")
+	}
 	if got := app.Find("id:item-detail").Frame.Size.Width; got > 390 {
 		t.Fatalf("narrow detail width = %v, exceeds the window", got)
+	}
+	if app.Find("id:item-detail").Props.Role != core.RoleDialog {
+		t.Fatalf("narrow detail role = %v, want dialog", app.Find("id:item-detail").Props.Role)
 	}
 	app.Find("id:detail-title")
 	app.Find("id:close-item-detail")
 
 	app.Resize(1200, 900)
-	if got := app.Find("id:item-detail").Frame.Size.Width; got != 760 {
-		t.Fatalf("detail width after resizing wide = %v, want 760", got)
+	assertDetailBesideList(t, app)
+	if got := app.Find("id:detail-title").Text; got != "修复登录页" {
+		t.Fatalf("detail title after resizing wide = %q, want the selection kept", got)
 	}
-	if !app.Exists("id:close-item-detail") {
-		t.Fatal("detail dialog has no close action")
+	app.Find("id:close-item-detail")
+}
+
+// 分隔条可拖动：左右拖动在列表与详情之间分配宽度，两栏都不会被拖没。
+func TestWorkbenchDividerResizesListAndDetail(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}})
+	app.Press("label:修复登录页")
+	app.Find("role:adjustable 调整列表与详情的宽度")
+	assertWidths := func(step string, wantList, wantDetail core.Points) {
+		t.Helper()
+		app.Settle()
+		list, detail := app.Find("id:list-panel").Bounds().Size.Width, app.Find("id:detail-pane").Bounds().Size.Width
+		if list != wantList || detail != wantDetail {
+			t.Fatalf("%s: list/detail widths = %v/%v, want %v/%v", step, list, detail, wantList, wantDetail)
+		}
+		assertDetailBesideList(t, app)
+	}
+	assertWidths("start", wideContent-detailPaneWidth(wideContent), detailPaneWidth(wideContent))
+
+	app.Pan("id:workbench-panes-handle-0", core.Point{X: -100})
+	assertWidths("dragged towards the list", wideContent-detailPaneWidth(wideContent)-100, detailPaneWidth(wideContent)+100)
+
+	app.Pan("id:workbench-panes-handle-0", core.Point{X: 500})
+	assertWidths("detail at its minimum", wideContent-detailPaneMinWidth, detailPaneMinWidth)
+
+	app.Pan("id:workbench-panes-handle-0", core.Point{X: -2000})
+	assertWidths("list at its minimum", listPaneMinWidth, wideContent-listPaneMinWidth)
+}
+
+// 右栏详情按事项重建：每选一条重新读取，收起后回到空态提示。
+func TestWorkbenchDetailPaneReloadsForEachItem(t *testing.T) {
+	items := testItems()
+	var loaded []string
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{Connected: true, Items: items},
+		OnLoadItemDetail: func(item domain.Item, done func(domain.ItemDetail, string)) {
+			loaded = append(loaded, item.Key())
+			done(domain.ItemDetail{Main: "正文 " + item.Key()}, "")
+		},
+	})
+	app.Find("id:detail-empty")
+	for _, item := range items[:2] {
+		app.Press("label:" + item.Title)
+		app.Settle()
+		if got := app.Find("id:detail-main").Text; got != "正文 "+item.Key() {
+			t.Fatalf("detail body = %q, want the body of %s", got, item.Key())
+		}
+		if app.Exists("id:detail-empty") {
+			t.Fatalf("empty hint remains while %s is selected", item.Key())
+		}
+	}
+	if !slices.Equal(loaded, []string{items[0].Key(), items[1].Key()}) {
+		t.Fatalf("loaded items = %v, want one load per selection", loaded)
+	}
+
+	app.Press("id:close-item-detail")
+	app.WaitForGone("id:item-detail", time.Second)
+	app.Find("id:detail-empty")
+	if len(loaded) != 2 {
+		t.Fatalf("collapsing the detail issued %d loads, want 2", len(loaded))
+	}
+}
+
+// assertDetailBesideList 校验宽窗口的左右布局：详情栏紧贴在列表右侧、与列表
+// 同高，并且不是盖在列表上的弹窗。
+func assertDetailBesideList(t *testing.T, app *nsgotest.App) {
+	t.Helper()
+	list, pane := app.Find("id:list-panel").Bounds(), app.Find("id:detail-pane").Bounds()
+	if gap := pane.Origin.X - (list.Origin.X + list.Size.Width); gap < 0 || gap > 1.5 {
+		t.Fatalf("detail pane starts %v after the list ends, want the two side by side", gap)
+	}
+	if pane.Origin.Y != list.Origin.Y || pane.Size.Height != list.Size.Height {
+		t.Fatalf("list/detail frames = %v / %v, want the same top and height", list, pane)
+	}
+	if app.Find("id:item-detail").Props.Role == core.RoleDialog {
+		t.Fatal("wide window shows the detail as a dialog over the list")
 	}
 }
 
@@ -612,11 +710,14 @@ func TestWorkbenchVirtualizesLongLists(t *testing.T) {
 	}
 }
 
-func TestWorkbenchShowsHeaderAndKPIs(t *testing.T) {
+// 左右布局：左侧导航栏带分组与计数，右侧标题卡显示范围与条数，底部状态栏
+// 显示账号与连接状态。
+func TestWorkbenchShellShowsSidebarHeaderAndStatus(t *testing.T) {
 	var refreshed bool
-	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{
+	props := WorkbenchProps{Data: WorkbenchData{
 		Account:     "rt.liang",
 		Connected:   true,
+		SyncMode:    "hybrid",
 		LastSuccess: time.Date(2026, 11, 27, 18, 30, 0, 0, time.Local),
 		Items: []domain.Item{
 			{ID: "1", Type: domain.ItemTask, Title: " unfinished task ", Status: "doing"},
@@ -629,39 +730,397 @@ func TestWorkbenchShowsHeaderAndKPIs(t *testing.T) {
 			{Kind: domain.ChangeNew},
 			{Kind: domain.ChangeStatus},
 		},
-	}, OnRefresh: func() { refreshed = true }})
+	}, OnRefresh: func() { refreshed = true }}
+	props.OnOpenMyDashboard = func() {}
+	props.OnLoadLogs = func(func([]LogEntryView, string)) {}
+	app := startWorkbench(t, props)
 
-	if got := app.Find("id:workbench").Style.Background; got != core.RGB(cloudCanvas) {
-		t.Errorf("workbench background = %x, want %x", got, cloudCanvas)
-	}
-	if got := app.Find("id:refresh").Children[0].Style.Background; got != core.RGB(cobalt) {
-		t.Errorf("refresh background = %x, want %x", got, cobalt)
+	if got := app.Find("id:workbench").Style.Background; got != core.RGB(pageCanvas) {
+		t.Errorf("workbench background = %x, want %x", got, pageCanvas)
 	}
 
-	app.Find("text:禅道助手")
-	app.Find("text:rt.liang")
-	app.Find("text:已连接")
-	app.Find("text:上次刷新 2026-11-27 18:30")
-	for _, label := range []string{"指派记录", "本轮动态", "指派任务", "指派 Bug", "状态变化"} {
-		if !app.Exists("text:" + label) {
-			t.Errorf("missing label %q", label)
+	// 导航栏在左、内容区在右，紧挨着铺满窗口。
+	sidebar, content := app.Find("id:workbench-sidebar").Bounds(), app.Find("id:workbench-content").Bounds()
+	if sidebar.Size.Width != sidebarWidth {
+		t.Fatalf("sidebar width = %v, want %v", sidebar.Size.Width, sidebarWidth)
+	}
+	if gap := content.Origin.X - (sidebar.Origin.X + sidebar.Size.Width); gap < 0 || gap > 1.5 {
+		t.Fatalf("content starts %v after the sidebar ends, want the two side by side", gap)
+	}
+
+	// 分组依次是 工作台 → 项目 → 处理 → 系统，各入口都在导航栏里（「报表」
+	// 「通知」要配了通知历史存储才出现，这里不在预期内）。
+	sections := []string{"工作台", "项目", "处理", "系统"}
+	for i, label := range sections {
+		section := app.Find("id:sidebar-section-" + label)
+		if got := section.Children[0].Text; got != label {
+			t.Errorf("sidebar section %q = %q", label, got)
+		}
+		if i > 0 && section.Bounds().Origin.Y <= app.Find("id:sidebar-section-"+sections[i-1]).Bounds().Origin.Y {
+			t.Errorf("section %q is not below %q", label, sections[i-1])
 		}
 	}
+	for _, id := range []string{"nav-assigned", "nav-changes", "open-my", "open-project-picker", "open-projects",
+		"open-agent-runs", "open-logs", "open-settings"} {
+		app.Find("id:" + id)
+	}
+	// 没标识过项目时，「项目」分组里没有项目行。
+	if app.Exists("id:nav-project-未分组") {
+		t.Fatal("a project row is listed before the user marks any project")
+	}
+	// 导航行与胶囊的计数按未完结口径（2）；标题卡的条数按列表里的全部记录
+	// 算（这份合成数据含已完结事项，所以是 4；真实列表只有未完结指派，
+	// 两者一致）。
+	for id, want := range map[string]string{"nav-assigned": "2", "nav-changes": "3"} {
+		row := app.Find("id:" + id)
+		if got := row.Children[len(row.Children)-1].Text; got != want {
+			t.Errorf("%s count = %q, want %q", id, got, want)
+		}
+	}
+	if !app.Find("id:nav-assigned").Props.Selected {
+		t.Fatal("全部指派 is not selected in the default scope")
+	}
+
+	// 标题卡跟着范围走，状态栏显示账号、通道与上次刷新。
+	if got := app.Find("id:workbench-title").Text; got != "指派记录" {
+		t.Fatalf("header title = %q, want 指派记录", got)
+	}
+	if got := app.Find("id:workbench-subtitle").Text; !strings.Contains(got, "4 条记录") {
+		t.Fatalf("header subtitle = %q, want the record count", got)
+	}
+	app.Find("id:workbench-footer >> text:rt.liang")
+	app.Find("id:workbench-footer >> text:已连接 · API + 网页")
+	app.Find("id:workbench-footer >> text:上次刷新 2026-11-27 18:30")
+	app.Find("text:Ctrl+K 命令")
+
+	// 筛选胶囊上的计数。
 	for id, want := range map[string]string{
-		"kpi-open-value":   "2",
-		"kpi-tasks-value":  "1",
-		"kpi-bugs-value":   "1",
-		"kpi-new-value":    "2",
-		"kpi-status-value": "1",
+		"filter-all-count":   "2",
+		"filter-task-count":  "1",
+		"filter-bug-count":   "1",
+		"changes-only-count": "3",
 	} {
 		if got := app.Find("id:" + id).Text; got != want {
 			t.Errorf("%s = %q, want %q", id, got, want)
 		}
 	}
-	app.Find("id:refresh")
+
 	app.Press("id:refresh")
 	if !refreshed {
 		t.Fatal("refresh callback was not called")
+	}
+}
+
+// 导航栏切换范围：项目行与「本轮变化」是筛选，选中有高亮；「全部指派」
+// 回到未筛选的范围，标题卡随之变化。
+func TestWorkbenchSidebarSwitchesScope(t *testing.T) {
+	items := testItems()
+	// 「移动端」是用户标识了要显示在导航栏里的项目。
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items,
+		Sidebar: application.SidebarSettings{Projects: []string{"移动端"}},
+		Changes: []domain.Change{{Kind: domain.ChangeNew, Item: items[0]}}}})
+
+	title := func() string { return app.Find("id:workbench-title").Text }
+	app.Press("id:nav-project-移动端")
+	if got := title(); got != "移动端" {
+		t.Fatalf("header title after picking a project = %q, want 移动端", got)
+	}
+	app.Find("label:登录后白屏")
+	if app.Exists("label:修复登录页") {
+		t.Fatal("another project's row remains after picking a project in the sidebar")
+	}
+	if !app.Find("id:nav-project-移动端").Props.Selected || app.Find("id:nav-assigned").Props.Selected {
+		t.Fatal("project row is not the selected navigation item")
+	}
+	// 已选项目在筛选行里是一枚可取消的胶囊。
+	app.Press("id:clear-project")
+	if !app.Find("id:nav-assigned").Props.Selected {
+		t.Fatal("clearing the project chip does not return to the default scope")
+	}
+
+	app.Press("id:nav-changes")
+	if !app.Find("id:nav-changes").Props.Selected || !app.Find("id:changes-only").Props.Selected {
+		t.Fatal("本轮变化 is not selected in the sidebar and the filter row")
+	}
+	if got := title(); got != "本轮变化" {
+		t.Fatalf("header title after picking 本轮变化 = %q, want 本轮变化", got)
+	}
+	app.Find("label:修复登录页")
+	if app.Exists("label:补充接口文档") {
+		t.Fatal("unchanged row remains after picking 本轮变化")
+	}
+
+	app.Press("id:nav-assigned")
+	if app.Find("id:changes-only").Props.Selected || !app.Find("id:nav-assigned").Props.Selected {
+		t.Fatal("全部指派 does not clear the changes-only scope")
+	}
+	if got := title(); got != "指派记录" {
+		t.Fatalf("header title after 全部指派 = %q, want 指派记录", got)
+	}
+	app.Find("label:补充接口文档")
+}
+
+// 导航栏「项目」分组只列用户标识过的项目，顺序沿用「项目概览」（首次出现）
+// 的顺序而不是标识顺序；标识了但当前没有记录的项目排在最后。
+func TestWorkbenchSidebarListsOnlyMarkedProjects(t *testing.T) {
+	// 首次出现的顺序：云平台、开放平台、移动端。
+	items := []domain.Item{
+		{ID: "1", Type: domain.ItemBug, Title: "云平台 1", Project: "云平台", Status: "active"},
+		{ID: "2", Type: domain.ItemBug, Title: "开放平台 1", Project: "开放平台", Status: "active"},
+		{ID: "3", Type: domain.ItemTask, Title: "云平台 2", Project: "云平台", Status: "doing"},
+		{ID: "4", Type: domain.ItemBug, Title: "移动端 1", Project: "移动端", Status: "active"},
+	}
+	// 标识顺序故意和数据顺序不同，还多一个当前没有记录的项目。
+	sidebar := application.SidebarSettings{Projects: []string{"停车管理", "移动端", "云平台"}}
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items, Sidebar: sidebar}})
+
+	rowY := func(id string) core.Points { return app.Find("id:" + id).Bounds().Origin.Y }
+	if !(rowY("nav-project-云平台") < rowY("nav-project-移动端") && rowY("nav-project-移动端") < rowY("nav-project-停车管理")) {
+		t.Fatal("marked projects are not listed in overview order")
+	}
+	if app.Exists("id:nav-project-开放平台") {
+		t.Fatal("a project the user did not mark is listed")
+	}
+	for id, want := range map[string]string{"nav-project-云平台": "2", "nav-project-停车管理": "0"} {
+		row := app.Find("id:" + id)
+		if got := row.Children[len(row.Children)-1].Text; got != want {
+			t.Errorf("%s count = %q, want %q", id, got, want)
+		}
+	}
+
+	app.Press("id:nav-project-云平台")
+	if got := app.Find("id:workbench-title").Text; got != "云平台" {
+		t.Fatalf("header title after picking a marked project = %q, want 云平台", got)
+	}
+	if !app.Find("id:nav-project-云平台").Props.Selected {
+		t.Fatal("the picked project row is not selected")
+	}
+}
+
+// 「选择显示的项目」面板：列出全部项目，勾选即保存，导航栏随之增减；可以
+// 搜索，也可以一键清除。
+func TestSidebarProjectPickerMarksProjects(t *testing.T) {
+	items := []domain.Item{
+		{ID: "1", Type: domain.ItemBug, Title: "云平台 1", Project: "云平台", Status: "active"},
+		{ID: "2", Type: domain.ItemBug, Title: "开放平台 1", Project: "开放平台", Status: "active"},
+	}
+	var data *core.Signal[WorkbenchData]
+	var saved [][]string
+	props := WorkbenchProps{OnSidebarProjects: func(projects []string) {
+		saved = append(saved, projects)
+		next := data.Get()
+		next.Sidebar = application.SidebarSettings{Projects: projects}
+		data.Set(next)
+	}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Items: items}, nil)
+		props.DataFunc = data.Get
+		return Workbench(cx, props)
+	}, workbenchTestOptions()...)
+	app.Settle()
+
+	app.Press("id:open-project-picker")
+	app.Find("id:project-picker")
+	if got := app.Find("id:project-picker-count").Text; got != "已选 0 个" {
+		t.Fatalf("picker count = %q, want 已选 0 个", got)
+	}
+	// 面板里列的是全部项目，初始都没勾；没有可清除的东西时不出「全部清除」。
+	for _, name := range []string{"云平台", "开放平台"} {
+		if app.Find("id:sidebar-project-toggle-" + name).Props.Checked {
+			t.Fatalf("%s is checked before the user marks it", name)
+		}
+	}
+	if app.Exists("id:clear-sidebar-projects") {
+		t.Fatal("clear action is offered with nothing marked")
+	}
+
+	app.Press("id:sidebar-project-toggle-云平台")
+	app.Settle()
+	if len(saved) != 1 || !slices.Equal(saved[0], []string{"云平台"}) {
+		t.Fatalf("saved marks = %v, want one save with [云平台]", saved)
+	}
+	if !app.Find("id:sidebar-project-toggle-云平台").Props.Checked {
+		t.Fatal("云平台 is not checked after marking it")
+	}
+	app.Find("id:nav-project-云平台")
+	if app.Exists("id:nav-project-开放平台") {
+		t.Fatal("an unmarked project appeared in the sidebar")
+	}
+
+	// 搜索只收窄面板里的列表，导航栏不受影响。
+	app.Type("id:project-picker-query", "开放")
+	app.Settle()
+	if app.Exists("id:sidebar-project-云平台") || app.Exists("id:sidebar-project-toggle-云平台") {
+		t.Fatal("search does not narrow the picker list")
+	}
+	app.Find("id:nav-project-云平台")
+	app.Press("id:sidebar-project-toggle-开放平台")
+	app.Settle()
+	if len(saved) != 2 || !slices.Equal(saved[1], []string{"云平台", "开放平台"}) {
+		t.Fatalf("saved marks = %v, want the second save with both projects", saved)
+	}
+	app.Find("id:nav-project-开放平台")
+	if got := app.Find("id:project-picker-count").Text; got != "已选 2 个" {
+		t.Fatalf("picker count = %q, want 已选 2 个", got)
+	}
+
+	// 取消勾选会把它从导航栏里拿掉。
+	app.Clear("id:project-picker-query")
+	app.Settle()
+	app.Press("id:sidebar-project-toggle-云平台")
+	app.Settle()
+	if len(saved) != 3 || !slices.Equal(saved[2], []string{"开放平台"}) {
+		t.Fatalf("saved marks = %v, want 云平台 removed", saved)
+	}
+	if app.Exists("id:nav-project-云平台") || !app.Exists("id:nav-project-开放平台") {
+		t.Fatal("unmarking a project does not remove it from the sidebar")
+	}
+
+	app.Press("id:clear-sidebar-projects")
+	app.Settle()
+	if len(saved) != 4 || len(saved[3]) != 0 {
+		t.Fatalf("saved marks = %v, want the last save to clear every project", saved)
+	}
+	if app.Exists("id:nav-project-开放平台") || app.Find("id:project-picker-count").Text != "已选 0 个" {
+		t.Fatal("clearing does not empty the sidebar project rows")
+	}
+
+	app.Press("id:close-project-picker")
+	app.WaitForGone("id:project-picker", time.Second)
+}
+
+// 按页模式下打开面板会按需拉取全部未完成指派（要列的是全部项目），已加载
+// 过就不再拉。
+func TestSidebarProjectPickerLoadsAllProjectsInPagedMode(t *testing.T) {
+	pageItem := domain.Item{ID: "1", Type: domain.ItemTask, Title: "本页任务", Project: "本页项目", Status: "wait"}
+	fullItem := domain.Item{ID: "2", Type: domain.ItemTask, Title: "全量任务", Project: "全量项目", Status: "wait"}
+	var data *core.Signal[WorkbenchData]
+	var loads int
+	props := WorkbenchProps{
+		OnLoadPage: func(_ domain.ItemType, page, size int, done func([]domain.Item, int, string)) {
+			next := data.Get()
+			next.Items = []domain.Item{pageItem}
+			next.Page, next.PageSize = page, size
+			next.PageLoading = false
+			next.Total = 1
+			data.Set(next)
+			done([]domain.Item{pageItem}, 1, "")
+		},
+		OnLoadAll: func() {
+			loads++
+			next := data.Get()
+			// 全量集覆盖全部未完成指派，包含当前页上的那条。
+			next.AllItems = []domain.Item{fullItem, pageItem}
+			next.AllLoaded = true
+			next.AllLoading = false
+			data.Set(next)
+		},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Totals: map[domain.ItemType]int{domain.ItemTask: 1}, Total: 1}, nil)
+		props.DataFunc = data.Get
+		return Workbench(cx, props)
+	}, workbenchTestOptions()...)
+	app.Settle()
+	if loads != 0 {
+		t.Fatalf("full load calls before opening the picker = %d, want 0", loads)
+	}
+
+	app.Press("id:open-project-picker")
+	app.Settle()
+	if loads != 1 {
+		t.Fatalf("full load calls after opening the picker = %d, want 1", loads)
+	}
+	app.Find("id:sidebar-project-toggle-全量项目")
+	app.Find("id:sidebar-project-toggle-本页项目")
+	// 口径文案说明面板已覆盖全部未完成指派，而不是只按当前页统计。
+	app.Find("text:覆盖全部未完成指派（共 2 条）")
+
+	// 关了再开：全量集已在，不再重复拉。
+	app.Press("id:close-project-picker")
+	app.WaitForGone("id:project-picker", time.Second)
+	app.Press("id:open-project-picker")
+	app.Settle()
+	if loads != 1 {
+		t.Fatalf("full load calls after reopening the picker = %d, want the loaded set reused", loads)
+	}
+}
+
+// 窄窗口放不下导航栏：默认收起，搜索行里给一个展开按钮；选完一行自动收起。
+func TestWorkbenchSidebarCollapsesOnNarrowWindows(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}}, nsgotest.Size(700, 800))
+
+	if app.Exists("id:workbench-sidebar") {
+		t.Fatal("sidebar stays expanded in a narrow window")
+	}
+	app.Find("id:toggle-sidebar")
+	app.Press("id:toggle-sidebar")
+	app.Find("id:workbench-sidebar")
+	// 展开后内容区仍在导航栏右侧，不被挤没。
+	content := app.Find("id:workbench-content").Bounds()
+	if content.Origin.X < sidebarWidth || content.Size.Width < 300 {
+		t.Fatalf("content frame with the sidebar expanded = %v", content)
+	}
+
+	// 选一行导航即收起导航栏。
+	app.Press("id:nav-changes")
+	app.WaitForGone("id:workbench-sidebar", time.Second)
+	if !app.Find("id:changes-only").Props.Selected {
+		t.Fatal("picking 本轮变化 in the expanded sidebar did not apply the scope")
+	}
+
+	// 拉宽到放得下导航栏后常驻，展开按钮消失。
+	app.Resize(1200, 900)
+	app.Find("id:workbench-sidebar")
+	if app.Exists("id:toggle-sidebar") {
+		t.Fatal("sidebar toggle remains in a wide window")
+	}
+}
+
+// 视图切换：分栏是左列表右详情，列表是整宽列表加弹窗。
+func TestWorkbenchViewToggleSwitchesSplitAndList(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}})
+	app.Find("id:workbench-split")
+	if !app.Find("id:view-split").Props.Selected {
+		t.Fatal("分栏 is not the active view by default")
+	}
+
+	app.Press("id:view-list")
+	if app.Exists("id:workbench-split") {
+		t.Fatal("split remains after switching to the list view")
+	}
+	if got := app.Find("id:list-panel").Bounds().Size.Width; got < 900 {
+		t.Fatalf("list width in the list view = %v, want the full content width", got)
+	}
+	app.Press("label:修复登录页")
+	if app.Find("id:item-detail").Props.Role != core.RoleDialog {
+		t.Fatal("list view does not open the detail as a dialog")
+	}
+	// 弹窗开着时切回分栏：选中随之清掉，右栏先是空态，再选一行详情才落进去。
+	app.Press("id:view-split")
+	app.Find("id:workbench-split")
+	app.WaitForGone("id:item-detail", time.Second)
+	app.Find("id:detail-empty")
+	if !app.Find("id:view-split").Props.Selected {
+		t.Fatal("分栏 is not marked active after switching back")
+	}
+	app.Press("label:修复登录页")
+	assertDetailBesideList(t, app)
+
+	// 反过来，带着选中从分栏切到列表也不会突然弹出详情。
+	app.Press("id:view-list")
+	if app.Exists("id:item-detail") {
+		t.Fatal("switching to the list view with a selection pops the detail dialog")
+	}
+	app.Press("label:修复登录页")
+	if app.Find("id:item-detail").Props.Role != core.RoleDialog {
+		t.Fatal("list view does not open the detail as a dialog")
+	}
+
+	// 窗口放不下分栏时没有切换入口，即使之前选了分栏也退回列表。
+	app.Resize(900, 800)
+	if app.Exists("id:workbench-split") || app.Exists("id:view-split") {
+		t.Fatal("split view or its toggle remains in a window too narrow for the split")
 	}
 }
 
@@ -682,8 +1141,8 @@ func TestWorkbenchSettingsOpensAndCloses(t *testing.T) {
 		t.Fatalf("settings role = %v, want dialog", dialog.Props.Role)
 	}
 	// 对话框外壳统一用香槟金描边（dialogChrome），白底不变。
-	if dialog.Style.Background != core.RGB(cloudSurface) || dialog.Style.BorderColor != core.RGB(champagneLine) {
-		t.Fatalf("settings background/border = %x/%x, want %x/%x", dialog.Style.Background, dialog.Style.BorderColor, cloudSurface, champagneLine)
+	if dialog.Style.Background != core.RGB(surfaceWhite) || dialog.Style.BorderColor != core.RGB(champagneLine) {
+		t.Fatalf("settings background/border = %x/%x, want %x/%x", dialog.Style.Background, dialog.Style.BorderColor, surfaceWhite, champagneLine)
 	}
 	if got := app.Find("id:poll-seconds").Text; got != "60" {
 		t.Fatalf("poll seconds = %q, want 60", got)
@@ -1012,6 +1471,8 @@ func TestWorkbenchSettingsFitNarrowScreen(t *testing.T) {
 		OS: core.OSWindows, Idiom: core.IdiomPhone, Locale: "zh-CN",
 	}))
 
+	// 窄窗口里导航栏默认收起，先展开再进设置。
+	app.Press("id:toggle-sidebar")
 	app.Press("id:open-settings")
 	if got := app.Find("id:settings-dialog").Frame.Size.Width; got > 390 {
 		t.Fatalf("narrow settings dialog width = %v, exceeds the window", got)
@@ -1115,7 +1576,6 @@ func TestWorkbenchPaginationResetsForPageSizeAndFilters(t *testing.T) {
 	app.Find("text:第 1–10 条 / 共 25 条")
 	app.Press("label:下一页")
 	app.Type("id:local-query", "记录 25")
-	app.Press("id:local-search")
 	app.Find("label:记录 25")
 	app.Find("text:第 1–1 条 / 共 1 条")
 }
@@ -1224,7 +1684,7 @@ func TestProjectEntriesKeepInterleavedProjectsTogether(t *testing.T) {
 
 func TestWorkbenchKeepsLightCanvasInDarkMode(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: true}))
-	if got := app.Find("id:workbench").Style.Background; got != core.RGB(cloudCanvas) {
+	if got := app.Find("id:workbench").Style.Background; got != core.RGB(pageCanvas) {
 		t.Errorf("dark system canvas = %x", got)
 	}
 }
@@ -1498,7 +1958,11 @@ func TestWorkbenchOpensCLIFlowsDialog(t *testing.T) {
 		})
 	}, workbenchTestOptions()...)
 
-	app.Find("text:CLI 流程 · 1 待批")
+	// 导航栏「处理」分组里的「CLI 流程」带着待批数量（行内最后一个文本）。
+	cli := app.Find("id:open-cli-flows")
+	if got := cli.Children[len(cli.Children)-1].Text; got != "1" {
+		t.Fatalf("CLI 流程 pending count = %q, want 1", got)
+	}
 	app.Press("id:open-cli-flows")
 	app.Find("id:cli-flows")
 	app.Find("text:待审方案")

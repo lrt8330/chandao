@@ -1042,6 +1042,44 @@ func (r *workbenchRuntime) updateCLISettings(cli application.CLISettings) {
 	}()
 }
 
+// updateSidebarProjects 保存「在导航栏显示的项目」标识。
+func (r *workbenchRuntime) updateSidebarProjects(projects []string) {
+	sidebar := application.SidebarSettings{Projects: projects}.Normalized()
+	go func() {
+		r.opMu.Lock()
+		defer r.opMu.Unlock()
+
+		controller, generation, _, ok := r.currentController()
+		if !ok {
+			r.postError("请先登录后再设置导航栏显示的项目。", false)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+		defer cancel()
+		if err := controller.UpdateSidebarSettings(ctx, sidebar); err != nil {
+			r.cx.Post(func() {
+				if !r.isCurrent(generation) {
+					return
+				}
+				r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+					data.ErrorMessage = "导航栏项目保存失败，请检查数据目录的写入权限。"
+					return data
+				})
+			})
+			return
+		}
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.Sidebar = sidebar
+				return data
+			})
+		})
+	}()
+}
+
 // testCLI 用草稿配置跑一次 CLI 自检，把命令与输出交回界面。
 func (r *workbenchRuntime) testCLI(cli application.CLISettings, done func(string, string)) {
 	if done == nil {
@@ -1771,6 +1809,7 @@ func applyRefresh(current ui.WorkbenchData, account string, result application.R
 	current.PopupSeconds = result.Snapshot.PopupSeconds
 	current.Agent = result.Snapshot.Agent
 	current.CLI = result.Snapshot.CLI
+	current.Sidebar = result.Snapshot.Sidebar
 	return current
 }
 

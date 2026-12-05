@@ -21,8 +21,6 @@ func TestLocalBrowseOfflineWithoutRefresh(t *testing.T) {
 	}, workbenchTestOptions()...)
 	app.Find("text:离线 · 本机快照")
 	app.Type("id:local-query", "#1")
-	app.Find("text:4 条记录")
-	app.Press("id:local-search")
 	app.Find("text:3 条记录")
 	app.Press("id:open-projects")
 	app.Find("id:local-projects >> text:任务 1 · 需求 1 · Bug 0")

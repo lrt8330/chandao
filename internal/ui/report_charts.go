@@ -33,8 +33,8 @@ func trendChart(cx *core.Scope, points []notifyhistory.SnapshotPoint) core.Node 
 	// 刻度上限取整到千/百量级，保证标签可读。
 	ceiling := niceCeiling(maxValue)
 
-	chartGridColor := fmt.Sprintf("#%06X", cloudLine)
-	chartTextColor := fmt.Sprintf("#%06X", cloudMuted)
+	chartGridColor := fmt.Sprintf("#%06X", borderLine)
+	chartTextColor := fmt.Sprintf("#%06X", mutedInk)
 	var grid strings.Builder
 	for fraction := 0.0; fraction <= 1.0; fraction += 0.25 {
 		y := marginT + plotH*fraction
@@ -45,7 +45,7 @@ func trendChart(cx *core.Scope, points []notifyhistory.SnapshotPoint) core.Node 
 			marginL-6, y+4, chartTextColor, label)
 	}
 
-	chartTaskColor := fmt.Sprintf("#%06X", cobaltDark)
+	chartTaskColor := fmt.Sprintf("#%06X", taskInk)
 	chartBugColor := fmt.Sprintf("#%06X", bugInk)
 	var taskLine, bugLine, dots strings.Builder
 	last := len(points) - 1
@@ -166,7 +166,7 @@ func eventBars(cx *core.Scope, stats []notifyhistory.EventStatsRow) core.Node {
 			Children: []core.Node{
 				core.Text{Content: row.Day[5:], Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono, Width: core.Pt(46), FlexShrink: 0}), StyleFunc: ui.Colored(colors.Muted)},
 				core.View{Style: core.Style{FlexGrow: 1, Direction: core.Row, Gap: 2, MinWidth: core.Pt(0)}, Children: []core.Node{
-					barSegment(cx, row.New, newWidth, "新增", core.RGB(cobaltSoft), core.RGB(cobaltDark)),
+					barSegment(cx, row.New, newWidth, "新增", core.RGB(accentSoft), core.RGB(accentDeep)),
 					barSegment(cx, row.Status, statusWidth, "状态", core.RGB(storySoftFill), core.RGB(storyInk)),
 					zeroBarFiller(cx, row.New+row.Status),
 				}},

@@ -206,7 +206,7 @@ func feedbackCard(cx *core.Scope, view toastView, close func(), hover func(bool)
 					FlexGrow: 1, Padding: core.All(1), CornerRadius: 15,
 					Gradients: []core.Gradient{core.LinearGradient(135,
 						core.RGB(champagneLine), core.RGB(0xFFFFFF), core.RGB(0xB9CDF3), core.RGB(champagneLine))},
-					Shadows: []core.BoxShadow{ui.Shadow(0, 2, 7, 0, core.RGBA(cloudInk, 0.09))},
+					Shadows: []core.BoxShadow{ui.Shadow(0, 2, 7, 0, core.RGBA(textInk, 0.09))},
 				},
 				Children: []core.Node{card},
 			},
@@ -217,12 +217,12 @@ func feedbackCard(cx *core.Scope, view toastView, close func(), hover func(bool)
 func toastTone(kind ui.ToastType) (fill, ink uint32, drawing *core.SVG) {
 	switch kind {
 	case ui.ToastSuccess:
-		return toastSuccessFill, cloudSuccess, lucide.CircleCheck()
+		return toastSuccessFill, successInk, lucide.CircleCheck()
 	case ui.ToastWarning:
-		return toastWarningFill, cloudWarning, lucide.TriangleAlert()
+		return toastWarningFill, warningInk, lucide.TriangleAlert()
 	case ui.ToastError:
-		return toastDangerFill, cloudDanger, lucide.CircleX()
+		return toastDangerFill, dangerInk, lucide.CircleX()
 	default:
-		return toastInfoFill, cobaltDark, lucide.Info()
+		return toastInfoFill, accentDeep, lucide.Info()
 	}
 }

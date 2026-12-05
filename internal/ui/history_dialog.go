@@ -156,7 +156,7 @@ func historyRow(cx *core.Scope, entry notifyhistory.Entry) core.Node {
 	}
 }
 
-// unreadDot 未读行显示一个小钴蓝点，已读行留白保持对齐。
+// unreadDot 未读行显示一个小松绿点，已读行留白保持对齐。
 func unreadDot(cx *core.Scope, read bool) core.Node {
 	if read {
 		return core.View{Style: core.Style{Width: core.Pt(8), FlexShrink: 0}}

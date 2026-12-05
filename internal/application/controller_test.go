@@ -1178,6 +1178,43 @@ func TestReviewBaselineAllowsDetailAndActionForReviewItems(t *testing.T) {
 	}
 }
 
+// 按编号打开的事项不在指派列表里：登记打开时读到的状态后，详情和操作与
+// 列表里的事项同样处理；界面拿着旧状态提交时同样被拒。
+func TestPinnedItemAllowsDetailAndActionOutsideTheList(t *testing.T) {
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap()
+	gateway := &fakeLazyGateway{fakeGateway: &fakeGateway{loginErrors: []error{nil}}}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	bug := testItem("108", domain.ItemBug, "active")
+	if err := controller.RunItemAction(context.Background(), bug, "resolve"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("action before the item was opened by id: %v, want ErrItemChanged", err)
+	}
+
+	controller.PinItem(bug)
+	if err := controller.RunItemAction(context.Background(), bug, "resolve"); err != nil {
+		t.Fatalf("RunItemAction: %v", err)
+	}
+	if gateway.actionCalls != 1 || gateway.lastAction != "resolve" || gateway.lastActionItem.ID != "108" {
+		t.Fatalf("actions = %d, last = %s %v", gateway.actionCalls, gateway.lastAction, gateway.lastActionItem)
+	}
+
+	// 操作之后以页面上的新状态为准：还拿着旧状态的界面不能再提交。
+	controller.PinItem(testItem("108", domain.ItemBug, "resolved"))
+	if err := controller.RunItemAction(context.Background(), bug, "close"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction with the status read before resolving: %v, want ErrItemChanged", err)
+	}
+	if err := controller.RunItemAction(context.Background(), testItem("108", domain.ItemBug, "resolved"), "close"); err != nil {
+		t.Fatalf("RunItemAction with the status read from the page: %v", err)
+	}
+	if gateway.actionCalls != 2 {
+		t.Fatalf("actions = %d, want 2", gateway.actionCalls)
+	}
+}
+
 // TestControllerRunsItemActionWithSessionRetry 会话过期时重登录并重试一次。
 func TestControllerRunsItemActionWithSessionRetry(t *testing.T) {
 	snapshot := application.DefaultSnapshot()

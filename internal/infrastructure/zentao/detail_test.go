@@ -2,6 +2,7 @@ package zentao
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -220,5 +221,75 @@ func TestParseItemDetailWithoutActionLinks(t *testing.T) {
 	}
 	if detail.ActionLinks != nil || !strings.Contains(detail.Main, "正文") {
 		t.Fatalf("detail = %#v", detail)
+	}
+}
+
+// 按编号打开的事项没有列表行：标题、状态码和地址都从详情页读。22.7 把标题
+// 渲染在 .entity-title-text 里，状态渲染成 status-<状态码> 的类名；正文里
+// 关联记录（子任务表格）的状态排在前面，取的是侧栏「基本信息」里那个。
+func TestParseItemDetailReadsTitleStatusAndURL(t *testing.T) {
+	body := `<!DOCTYPE html><html><head><title>BUG #108 登录后白屏 - 示例产品 - 禅道</title></head><body><div id="mainContent">
+<div class="detail-header row gap-2 items-center flex-none">
+  <div class="entity-title min-w-0 row items-center gap-2">
+    <span class="label label-id gray-300-outline size-sm rounded-full flex-none ml-1">108</span>
+    <span class="entity-title-text text-lg font-bold" title="登录后白屏">登录后白屏</span>
+  </div>
+</div>
+<div class="detail-main"><div class="detail-section"><table><tr><td><span class="status-doing">进行中</span></td></tr></table></div></div>
+<div class="detail-side"><div class="side-col"><span class="bug-status status-resolved">已解决</span></div></div>
+</div></body></html>`
+	pageURL := "https://zentao.example/biz/bug-view-108.html"
+	detail, err := ParseItemDetail([]byte(body), pageURL, domain.ItemBug, "108")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Title != "登录后白屏" || detail.Status != "resolved" || detail.URL != pageURL {
+		t.Fatalf("title = %q, status = %q, url = %q", detail.Title, detail.Status, detail.URL)
+	}
+
+	// 头部读不到时标题退回页面 <title>；页面上没有本类事项的状态类名时状态留空。
+	bare := `<html><head><title>TASK#57 分页验证任务 / 示例执行</title></head><body><div id="mainContent">
+<div class="detail-main"><span class="status-active">别的类型的状态</span></div></div></body></html>`
+	detail, err = ParseItemDetail([]byte(bare), "https://zentao.example/biz/task-view-57.html", domain.ItemTask, "57")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Title != "TASK#57 分页验证任务 / 示例执行" || detail.Status != "" {
+		t.Fatalf("title = %q, status = %q", detail.Title, detail.Status)
+	}
+
+	// 侧栏里没有状态类名时才到正文里找。
+	mainOnly := strings.Replace(strings.Replace(body, `class="bug-status status-resolved"`, `class="bug-status"`, 1), `status-resolved">已解决`, `">已解决`, 1)
+	detail, err = ParseItemDetail([]byte(mainOnly), pageURL, domain.ItemBug, "108")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Status != "" {
+		t.Fatalf("status = %q, want none when only another type's status class is on the page", detail.Status)
+	}
+}
+
+// 事项不存在或没有权限时，禅道 22.7 的 view() 不渲染页面，只回一段 JSON
+// 提示。按「找不到」报，不能混进「页面结构变了」的解析失败。
+func TestServiceFetchItemDetailReportsMissingItem(t *testing.T) {
+	for _, reply := range []string{
+		`{"result":"success","load":{"alert":"访问的对象不存在","locate":"\/qa\/index.html"}}`,
+		`{"result":"fail","message":"你无权访问该执行","locate":"\/execution\/all.html"}`,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, reply)
+		}))
+		client, err := New(server.URL+"/biz/", "tester", "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = NewService(client).FetchItemDetail(context.Background(), domain.ItemTask, "99999")
+		server.Close()
+		if !errors.Is(err, ErrItemNotFound) {
+			t.Fatalf("FetchItemDetail() error = %v, want ErrItemNotFound", err)
+		}
+		if errors.Is(err, ErrParse) || errors.Is(err, ErrUnexpectedStructure) {
+			t.Fatalf("missing item was reported as a parse failure: %v", err)
+		}
 	}
 }

@@ -204,6 +204,31 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 是带确认框的 ajax 请求，没有接入。需求的评审只应在当前账号是评审人时可用，
 这个条件取自详情页的操作栏：读不到链接时按状态给出，点了会被禅道拒绝。
 
+### 按编号打开不在列表里的事项（runtime.go、ui/open_reference.go）
+
+搜索框写的是精确编号（`bug:108`；只看某一类时也可以写 `#108`），而已加载
+的列表里没有它（在别的页、已完结、不是指派给我的）时，空状态里出现
+「直接打开 Bug #108」。点它按编号读详情页，不经过列表：
+
+- 详情页头部读出标题（`.entity-title-text`）、状态码（侧栏「基本信息」里
+  `status-<状态码>` 的类名，与列表页同一套写法）和地址，拼成一条事项交给
+  工作台，与消息弹窗点开的事项走同一条路（`FocusItem`）。头部读不到时标题
+  退回页面 `<title>`，再没有就用「类型 #编号」。正文里关联记录（如子任务
+  表格）的状态排在侧栏前面，所以先在侧栏里找。
+- 这条事项登记进控制器（`Controller.PinItem`）：读详情、做操作前按登记的
+  状态复核，与列表里的事项、待我评审的需求同样处理；每次重读详情（含操作
+  之后）都用页面上的状态更新登记，操作按钮随之变化。切换账号、地址或版本
+  时清空。
+- 事项不存在或没有权限时，22.7 的 `view()` 不渲染页面，只回一段 JSON 提示
+  （`{"result":"success","load":{"alert":…}}` 或 `{"result":"fail",…}`），
+  报 `ErrItemNotFound`，界面提示「禅道没有给出这条事项的详情…」，不混进
+  「页面解析失败」；原因显示在按钮下面。
+
+**尚未实机验证**：头部与侧栏的类名取自 22.7 源码（`lib/zin/wg/detail`、
+`entitytitle`、`statusLabel` 与各 `*BasicInfo` 部件），需用 zentaoctl 抓一条
+真实详情页核对。需求有未确认的变更时（`URChanged`）状态类名是
+`status-changed`，这里把它也记作需求的一种状态。
+
 ## 评论回写（智能体结论 → 禅道备注）
 
 `zentao/comment.go` 等效于在详情页填写评论后点保存，供「智能体」运行记录
@@ -346,6 +371,8 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 附件下载 | `internal/infrastructure/zentao/comment.go`（DownloadAttachment）、`internal/infrastructure/agentdispatch/attachments.go` |
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
+| 待我评审窗口 | `internal/ui/review_window.go`、`runtime.go`（loadReviewItems） |
+| 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
 | MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
 | 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |
 | 夹具 | `testdata/` |

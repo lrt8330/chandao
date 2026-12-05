@@ -629,9 +629,21 @@ func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 	}
 }
 
+// baseline 是操作复核用的基线：当前列表里的事项，加上按编号打开的。
+func (c *itemActionController) baseline() []domain.Item {
+	items := c.props.data().Items
+	if c.props.OpenedItems == nil {
+		return items
+	}
+	if opened := c.props.OpenedItems(); len(opened) > 0 {
+		return append(slices.Clone(items), opened...)
+	}
+	return items
+}
+
 // inBaseline 判断事项是否仍在当前待办基线里。
 func (c *itemActionController) inBaseline(key string) bool {
-	for _, item := range c.props.data().Items {
+	for _, item := range c.baseline() {
 		if item.Key() == key {
 			return true
 		}
@@ -641,7 +653,7 @@ func (c *itemActionController) inBaseline(key string) bool {
 
 // staleMessage 返回阻止提交的原因；空串表示当前状态仍匹配。
 func (c *itemActionController) staleMessage(request itemActionRequest) string {
-	for _, item := range c.props.data().Items {
+	for _, item := range c.baseline() {
 		if item.Key() != request.item.Key() {
 			continue
 		}

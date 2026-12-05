@@ -151,6 +151,13 @@ type WorkbenchProps struct {
 	OnOpenMyDashboard func()
 	// OnOpenReview 打开「待我评审」的独立窗口（等我评审的需求，可在详情里评审）。
 	OnOpenReview func()
+	// OnOpenItemByID 按类型和编号打开一条不在已加载列表里的事项：搜索框里
+	// 写的是 bug:108 这类精确编号、而列表里没有它时，从空状态直接打开。
+	// done 在 UI 线程带回事项（标题、状态码、地址取自详情页）或错误文案。
+	OnOpenItemByID func(itemType domain.ItemType, id string, done func(domain.Item, string))
+	// OpenedItems 是本次会话里按编号打开的事项。它们不在列表里，但详情
+	// 与操作按它们最近一次读到的状态走，操作复核的基线里要有它们。
+	OpenedItems func() []domain.Item
 	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到
 	// 人类可读的错误（成功为空串）。fields 是用户在操作表单里改过的字段，
 	// 空表示按禅道页面默认值执行；pagePath 是详情页操作栏里该操作的链接。

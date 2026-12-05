@@ -1025,11 +1025,17 @@ func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 						browse.query.Set("")
 						browse.project.Set("")
 					}
+					reference, hasReference := itemReferenceOf(browse.query.Get(), filter.Get())
 					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter}, Children: []core.Node{
 						illustration("empty-list-art", inboxAtRest, 162, 105),
 						core.Text{ContentFunc: m.emptyMessage, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 						core.Show{When: func() bool { return clearFilters }, Then: func(*core.Scope) core.Node {
 							return ui.Button{Text: "清除全部筛选", TestID: "clear-all-filters", Variant: ui.ButtonOutline, OnPress: clear}
+						}},
+						// 搜索框写的是精确编号而列表里没有：它可能在别的页、已完结或
+						// 不是指派给我的，按编号直接读详情。
+						core.Show{When: func() bool { return hasReference && m.props.OnOpenItemByID != nil }, Then: func(cx *core.Scope) core.Node {
+							return openReferenceRow(cx, reference, m.props.OnOpenItemByID, m.toaster)
 						}},
 					}}
 				}),
@@ -1610,4 +1616,10 @@ func itemTypeLabel(itemType domain.ItemType) string {
 		return "需求"
 	}
 	return "任务"
+}
+
+// ItemTypeLabel 是事项类型在界面上的名字；工作台以外的入口（按编号打开）
+// 拼兜底标题也用它。
+func ItemTypeLabel(itemType domain.ItemType) string {
+	return itemTypeLabel(itemType)
 }

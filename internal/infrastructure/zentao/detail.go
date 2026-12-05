@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,6 +50,11 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 	if err != nil {
 		return domain.ItemDetail{}, fmt.Errorf("%w: %v", ErrUnexpectedStructure, err)
 	}
+	// 事项不存在或没有权限时，禅道不渲染详情页，只回一段 JSON 提示然后
+	// 跳转。这不是页面结构问题，单独报出来，提示才对得上原因。
+	if isJSONReply(decoded) {
+		return domain.ItemDetail{}, ErrItemNotFound
+	}
 	doc, err := html.Parse(bytes.NewReader(decoded))
 	if err != nil {
 		return domain.ItemDetail{}, fmt.Errorf("%w: parse HTML: %w", ErrUnexpectedStructure, err)
@@ -82,7 +89,86 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 	detail.Images = uniqueStrings(detail.Images)
 	detail.Attachments = uniqueAttachments(detail.Attachments)
 	detail.ActionLinks = parseActionLinks(decoded, detailPageBase(pageURL), string(itemType), id)
+	detail.URL = pageURL
+	detail.Title = detailPageTitle(doc, root)
+	detail.Status = detailPageStatus(root, itemType)
 	return detail, nil
+}
+
+// ErrItemNotFound 表示禅道没有给出事项的详情页：事项不存在，或者当前账号
+// 没有权限查看。禅道这时返回的是一段 JSON 提示而不是页面。
+var ErrItemNotFound = errors.New("zentao item not found or not accessible")
+
+// isJSONReply 判断响应是不是禅道的 JSON 提示（$this->send() 的输出）。
+func isJSONReply(body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	return bytes.HasPrefix(trimmed, []byte("{")) && bytes.Contains(trimmed, []byte(`"result"`))
+}
+
+// detailPageTitle 取详情页头部的事项标题：22.7 把它渲染成 .entity-title 里
+// 的 .entity-title-text（带链接时是 .entity-title-link）。头部读不到时退回
+// 页面 <title>。
+func detailPageTitle(doc, root *html.Node) string {
+	for _, class := range []string{"entity-title-text", "entity-title-link"} {
+		if title := firstClassText(root, class); title != "" {
+			return title
+		}
+	}
+	if node := firstElementByTag(doc, "title"); node != nil {
+		return normalizedText(node)
+	}
+	return ""
+}
+
+// firstClassText 返回 scope 里第一个带该类名的元素文本；节点里没有文字时
+// 退回它的 title 属性（22.7 把完整标题同时写在 title 上）。
+func firstClassText(scope *html.Node, class string) string {
+	if scope == nil {
+		return ""
+	}
+	found := ""
+	walkElements(scope, func(node *html.Node) {
+		if found != "" || !hasClass(node, class) {
+			return
+		}
+		if found = normalizedText(node); found == "" {
+			found = strings.TrimSpace(attr(node, "title"))
+		}
+	})
+	return found
+}
+
+// detailStatusCodes 是各类事项在详情页上会出现的 status-<状态码> 类名后缀。
+var detailStatusCodes = map[domain.ItemType][]string{
+	domain.ItemTask:  {"wait", "doing", "done", "cancel", "pause", "closed"},
+	domain.ItemBug:   {"active", "resolved", "closed"},
+	domain.ItemStory: {"draft", "reviewing", "changing", "active", "closed", "changed"},
+}
+
+// detailPageStatus 读事项自己的状态码。22.7 把状态渲染成 status-<状态码>
+// 的类名；侧栏「基本信息」里的那个是事项自己的，正文里关联记录（如子任务
+// 表格）的状态排在它前面，所以先在侧栏里找。
+func detailPageStatus(root *html.Node, itemType domain.ItemType) string {
+	codes := detailStatusCodes[itemType]
+	scan := func(scope *html.Node) string {
+		if scope == nil {
+			return ""
+		}
+		found := ""
+		walkElements(scope, func(node *html.Node) {
+			if found != "" {
+				return
+			}
+			if code := statusClass(node); slices.Contains(codes, code) {
+				found = code
+			}
+		})
+		return found
+	}
+	if code := scan(firstByClass(root, "detail-side")); code != "" {
+		return code
+	}
+	return scan(root)
 }
 
 // detailPageBase 返回详情页所在目录的地址，页面里的相对链接都相对它。

@@ -469,6 +469,7 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "secure store", err: fmt.Errorf("read: %w", core.ErrSecretsUnavailable), want: secureReadMessage},
 		{name: "action link required", err: fmt.Errorf("run task:108 assignTo: %w", zentao.ErrActionLinkRequired), want: actionLinkRequiredMessage},
 		{name: "action form missing", err: fmt.Errorf("fetch bug:109 review form: %w", zentao.ErrActionFormNotFound), want: actionFormMissingMessage},
+		{name: "item not found", err: fmt.Errorf("fetch item detail: %w", zentao.ErrItemNotFound), want: itemNotFoundMessage},
 		{name: "cancelled", err: fmt.Errorf("refresh: %w", context.Canceled), want: cancelledMessage},
 		{name: "network", err: errors.New("private transport detail"), want: networkMessage},
 		{name: "unknown", err: errors.New("private implementation detail"), want: networkMessage},
@@ -762,5 +763,32 @@ func TestSingleViewURLAddsClassicDetailHash(t *testing.T) {
 	}
 	if got := singleViewURL("https://example.com/item"); got != "https://example.com/item" {
 		t.Fatalf("external URL changed to %q", got)
+	}
+}
+
+// 按编号打开的事项没有列表行：标题、状态码、地址取自详情页，页面上没有
+// 标题时用「类型 #编号」顶着；之后每次重读详情，页面上的最新值覆盖旧值，
+// 页面上没有的保留原值。
+func TestItemFromDetailAndWithDetailFacts(t *testing.T) {
+	const pageURL = "https://zentao.example/biz/bug-view-108.html"
+	item := itemFromDetail(domain.ItemBug, "108", domain.ItemDetail{Title: " 登录后白屏 ", Status: "resolved", URL: pageURL})
+	want := domain.Item{ID: "108", Type: domain.ItemBug, Title: "登录后白屏", Status: "resolved", URL: pageURL}
+	if item != want {
+		t.Fatalf("itemFromDetail() = %+v, want %+v", item, want)
+	}
+	if got := itemFromDetail(domain.ItemTask, "57", domain.ItemDetail{}); got.Title != "任务 #57" {
+		t.Fatalf("fallback title = %+v", got)
+	}
+	if got := itemFromDetail(domain.ItemStory, "2340", domain.ItemDetail{}); got.Title != "需求 #2340" {
+		t.Fatalf("fallback title = %+v", got)
+	}
+
+	// 重读详情：状态变了跟着变，标题读不到时保留原值。
+	updated := withDetailFacts(item, domain.ItemDetail{Status: "closed", URL: pageURL})
+	if updated.Status != "closed" || updated.Title != "登录后白屏" {
+		t.Fatalf("withDetailFacts() = %+v", updated)
+	}
+	if got := withDetailFacts(item, domain.ItemDetail{}); got != item {
+		t.Fatalf("an empty detail changed the item: %+v", got)
 	}
 }

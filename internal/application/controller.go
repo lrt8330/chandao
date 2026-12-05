@@ -66,10 +66,11 @@ type Controller struct {
 	done            chan struct{}
 	settingsChanged chan struct{}
 	pageCache       map[string]ItemPage
-	// reviewItems 是「待我评审」列表最近一次的结果。不在指派基线里的事项
-	// （等我评审的需求）读详情、做操作前用它复核状态；两张表里都没有的
-	// 一律拒绝。
+	// reviewItems 是「待我评审」列表最近一次的结果，pinnedItems 是用户按
+	// 编号打开的事项及其最近一次读到的状态。不在指派基线里的事项读详情、
+	// 做操作前用这两张表复核状态；三张表里都没有的一律拒绝。
 	reviewItems map[string]domain.Item
+	pinnedItems map[string]domain.Item
 }
 
 // NewController loads the persisted baseline before polling can begin.
@@ -846,10 +847,24 @@ func (c *Controller) SetReviewBaseline(items []domain.Item) {
 	}
 }
 
-// currentStatus 返回事项在最新基线里的状态：先看指派基线，再看「待我评审」。
-// 调用方必须已持有 refreshMu。
+// PinItem 记下按编号打开的事项及其最新状态，供读详情与做操作前复核状态。
+// 同一事项再次登记时覆盖旧状态：操作之后重读详情，以页面上的为准。
+func (c *Controller) PinItem(item domain.Item) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	if c.pinnedItems == nil {
+		c.pinnedItems = map[string]domain.Item{}
+	}
+	c.pinnedItems[item.Key()] = item
+}
+
+// currentStatus 返回事项在最新基线里的状态：先看指派基线，再看按编号打开
+// 的事项，最后看「待我评审」。调用方必须已持有 refreshMu。
 func (c *Controller) currentStatus(item domain.Item) (string, bool) {
 	if current, ok := c.snapshot.Items[item.Key()]; ok {
+		return current.Status, true
+	}
+	if current, ok := c.pinnedItems[item.Key()]; ok {
 		return current.Status, true
 	}
 	current, ok := c.reviewItems[item.Key()]

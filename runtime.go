@@ -34,8 +34,12 @@ type workbenchRuntime struct {
 	cx          *core.Scope
 	data        *core.Signal[ui.WorkbenchData]
 	selectedKey *core.Signal[string]
-	// focusedItem 是消息弹窗点击时带过来的事项，供详情在列表里找不到时兜底。
+	// focusedItem 是消息弹窗点击、按编号打开时带过来的事项，供详情在列表里
+	// 找不到时兜底。
 	focusedItem *core.Signal[domain.Item]
+	// openedItems 是本次会话里按编号打开的事项，详情页每读一次就更新其中的
+	// 标题与状态：界面据此给出操作按钮，控制器据此复核提交。
+	openedItems *core.Signal[*[]domain.Item]
 	// cliFlows 保存 CLI 自动处理的记录与单并发状态。
 	cliFlows   *cliFlowState
 	showWindow func()
@@ -92,6 +96,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		data:        data,
 		selectedKey: selectedKey,
 		focusedItem: core.NewSignal[domain.Item](cx, domain.Item{}),
+		openedItems: core.NewSignal(cx, &[]domain.Item{}),
 		cliFlows:    &cliFlowState{},
 		showWindow:  showWindow,
 		viewSession: core.NewSignal[*accountSession](cx, nil),
@@ -423,6 +428,9 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 		done(domain.ItemDetail{}, "请先登录禅道账号。")
 		return
 	}
+	// 按编号打开的事项每次重读详情都跟着页面更新状态；它是不是这类事项，
+	// 要在界面线程里先问清楚。
+	opened, openedByID := r.openedItem(item.Key())
 	go func() {
 		r.opMu.Lock()
 		if !r.isCurrent(generation) {
@@ -432,6 +440,14 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		detail, err := controller.FetchItemDetailByID(ctx, item.Type, item.ID)
 		cancel()
+		updated := opened
+		if err == nil && openedByID {
+			// 操作之后重读详情：页面上的状态是最新的事实，控制器按它复核
+			// 后面的提交。
+			if updated = withDetailFacts(opened, detail); updated != opened {
+				controller.PinItem(updated)
+			}
+		}
 		r.opMu.Unlock()
 		r.cx.Post(func() {
 			if !r.isCurrent(generation) {
@@ -441,10 +457,126 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 				done(domain.ItemDetail{}, userMessage(err))
 				return
 			}
+			if openedByID && updated != opened {
+				r.setOpenedItem(updated)
+				if r.focusedItem.Get().Key() == updated.Key() {
+					r.focusedItem.Set(updated)
+				}
+			}
 			r.log.Infof("详情加载 事项=%s 正文=%d 图片=%d", item.Key(), len(detail.Main), len(detail.Images))
 			done(detail, "")
 		})
 	}()
+}
+
+// openItemByID 按类型和编号打开一条不在列表里的事项（在别的页、已完结、
+// 不是指派给我的）：详情页读到标题和状态后交给工作台，与消息弹窗点开的事
+// 项走同一条路；它的状态登记进控制器，操作与列表里的事项同样复核。
+func (r *workbenchRuntime) openItemByID(itemType domain.ItemType, id string, done func(domain.Item, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(domain.Item{}, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(domain.Item{}, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		detail, err := controller.FetchItemDetailByID(ctx, itemType, id)
+		cancel()
+		var item domain.Item
+		if err == nil {
+			item = itemFromDetail(itemType, id, detail)
+			controller.PinItem(item)
+		}
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				r.log.Errorf("按编号打开失败 事项=%s:%s: %v", itemType, id, err)
+				done(domain.Item{}, userMessage(err))
+				return
+			}
+			r.setOpenedItem(item)
+			r.focusedItem.Set(item)
+			r.selectedKey.Set(item.Key())
+			r.showWindow()
+			done(item, "")
+		})
+	}()
+}
+
+// openedItem 返回本次会话里按编号打开的那条事项；不是的话 ok 为 false。
+// 只在界面线程调用。
+func (r *workbenchRuntime) openedItem(key string) (domain.Item, bool) {
+	for _, item := range *r.openedItems.Get() {
+		if item.Key() == key {
+			return item, true
+		}
+	}
+	return domain.Item{}, false
+}
+
+// openedItemsView 返回本次会话里按编号打开的事项，供工作台把它们算进操作
+// 复核的基线。
+func (r *workbenchRuntime) openedItemsView() []domain.Item {
+	return *r.openedItems.Get()
+}
+
+// setOpenedItem 登记按编号打开的事项，同一条的旧记录被覆盖。只在界面线程
+// 调用；控制器的登记由调用方在读详情的协程里完成。
+func (r *workbenchRuntime) setOpenedItem(item domain.Item) {
+	items := append([]domain.Item(nil), *r.openedItems.Get()...)
+	replaced := false
+	for index, opened := range items {
+		if opened.Key() == item.Key() {
+			items[index] = item
+			replaced = true
+		}
+	}
+	if !replaced {
+		items = append(items, item)
+	}
+	r.openedItems.Set(&items)
+}
+
+// itemFromDetail 把详情页读到的标题、状态码和地址拼成一条事项。页面上没有
+// 标题时用「类型 #编号」顶着，详情头至少认得出是哪一条。
+func itemFromDetail(itemType domain.ItemType, id string, detail domain.ItemDetail) domain.Item {
+	item := domain.Item{ID: id, Type: itemType, Status: detail.Status, URL: detail.URL}
+	if title := strings.TrimSpace(detail.Title); title != "" {
+		item.Title = title
+	} else {
+		item.Title = ui.ItemTypeLabel(itemType) + " #" + id
+	}
+	return item
+}
+
+// withDetailFacts 用详情页上读到的标题、状态码和地址更新事项，页面上没有
+// 的保留原值。
+func withDetailFacts(item domain.Item, detail domain.ItemDetail) domain.Item {
+	if title := strings.TrimSpace(detail.Title); title != "" {
+		item.Title = title
+	}
+	if detail.Status != "" {
+		item.Status = detail.Status
+	}
+	if detail.URL != "" {
+		item.URL = detail.URL
+	}
+	return item
 }
 
 func (r *workbenchRuntime) loadImage(rawURL string, done func([]byte, string)) {
@@ -632,6 +764,7 @@ func (r *workbenchRuntime) clearSessionView() {
 	}
 	r.selectedKey.Set("")
 	r.focusedItem.Set(domain.Item{})
+	r.openedItems.Set(&[]domain.Item{})
 	r.viewSession.Set(nil)
 }
 
@@ -1934,6 +2067,7 @@ const (
 	actionRejectedMessage       = "禅道未接受此操作，请检查事项状态和表单要求。"
 	actionLinkRequiredMessage   = "这个操作要用事项详情里的链接，请等详情加载完成后再试。"
 	actionFormMissingMessage    = "禅道没有给出这个操作的表单：可能是没有权限、事项状态已变化，或禅道页面结构有变。"
+	itemNotFoundMessage         = "禅道没有给出这条事项的详情：它可能已被删除，或者当前账号没有权限查看。"
 	itemChangedMessage          = "事项状态已变化，请刷新后重新选择操作。"
 )
 
@@ -2001,6 +2135,10 @@ func userMessage(err error) string {
 	}
 	if errors.Is(err, zentao.ErrActionFormNotFound) {
 		return actionFormMissingMessage
+	}
+	// 按编号打开的事项不存在或无权限：出路不是「稍后重试」，先于解析提示。
+	if errors.Is(err, zentao.ErrItemNotFound) {
+		return itemNotFoundMessage
 	}
 	if isParseFailure(err) {
 		return parseMessage

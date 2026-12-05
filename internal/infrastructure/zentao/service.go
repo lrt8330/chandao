@@ -46,9 +46,10 @@ func NewService(client *Client) *Service {
 }
 
 // FetchActionForm 读取操作页的字段清单（下拉选项、备注、工时等），供
-// 界面渲染成原生表单。只读，不提交任何数据。
-func (s *Service) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action string) (domain.ActionForm, error) {
-	body, err := s.client.FetchActionPage(ctx, string(itemType), action, id)
+// 界面渲染成原生表单。只读，不提交任何数据。pagePath 是详情页操作栏里
+// 该操作的链接，为空时按「对象-方法-ID」规则拼。
+func (s *Service) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action, pagePath string) (domain.ActionForm, error) {
+	body, err := s.client.fetchActionPage(ctx, string(itemType), action, id, pagePath)
 	if err != nil {
 		return domain.ActionForm{}, serviceError(err)
 	}
@@ -62,18 +63,19 @@ func (s *Service) FetchActionForm(ctx context.Context, itemType domain.ItemType,
 // RunItemAction 以当前会话执行一条事项操作（开始/完成/解决/关闭等）：
 // 抓取操作页表单、回填隐藏字段与预填值后原样提交。
 func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
-	return s.runItemAction(ctx, itemType, id, action, nil)
+	return s.runItemAction(ctx, itemType, id, action, nil, "")
 }
 
 // RunItemActionWithFields 在操作页预填值之上应用用户填写的字段再提交，
 // 等价于在禅道弹窗里改完表单点确定。fields 里值为 nil 的键会从提交
-// 内容里移除（取消勾选/清空多选）。
-func (s *Service) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error {
-	return s.runItemAction(ctx, itemType, id, action, fields)
+// 内容里移除（取消勾选/清空多选）。pagePath 同 FetchActionForm；带链接
+// 时即使没有字段也走网页表单，因为链接里的参数只有网页认识。
+func (s *Service) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error {
+	return s.runItemAction(ctx, itemType, id, action, fields, pagePath)
 }
 
-func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error {
-	form, err := s.client.FetchActionForm(ctx, string(itemType), action, id)
+func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error {
+	form, err := s.client.fetchActionForm(ctx, string(itemType), action, id, pagePath)
 	if err != nil {
 		return serviceError(err)
 	}

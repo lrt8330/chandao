@@ -881,17 +881,19 @@ func (c *Controller) fetchItemDetailLocked(ctx context.Context, itemType domain.
 // 由界面提示用户刷新核实，绝不自动重试。
 // 成功后由调用方触发刷新以反映最新状态。
 func (c *Controller) RunItemAction(ctx context.Context, item domain.Item, action string) error {
-	return c.runItemAction(ctx, item, action, nil)
+	return c.runItemAction(ctx, item, action, nil, "")
 }
 
 // RunItemActionWithFields 带用户填写的字段执行操作（解决方案、备注、工时
-// 等），语义与 RunItemAction 相同，只是提交前覆盖页面预填值。
-func (c *Controller) RunItemActionWithFields(ctx context.Context, item domain.Item, action string, fields map[string][]string) error {
-	return c.runItemAction(ctx, item, action, fields)
+// 等），语义与 RunItemAction 相同，只是提交前覆盖页面预填值。pagePath 是
+// 详情页操作栏里该操作的链接，带链接时始终走网页表单。
+func (c *Controller) RunItemActionWithFields(ctx context.Context, item domain.Item, action string, fields map[string][]string, pagePath string) error {
+	return c.runItemAction(ctx, item, action, fields, pagePath)
 }
 
-// FetchItemActionForm 读取操作页字段；只读，不校验事项是否已变化。
-func (c *Controller) FetchItemActionForm(ctx context.Context, item domain.Item, action string) (domain.ActionForm, error) {
+// FetchItemActionForm 读取操作页字段；只读，不校验事项是否已变化。pagePath
+// 是详情页操作栏里该操作的链接，为空时按「对象-方法-ID」规则拼。
+func (c *Controller) FetchItemActionForm(ctx context.Context, item domain.Item, action, pagePath string) (domain.ActionForm, error) {
 	gateway, ok := c.gateway.(ActionFormGateway)
 	if !ok {
 		return domain.ActionForm{}, fmt.Errorf("current zentao channel does not support action forms")
@@ -905,14 +907,14 @@ func (c *Controller) FetchItemActionForm(ctx context.Context, item domain.Item, 
 		}
 		c.loggedIn = true
 	}
-	form, err := gateway.FetchActionForm(ctx, item.Type, item.ID, action)
+	form, err := gateway.FetchActionForm(ctx, item.Type, item.ID, action, pagePath)
 	if errors.Is(err, ErrSessionExpired) {
 		c.loggedIn = false
 		if err := c.gateway.Login(ctx); err != nil {
 			return domain.ActionForm{}, fmt.Errorf("re-login: %w", err)
 		}
 		c.loggedIn = true
-		form, err = gateway.FetchActionForm(ctx, item.Type, item.ID, action)
+		form, err = gateway.FetchActionForm(ctx, item.Type, item.ID, action, pagePath)
 		if errors.Is(err, ErrSessionExpired) {
 			c.loggedIn = false
 		}
@@ -923,7 +925,7 @@ func (c *Controller) FetchItemActionForm(ctx context.Context, item domain.Item, 
 	return form, nil
 }
 
-func (c *Controller) runItemAction(ctx context.Context, item domain.Item, action string, fields map[string][]string) error {
+func (c *Controller) runItemAction(ctx context.Context, item domain.Item, action string, fields map[string][]string, pagePath string) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -939,9 +941,9 @@ func (c *Controller) runItemAction(ctx context.Context, item domain.Item, action
 		c.loggedIn = true
 	}
 	run := func() error {
-		if len(fields) > 0 {
+		if len(fields) > 0 || pagePath != "" {
 			if gateway, ok := c.gateway.(ActionFormGateway); ok {
-				return gateway.RunItemActionWithFields(ctx, item.Type, item.ID, action, fields)
+				return gateway.RunItemActionWithFields(ctx, item.Type, item.ID, action, fields, pagePath)
 			}
 		}
 		return c.gateway.RunItemAction(ctx, item.Type, item.ID, action)

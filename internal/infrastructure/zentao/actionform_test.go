@@ -1,6 +1,7 @@
 package zentao
 
 import (
+	"reflect"
 	"testing"
 
 	"chandao/zentaotray/internal/domain"
@@ -132,6 +133,62 @@ func TestParseActionFieldsFallbackResolutionOptions(t *testing.T) {
 	}
 	if !hasActionOption(fields[0].Options, "willnotfix") {
 		t.Fatalf("resolution options missing willnotfix: %#v", fields[0].Options)
+	}
+}
+
+// 22.7 的记录工时是批量表单：字段名带 []、日期是 datePicker、工作内容是文本
+// 域；提交评审的评审人是多选 picker。标签按去掉 [] 的字段名给，页面上同名
+// 的多行只留第一行，提交的就是一行工时。
+func TestParseActionFieldsZentao227BatchAndReviewFields(t *testing.T) {
+	page := `<html><body>
+<form action="/biz/index.php?m=task&amp;f=recordWorkhour&amp;taskID=108">
+  <input type="hidden" name="id[]" value="">
+  <div zui-create-datePicker='{"name":"date[]","defaultValue":"2026-12-05","required":true}'></div>
+  <textarea name="work[]"></textarea>
+  <input type="text" name="consumed[]" value="">
+  <input type="text" name="left[]" value="">
+  <input type="hidden" name="id[]" value="">
+  <textarea name="work[]">第二行</textarea>
+</form>
+<form action="/biz/index.php?m=story&amp;f=submitReview&amp;storyID=2340">
+  <div zui-create-picker='{"name":"reviewer[]","multiple":true,"required":true,"defaultValue":["dev"],"items":[{"value":"dev","text":"开发"},{"value":"tester","text":"测试"}]}'></div>
+  <label class="checkbox"><input type="checkbox" name="needNotReview" value="1"> 无需评审</label>
+</form></body></html>`
+	fields, err := ParseActionFields([]byte(page), "task")
+	if err != nil {
+		t.Fatalf("ParseActionFields: %v", err)
+	}
+	type fieldView struct{ name, label, kind, value string }
+	var got []fieldView
+	for _, field := range fields {
+		got = append(got, fieldView{field.Name, field.Label, field.Kind, field.Value})
+	}
+	want := []fieldView{
+		{"date[]", "日期", domain.ActionFieldDate, "2026-12-05"},
+		{"work[]", "工作内容", domain.ActionFieldTextarea, ""},
+		{"consumed[]", "已消耗", domain.ActionFieldText, ""},
+		{"left[]", "剩余工时", domain.ActionFieldText, ""},
+	}
+	if !reflect.DeepEqual(got, want) || !fields[0].Required {
+		t.Fatalf("task fields = %#v, want %#v", got, want)
+	}
+
+	fields, err = ParseActionFields([]byte(page), "story")
+	if err != nil {
+		t.Fatalf("ParseActionFields: %v", err)
+	}
+	if len(fields) != 2 {
+		t.Fatalf("story fields = %#v", fields)
+	}
+	reviewer, needNotReview := fields[0], fields[1]
+	if reviewer.Name != "reviewer[]" || reviewer.Label != "评审人" || reviewer.Kind != domain.ActionFieldMultiSelect || !reviewer.Required {
+		t.Fatalf("reviewer = %#v", reviewer)
+	}
+	if len(reviewer.Values) != 1 || reviewer.Values[0] != "dev" || len(reviewer.Options) != 2 || reviewer.Options[1].Label != "测试" {
+		t.Fatalf("reviewer values/options = %#v", reviewer)
+	}
+	if needNotReview.Label != "无需评审" || needNotReview.Kind != domain.ActionFieldCheckbox || len(needNotReview.Values) != 0 {
+		t.Fatalf("needNotReview = %#v", needNotReview)
 	}
 }
 

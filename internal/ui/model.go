@@ -151,10 +151,11 @@ type WorkbenchProps struct {
 	OnOpenMyDashboard func()
 	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到
 	// 人类可读的错误（成功为空串）。fields 是用户在操作表单里改过的字段，
-	// 空表示按禅道页面默认值执行。
-	OnRunItemAction func(item domain.Item, action string, fields map[string][]string, done func(errorMessage string))
-	// OnLoadItemActionForm 读取操作页字段（解决方案、备注、工时等）。
-	OnLoadItemActionForm func(item domain.Item, action string, done func(form domain.ActionForm, errorMessage string))
+	// 空表示按禅道页面默认值执行；pagePath 是详情页操作栏里该操作的链接。
+	OnRunItemAction func(item domain.Item, action string, fields map[string][]string, pagePath string, done func(errorMessage string))
+	// OnLoadItemActionForm 读取操作页字段（解决方案、备注、工时等）；pagePath
+	// 是详情页操作栏里该操作的链接，为空时由网关按版本规则拼。
+	OnLoadItemActionForm func(item domain.Item, action, pagePath string, done func(form domain.ActionForm, errorMessage string))
 	// OnAddItemComment 在事项详情页追加一条备注。
 	OnAddItemComment func(item domain.Item, comment string, done func(errorMessage string))
 	OnExportItem     func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))

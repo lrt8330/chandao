@@ -22,8 +22,10 @@ func TestDetailFollowsRefreshedItem(t *testing.T) {
 				state = core.NewSignalFunc(cx, data, nil)
 				key = core.NewSignal(cx, "")
 				return Workbench(cx, WorkbenchProps{DataFunc: state.Get, SelectedKey: key,
-					OnOpenURL:       func(string) { t.Error("copy opened the browser") },
-					OnRunItemAction: func(domain.Item, string, map[string][]string, func(string)) { t.Error("removal submitted an action") },
+					OnOpenURL: func(string) { t.Error("copy opened the browser") },
+					OnRunItemAction: func(domain.Item, string, map[string][]string, string, func(string)) {
+						t.Error("removal submitted an action")
+					},
 				})
 			}, workbenchTestOptions(nsgotest.Size(core.Points(width), 850))...)
 			app.Press("label:" + items[0].Title)

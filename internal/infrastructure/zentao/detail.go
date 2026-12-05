@@ -37,12 +37,13 @@ func (s *Service) FetchItemDetail(ctx context.Context, itemType domain.ItemType,
 	if isLoginPage(body) {
 		return domain.ItemDetail{}, ErrSessionExpired
 	}
-	return ParseItemDetail(body, s.client.BaseURL+path)
+	return ParseItemDetail(body, s.client.BaseURL+path, itemType, strconv.Itoa(number))
 }
 
 // ParseItemDetail converts the visible detail body, side fields, and embedded
 // history into AI-friendly plain text with absolute image and download URLs.
-func ParseItemDetail(body []byte, pageURL string) (domain.ItemDetail, error) {
+// itemType 与 id 用来在页面里认出该事项自己的操作链接。
+func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
 	decoded, err := decodeAssignedHTML(body)
 	if err != nil {
 		return domain.ItemDetail{}, fmt.Errorf("%w: %v", ErrUnexpectedStructure, err)
@@ -80,7 +81,21 @@ func ParseItemDetail(body []byte, pageURL string) (domain.ItemDetail, error) {
 	detail.Attachments = collectDetailLinks(root, pageURL, detail.Attachments)
 	detail.Images = uniqueStrings(detail.Images)
 	detail.Attachments = uniqueAttachments(detail.Attachments)
+	detail.ActionLinks = parseActionLinks(decoded, detailPageBase(pageURL), string(itemType), id)
 	return detail, nil
+}
+
+// detailPageBase 返回详情页所在目录的地址，页面里的相对链接都相对它。
+func detailPageBase(pageURL string) *url.URL {
+	parsed, err := url.Parse(pageURL)
+	if err != nil {
+		return nil
+	}
+	parsed.RawQuery, parsed.Fragment = "", ""
+	if index := strings.LastIndex(parsed.Path, "/"); index >= 0 {
+		parsed.Path = parsed.Path[:index+1]
+	}
+	return parsed
 }
 
 func renderDetailNode(node *html.Node, pageURL string) (string, []string, error) {

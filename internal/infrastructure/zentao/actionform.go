@@ -62,6 +62,31 @@ var actionFieldLabels = map[string]string{
 	"feedbackBy":     "反馈者",
 	"notifyEmail":    "邮件通知",
 	"uid":            "",
+	// 需求的评审、变更与 22.7 的指派、记录工时表单用到的字段。
+	"reviewer":      "评审人",
+	"reviewedBy":    "评审人",
+	"reviewedDate":  "评审时间",
+	"reviewResult":  "评审结果",
+	"reviewComment": "评审意见",
+	"needNotReview": "无需评审",
+	"storyType":     "需求类型",
+	"spec":          "需求描述",
+	"verify":        "验收标准",
+	"source":        "来源",
+	"sourceNote":    "来源备注",
+	"category":      "类别",
+	"stage":         "所处阶段",
+	"parent":        "父需求",
+	"afterStart":    "开始后",
+	"date":          "日期",
+	"dates":         "日期",
+	"work":          "工作内容",
+}
+
+// actionFieldLabelKey 去掉批量表单字段的 [] 后缀（consumed[]、reviewer[]），
+// 标签按字段名本身查。
+func actionFieldLabelKey(name string) string {
+	return strings.TrimSuffix(strings.TrimSpace(name), "[]")
 }
 
 // ParseActionFields 提取操作页表单里的可编辑字段，保持页面顺序。
@@ -573,11 +598,12 @@ func actionFieldRequired(node *html.Node) bool {
 // actionFieldLabel 依次尝试已知字段名、控件自身提示、label[for] 与最近的
 // 表单行标签；都没有时退回字段名，至少让用户知道在改哪个字段。
 func actionFieldLabel(node *html.Node, name string) string {
-	if label := actionFieldLabels[name]; label != "" {
+	key := actionFieldLabelKey(name)
+	if label := actionFieldLabels[key]; label != "" {
 		return label
 	}
-	for _, key := range []string{"aria-label", "placeholder", "title"} {
-		if value := strings.TrimSpace(attr(node, key)); value != "" {
+	for _, attribute := range []string{"aria-label", "placeholder", "title"} {
+		if value := strings.TrimSpace(attr(node, attribute)); value != "" {
 			return value
 		}
 	}
@@ -596,7 +622,7 @@ func actionFieldLabel(node *html.Node, name string) string {
 			}
 		}
 	}
-	return name
+	return key
 }
 
 // firstLabelIn 取表单行里的第一个标签文字；表格布局里退回表头单元格。

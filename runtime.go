@@ -230,8 +230,9 @@ func (r *workbenchRuntime) openReport() {
 
 // runItemAction 在后台对一条事项执行生命周期操作（开始/完成/解决/关闭
 // 等），成功后立即刷新；done 在 UI 线程收到人类可读的错误（成功为空串）。
-// fields 是用户在操作表单里改过的字段，空表示按禅道页面默认值执行。
-func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields map[string][]string, done func(errorMessage string)) {
+// fields 是用户在操作表单里改过的字段，空表示按禅道页面默认值执行；
+// pagePath 是详情页操作栏里该操作的链接。
+func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields map[string][]string, pagePath string, done func(errorMessage string)) {
 	if r.data.Get().NeedsLogin {
 		done("请先登录禅道账号。")
 		return
@@ -249,8 +250,8 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		var err error
-		if len(fields) > 0 {
-			err = controller.RunItemActionWithFields(ctx, item, action, fields)
+		if len(fields) > 0 || pagePath != "" {
+			err = controller.RunItemActionWithFields(ctx, item, action, fields, pagePath)
 		} else {
 			err = controller.RunItemAction(ctx, item, action)
 		}
@@ -270,8 +271,9 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields
 	}()
 }
 
-// loadItemActionForm 读取禅道操作页字段，供界面渲染原生表单。
-func (r *workbenchRuntime) loadItemActionForm(item domain.Item, action string, done func(domain.ActionForm, string)) {
+// loadItemActionForm 读取禅道操作页字段，供界面渲染原生表单。pagePath 是
+// 详情页操作栏里该操作的链接，为空时由网关按版本规则拼。
+func (r *workbenchRuntime) loadItemActionForm(item domain.Item, action, pagePath string, done func(domain.ActionForm, string)) {
 	if done == nil {
 		return
 	}
@@ -292,7 +294,7 @@ func (r *workbenchRuntime) loadItemActionForm(item domain.Item, action string, d
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
-		form, err := controller.FetchItemActionForm(ctx, item, action)
+		form, err := controller.FetchItemActionForm(ctx, item, action, pagePath)
 		cancel()
 		r.opMu.Unlock()
 		r.cx.Post(func() {
@@ -1867,6 +1869,8 @@ const (
 	snapshotTooLargeMessage     = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
 	actionUnknownMessage        = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
 	actionRejectedMessage       = "禅道未接受此操作，请检查事项状态和表单要求。"
+	actionLinkRequiredMessage   = "这个操作要用事项详情里的链接，请等详情加载完成后再试。"
+	actionFormMissingMessage    = "禅道没有给出这个操作的表单：可能是没有权限、事项状态已变化，或禅道页面结构有变。"
 	itemChangedMessage          = "事项状态已变化，请刷新后重新选择操作。"
 )
 
@@ -1927,6 +1931,13 @@ func userMessage(err error) string {
 	}
 	if errors.Is(err, application.ErrStateSave) {
 		return stateSaveMessage
+	}
+	// 操作类失败先于通用解析提示：这两种的出路不是「稍后重试」。
+	if errors.Is(err, zentao.ErrActionLinkRequired) {
+		return actionLinkRequiredMessage
+	}
+	if errors.Is(err, zentao.ErrActionFormNotFound) {
+		return actionFormMissingMessage
 	}
 	if isParseFailure(err) {
 		return parseMessage

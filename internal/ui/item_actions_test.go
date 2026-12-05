@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -21,7 +22,7 @@ func TestItemActionFlowFromDetailToConfirm(t *testing.T) {
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: []domain.Item{
 		{ID: "108", Type: domain.ItemTask, Title: "并发压测-任务", Project: "示例项目", Status: "doing", UpdatedAt: "2026-11-27 10:30:00", URL: "https://zentao.example.invalid/biz/task-view-108.html"},
 	}}}
-	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, _ string, done func(string)) {
 		actionItem, actionID, invokeDone = item, action, done
 	}
 	app := startWorkbench(t, props)
@@ -61,7 +62,7 @@ func TestItemActionCancelDoesNotInvoke(t *testing.T) {
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: []domain.Item{
 		{ID: "109", Type: domain.ItemBug, Title: "登录页样式错乱", Project: "示例项目", Status: "active", UpdatedAt: "2026-11-27 11:00:00", URL: "https://zentao.example.invalid/biz/bug-view-109.html"},
 	}}}
-	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, _ string, done func(string)) {
 		called = true
 	}
 	app := startWorkbench(t, props)
@@ -91,7 +92,7 @@ func TestConfirmRejectsStatusChangedWhileOpen(t *testing.T) {
 	var state *core.Signal[WorkbenchData]
 	props := WorkbenchProps{
 		DataFunc: func() WorkbenchData { return state.Get() },
-		OnRunItemAction: func(domain.Item, string, map[string][]string, func(string)) {
+		OnRunItemAction: func(domain.Item, string, map[string][]string, string, func(string)) {
 			calls++
 		},
 	}
@@ -124,7 +125,10 @@ func TestItemActionSubmitsOnceWhileRunning(t *testing.T) {
 	calls := 0
 	var done func(string)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, callback func(string)) { calls++; done = callback }
+	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, _ string, callback func(string)) {
+		calls++
+		done = callback
+	}
 	app := startWorkbench(t, props)
 
 	app.Press("id:item-list >> text:慢请求任务")
@@ -165,7 +169,7 @@ func TestItemActionFormLoadsFieldsAndSubmits(t *testing.T) {
 		submitDone func(string)
 	)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnLoadItemActionForm = func(item domain.Item, action string, done func(domain.ActionForm, string)) {
+	props.OnLoadItemActionForm = func(item domain.Item, action string, _ string, done func(domain.ActionForm, string)) {
 		done(domain.ActionForm{Action: action, Fields: []domain.ActionField{
 			{Name: "resolution", Label: "解决方案", Kind: domain.ActionFieldSelect, Value: "fixed", Required: true,
 				Options: []domain.ActionOption{{Value: "fixed", Label: "已解决"}, {Value: "wontfix", Label: "不予解决"}}},
@@ -174,7 +178,7 @@ func TestItemActionFormLoadsFieldsAndSubmits(t *testing.T) {
 				Options: []domain.ActionOption{{Value: "a", Label: "张三"}}},
 		}}, "")
 	}
-	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, _ string, done func(string)) {
 		gotAction, gotFields, submitDone = action, fields, done
 	}
 	app := startWorkbench(t, props)
@@ -217,7 +221,7 @@ func TestItemActionFormIgnoresResponseFromClosedRequest(t *testing.T) {
 	}
 	var callbacks []func(domain.ActionForm, string)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnLoadItemActionForm = func(_ domain.Item, _ string, done func(domain.ActionForm, string)) {
+	props.OnLoadItemActionForm = func(_ domain.Item, _ string, _ string, done func(domain.ActionForm, string)) {
 		callbacks = append(callbacks, done)
 	}
 	app := startWorkbench(t, props)
@@ -254,12 +258,12 @@ func TestItemActionFormErrorClearsWhenFieldChanges(t *testing.T) {
 	}
 	var done func(string)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnLoadItemActionForm = func(_ domain.Item, _ string, callback func(domain.ActionForm, string)) {
+	props.OnLoadItemActionForm = func(_ domain.Item, _ string, _ string, callback func(domain.ActionForm, string)) {
 		callback(domain.ActionForm{Action: "resolve", Fields: []domain.ActionField{
 			{Name: "comment", Label: "备注", Kind: domain.ActionFieldText},
 		}}, "")
 	}
-	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, callback func(string)) {
+	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, _ string, callback func(string)) {
 		done = callback
 	}
 	app := startWorkbench(t, props)
@@ -290,10 +294,10 @@ func TestItemActionFormFallsBackToDefaults(t *testing.T) {
 	}
 	called := 0
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnLoadItemActionForm = func(item domain.Item, action string, done func(domain.ActionForm, string)) {
+	props.OnLoadItemActionForm = func(item domain.Item, action string, _ string, done func(domain.ActionForm, string)) {
 		done(domain.ActionForm{}, "读取操作表单超时")
 	}
-	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, _ string, done func(string)) {
 		called++
 		if len(fields) != 0 {
 			t.Fatalf("fields = %#v, want none", fields)
@@ -359,10 +363,10 @@ func TestItemActionReloadsDetailAfterSuccess(t *testing.T) {
 		loads++
 		done(domain.ItemDetail{Main: "正文"}, "")
 	}
-	props.OnLoadItemActionForm = func(item domain.Item, action string, done func(domain.ActionForm, string)) {
+	props.OnLoadItemActionForm = func(item domain.Item, action string, _ string, done func(domain.ActionForm, string)) {
 		done(domain.ActionForm{Action: action}, "")
 	}
-	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, done func(string)) {
+	props.OnRunItemAction = func(item domain.Item, action string, fields map[string][]string, _ string, done func(string)) {
 		submitDone = done
 	}
 	app := startWorkbench(t, props)
@@ -385,4 +389,159 @@ func TestItemActionReloadsDetailAfterSuccess(t *testing.T) {
 	if loads <= baseline {
 		t.Fatalf("detail loads after action = %d, want more than %d", loads, baseline)
 	}
+}
+
+func actionIDs(defs []itemActionDef) []string {
+	ids := make([]string, 0, len(defs))
+	for _, def := range defs {
+		ids = append(ids, def.id)
+	}
+	return ids
+}
+
+// 操作按钮按禅道 22.7 各对象 isClickable 的状态规则给出；详情页读到了操作
+// 链接时，链接里有的操作一并开放——取决于「是否已确认」的 Bug 确认、地址带
+// 执行编号的任务指派都只认链接。
+func TestItemActionsFollowZentao227Catalog(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		item  domain.Item
+		links map[string]string
+		want  []string
+	}{
+		{"任务 未开始", domain.Item{Type: domain.ItemTask, Status: "wait"}, nil,
+			[]string{"start", "recordWorkhour", "finish", "cancel", "edit"}},
+		{"任务 进行中", domain.Item{Type: domain.ItemTask, Status: "doing"}, nil,
+			[]string{"recordWorkhour", "pause", "finish", "cancel", "edit"}},
+		{"任务 已暂停用 restart 继续", domain.Item{Type: domain.ItemTask, Status: "pause"}, nil,
+			[]string{"recordWorkhour", "restart", "finish", "cancel", "edit"}},
+		{"任务 已完成", domain.Item{Type: domain.ItemTask, Status: "done"}, nil,
+			[]string{"recordWorkhour", "activate", "close", "edit"}},
+		{"任务 已取消", domain.Item{Type: domain.ItemTask, Status: "cancel"}, nil,
+			[]string{"recordWorkhour", "activate", "close", "edit"}},
+		{"任务 已关闭", domain.Item{Type: domain.ItemTask, Status: "closed"}, nil,
+			[]string{"recordWorkhour", "activate", "edit"}},
+		{"Bug 激活", domain.Item{Type: domain.ItemBug, Status: "active"}, nil,
+			[]string{"assignTo", "resolve", "close", "edit"}},
+		{"Bug 已解决", domain.Item{Type: domain.ItemBug, Status: "resolved"}, nil,
+			[]string{"assignTo", "close", "activate", "edit"}},
+		{"Bug 已关闭", domain.Item{Type: domain.ItemBug, Status: "closed"}, nil,
+			[]string{"activate"}},
+		{"需求 草稿", domain.Item{Type: domain.ItemStory, Status: "draft"}, nil,
+			[]string{"submitReview", "assignTo", "close", "edit"}},
+		{"需求 评审中", domain.Item{Type: domain.ItemStory, Status: "reviewing"}, nil,
+			[]string{"review", "assignTo", "close", "edit"}},
+		{"需求 变更中", domain.Item{Type: domain.ItemStory, Status: "changing"}, nil,
+			[]string{"submitReview", "assignTo", "close", "edit"}},
+		{"需求 激活", domain.Item{Type: domain.ItemStory, Status: "active"}, nil,
+			[]string{"change", "assignTo", "close", "edit"}},
+		{"需求 已关闭", domain.Item{Type: domain.ItemStory, Status: "closed"}, nil,
+			[]string{"activate"}},
+		{"任务 详情里有指派链接", domain.Item{Type: domain.ItemTask, Status: "doing"},
+			map[string]string{"assignTo": "task-assignTo-57-108.html"},
+			[]string{"assignTo", "recordWorkhour", "pause", "finish", "cancel", "edit"}},
+		{"Bug 详情里有确认链接", domain.Item{Type: domain.ItemBug, Status: "active"},
+			map[string]string{"confirm": "bug-confirm-109.html"},
+			[]string{"confirm", "assignTo", "resolve", "close", "edit"}},
+		{"不支持的链接（撤回）不出按钮", domain.Item{Type: domain.ItemStory, Status: "reviewing"},
+			map[string]string{"recall": "story-recall-2340-view-no-story.html"},
+			[]string{"review", "assignTo", "close", "edit"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := actionIDs(itemActionsFor(tc.item, tc.links)); !slices.Equal(got, tc.want) {
+				t.Fatalf("actions = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// 详情页操作栏里的链接随操作透传：读表单和提交都用它，任务指派才不会指到
+// 别的对象上；没有链接时这个按钮不出现。
+func TestItemActionPassesDetailPageLinkToFormAndSubmit(t *testing.T) {
+	items := []domain.Item{
+		{ID: "108", Type: domain.ItemTask, Title: "带执行编号的指派", Project: "示例项目", Status: "doing"},
+		{ID: "109", Type: domain.ItemTask, Title: "没有链接的任务", Project: "示例项目", Status: "doing"},
+	}
+	var formPath, submitPath string
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemDetail = func(item domain.Item, done func(domain.ItemDetail, string)) {
+		detail := domain.ItemDetail{Main: "正文"}
+		if item.ID == "108" {
+			detail.ActionLinks = map[string]string{"assignTo": "task-assignTo-57-108.html"}
+		}
+		done(detail, "")
+	}
+	props.OnLoadItemActionForm = func(_ domain.Item, _ string, pagePath string, done func(domain.ActionForm, string)) {
+		formPath = pagePath
+		done(domain.ActionForm{Action: "assignTo", Fields: []domain.ActionField{
+			{Name: "assignedTo", Label: "指派给", Kind: domain.ActionFieldSelect, Value: "dev", Required: true,
+				Options: []domain.ActionOption{{Value: "dev", Label: "开发"}, {Value: "tester", Label: "测试"}}},
+		}}, "")
+	}
+	props.OnRunItemAction = func(_ domain.Item, _ string, _ map[string][]string, pagePath string, done func(string)) {
+		submitPath = pagePath
+		done("")
+	}
+	app := startWorkbench(t, props)
+
+	// 详情里没有指派链接的任务不给「指派」。
+	app.Press("id:item-list >> text:没有链接的任务")
+	app.Settle()
+	app.Find("id:item-detail")
+	if app.Exists("id:item-action-assignTo") {
+		t.Fatal("assign button offered without the link from the detail page")
+	}
+
+	app.Press("id:item-list >> text:带执行编号的指派")
+	app.Settle()
+	app.Find("id:item-action-assignTo")
+	app.Press("id:item-action-assignTo")
+	app.Settle()
+	if formPath != "task-assignTo-57-108.html" {
+		t.Fatalf("form loaded from %q, want the link from the detail page", formPath)
+	}
+	app.Find("id:item-action-form")
+	app.Press("id:confirm-item-action")
+	app.Settle()
+	if submitPath != "task-assignTo-57-108.html" {
+		t.Fatalf("action submitted with page path %q, want the link from the detail page", submitPath)
+	}
+	app.WaitForGone("id:item-action-form", time.Second)
+}
+
+// 需求不再是只读：评审中的需求给出评审、指派、关闭、编辑，按钮走同一套表单。
+func TestStoryActionsOpenForm(t *testing.T) {
+	items := []domain.Item{
+		{ID: "2340", Type: domain.ItemStory, Title: "登录流程改版", Project: "示例项目", Status: "reviewing"},
+	}
+	var gotAction, gotPath string
+	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
+	props.OnLoadItemDetail = func(_ domain.Item, done func(domain.ItemDetail, string)) {
+		done(domain.ItemDetail{Main: "正文", ActionLinks: map[string]string{
+			"review":   "story-review-2340-product-story.html",
+			"assignTo": "story-assignTo-2340-default--story.html",
+		}}, "")
+	}
+	props.OnLoadItemActionForm = func(_ domain.Item, action, pagePath string, done func(domain.ActionForm, string)) {
+		gotAction, gotPath = action, pagePath
+		done(domain.ActionForm{Action: action, Fields: []domain.ActionField{
+			{Name: "reviewResult", Label: "评审结果", Kind: domain.ActionFieldSelect, Value: "pass", Required: true,
+				Options: []domain.ActionOption{{Value: "pass", Label: "通过"}, {Value: "reject", Label: "拒绝"}}},
+			{Name: "comment", Label: "备注", Kind: domain.ActionFieldTextarea},
+		}}, "")
+	}
+	app := startWorkbench(t, props)
+
+	app.Press("id:item-list >> text:登录流程改版")
+	app.Settle()
+	for _, id := range []string{"review", "assignTo", "close", "edit"} {
+		app.Find("id:item-action-" + id)
+	}
+	app.Press("id:item-action-review")
+	app.Settle()
+	if gotAction != "review" || gotPath != "story-review-2340-product-story.html" {
+		t.Fatalf("loaded action %q from %q", gotAction, gotPath)
+	}
+	app.Find("id:item-action-form")
+	app.Find("text:评审结果")
 }

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"chandao/zentaotray/internal/domain"
@@ -11,40 +12,87 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// itemActionDef 是一条禅道生命周期操作：id 对应禅道的操作方法名。
+// itemActionDef 是一条禅道生命周期操作：id 对应禅道 22.7 的操作方法名。
+// 它是确认框信号里的值，必须可比较，所以不带切片字段。
 type itemActionDef struct {
 	id, label string
 }
 
-// itemActionsFor 返回事项在当前状态下可用的操作，与禅道页面上的操作
-// 按钮一一对应。
-func itemActionsFor(item domain.Item) []itemActionDef {
-	status := strings.ToLower(strings.TrimSpace(item.Status))
-	switch item.Type {
+// actionFieldTestSuffix 把字段名里的方括号换成测试标识里安全的字符。
+var actionFieldTestSuffix = strings.NewReplacer("[", "-", "]", "")
+
+// itemActionRule 是操作目录里的一条：操作加上「按状态是否提供」的规则。
+// statuses 为空表示禅道不按状态限制；linkOnly 表示还取决于状态以外的条件
+// （如 Bug 是否已确认），只有详情页操作栏里读到了该操作的链接才提供。
+type itemActionRule struct {
+	def      itemActionDef
+	statuses []string
+	linkOnly bool
+}
+
+// itemActionCatalog 按禅道 22.7 详情页操作栏的顺序列出各对象支持的操
+// 作，statuses 取自各模块 isClickable 的状态规则。需求此前整类只读，这里
+// 把评审、关闭、指派、变更与编辑一并开放。
+func itemActionCatalog(itemType domain.ItemType) []itemActionRule {
+	any := func(id, label string) itemActionRule { return itemActionRule{def: itemActionDef{id: id, label: label}} }
+	in := func(id, label string, statuses ...string) itemActionRule {
+		return itemActionRule{def: itemActionDef{id: id, label: label}, statuses: statuses}
+	}
+	switch itemType {
 	case domain.ItemTask:
-		switch status {
-		case "wait":
-			return []itemActionDef{{"start", "开始"}, {"cancel", "取消"}, {"edit", "编辑"}}
-		case "doing":
-			return []itemActionDef{{"finish", "完成"}, {"pause", "暂停"}, {"cancel", "取消"}, {"edit", "编辑"}}
-		case "pause":
-			return []itemActionDef{{"start", "继续"}, {"cancel", "取消"}, {"edit", "编辑"}}
-		case "done", "cancel", "canceled", "cancelled":
-			return []itemActionDef{{"close", "关闭"}}
+		return []itemActionRule{
+			// 任务指派的地址带执行编号，只有详情页里的链接拼得对。
+			{def: itemActionDef{id: "assignTo", label: "指派"}, linkOnly: true},
+			in("start", "开始", "wait"),
+			any("recordWorkhour", "记录工时"),
+			in("restart", "继续", "pause"),
+			in("pause", "暂停", "doing"),
+			in("finish", "完成", "wait", "doing", "pause"),
+			in("activate", "激活", "done", "cancel", "closed"),
+			in("close", "关闭", "done", "cancel"),
+			in("cancel", "取消", "wait", "doing", "pause"),
+			any("edit", "编辑"),
 		}
 	case domain.ItemBug:
-		switch status {
-		case "active":
-			return []itemActionDef{{"resolve", "解决"}, {"close", "关闭"}, {"edit", "编辑"}}
-		case "resolved":
-			return []itemActionDef{{"activate", "激活"}, {"close", "关闭"}, {"edit", "编辑"}}
-		case "closed":
-			return []itemActionDef{{"activate", "激活"}}
+		return []itemActionRule{
+			{def: itemActionDef{id: "confirm", label: "确认"}, linkOnly: true},
+			in("assignTo", "指派", "active", "resolved"),
+			in("resolve", "解决", "active"),
+			in("close", "关闭", "active", "resolved"),
+			in("activate", "激活", "resolved", "closed"),
+			in("edit", "编辑", "active", "resolved"),
 		}
 	case domain.ItemStory:
-		// 需求的操作（变更/关闭）暂不开放，保持只读。
+		return []itemActionRule{
+			in("change", "变更", "active"),
+			in("submitReview", "提交评审", "draft", "changing"),
+			in("review", "评审", "reviewing"),
+			in("assignTo", "指派", "draft", "reviewing", "changing", "active"),
+			in("close", "关闭", "draft", "reviewing", "changing", "active"),
+			in("activate", "激活", "closed"),
+			in("edit", "编辑", "draft", "reviewing", "changing", "active"),
+		}
 	}
 	return nil
+}
+
+// itemActionsFor 返回事项在当前状态下可用的操作。详情页操作栏里读到了链接
+// 时，禅道按当前账号的权限和事项状态给出的那些操作一并开放；读不到的仍按
+// 状态规则给，离线快照下也不至于没有按钮。
+func itemActionsFor(item domain.Item, links map[string]string) []itemActionDef {
+	status := strings.ToLower(strings.TrimSpace(item.Status))
+	available := make([]itemActionDef, 0, 8)
+	for _, rule := range itemActionCatalog(item.Type) {
+		if _, linked := links[rule.def.id]; linked {
+			available = append(available, rule.def)
+			continue
+		}
+		if rule.linkOnly || rule.statuses != nil && !slices.Contains(rule.statuses, status) {
+			continue
+		}
+		available = append(available, rule.def)
+	}
+	return available
 }
 
 // itemActionRequest 是待确认的一次操作（旧的无表单通道）。
@@ -68,6 +116,8 @@ type itemActionFormState struct {
 	form    domain.ActionForm
 	// errMessage 是读取表单失败的原因；此时仍可按页面默认值执行。
 	errMessage string
+	// pagePath 是详情页操作栏里该操作的链接，读取表单和提交都用它。
+	pagePath string
 }
 
 // itemActionValues 是表单里用户当前填写的值。single 对应文本/下拉/单选，
@@ -145,14 +195,15 @@ func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func
 	return c
 }
 
-// bar 是详情里的操作按钮行；没有可用操作（如需求）时为空视图。
-func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core.Node {
+// bar 是详情里的操作按钮行；没有可用操作（如需求）时为空视图。detail 是
+// 当前事项的详情，操作栏里的链接随它到位；离线或读取失败时为空。
+func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail) core.Node {
 	// 已离开待办的终态事项不做应用内操作：控制器会按基线拒绝过期写入，
 	// 这里直接不给按钮，避免误导。
 	if !c.inBaseline(item().Key()) {
 		return core.View{}
 	}
-	defs := itemActionsFor(item())
+	defs := itemActionsFor(item(), actionLinks(detail))
 	if len(defs) == 0 {
 		return core.View{}
 	}
@@ -167,7 +218,7 @@ func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core
 				if c.running.Get() != "" {
 					return
 				}
-				c.open(item(), def)
+				c.open(item(), def, actionLinks(detail)[def.id])
 			},
 		})
 	}
@@ -187,8 +238,9 @@ func (c *itemActionController) bar(cx *core.Scope, item func() domain.Item) core
 	}
 }
 
-// open 先读取操作页字段；通道不支持表单时退回原来的确认框。
-func (c *itemActionController) open(item domain.Item, def itemActionDef) {
+// open 先读取操作页字段；通道不支持表单时退回原来的确认框。pagePath 是
+// 详情页操作栏里该操作的链接，禅道已经把执行、需求类型等参数拼在里面。
+func (c *itemActionController) open(item domain.Item, def itemActionDef, pagePath string) {
 	c.formRequest++
 	request := c.formRequest
 	c.feedback.Set(itemActionFeedback{})
@@ -197,19 +249,27 @@ func (c *itemActionController) open(item domain.Item, def itemActionDef) {
 		c.pending.Set(itemActionRequest{item: item, action: def})
 		return
 	}
-	c.form.Set(itemActionFormState{item: item, action: def, loading: true})
-	c.props.OnLoadItemActionForm(item, def.id, func(form domain.ActionForm, errMessage string) {
+	c.form.Set(itemActionFormState{item: item, action: def, loading: true, pagePath: pagePath})
+	c.props.OnLoadItemActionForm(item, def.id, pagePath, func(form domain.ActionForm, errMessage string) {
 		current := c.form.Get()
 		if request != c.formRequest || current.item.Key() != item.Key() || current.action.id != def.id {
 			return
 		}
 		if errMessage != "" {
-			c.form.Set(itemActionFormState{item: item, action: def, errMessage: errMessage})
+			c.form.Set(itemActionFormState{item: item, action: def, errMessage: errMessage, pagePath: pagePath})
 			return
 		}
 		c.values.Set(actionValuesFromForm(form))
-		c.form.Set(itemActionFormState{item: item, action: def, form: form})
+		c.form.Set(itemActionFormState{item: item, action: def, form: form, pagePath: pagePath})
 	})
+}
+
+// actionLinks 返回详情页操作栏里的操作链接；详情还没读出来或读取失败时为空。
+func actionLinks(detail func() domain.ItemDetail) map[string]string {
+	if detail == nil {
+		return nil
+	}
+	return detail().ActionLinks
 }
 
 // bumpReload 让详情重新拉一次，操作写入的备注与状态能立即看到。
@@ -284,7 +344,7 @@ func (c *itemActionController) formDialog(cx *core.Scope) core.Node {
 		}
 		c.running.Set(key)
 		c.formErr.Set("")
-		c.props.OnRunItemAction(current.item, current.action.id, fields, func(errorMessage string) {
+		c.props.OnRunItemAction(current.item, current.action.id, fields, current.pagePath, func(errorMessage string) {
 			c.running.Set("")
 			if errorMessage == "" {
 				c.closeForm()
@@ -429,7 +489,8 @@ func (c *itemActionController) fieldNode(cx *core.Scope, field domain.ActionFiel
 	}
 	header := core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
 	var control core.Node
-	testID := "action-field-" + field.Name
+	// 批量表单的字段名带 []（consumed[]），测试标识里换成连字符，便于按 id 定位。
+	testID := "action-field-" + actionFieldTestSuffix.Replace(field.Name)
 	switch field.Kind {
 	case domain.ActionFieldSelect:
 		options := make([]ui.Option[string], 0, len(field.Options))
@@ -528,7 +589,7 @@ func (c *itemActionController) confirmDialog(cx *core.Scope) core.Node {
 		}
 		c.running.Set(key)
 		c.feedback.Set(itemActionFeedback{key: key, message: "正在执行…"})
-		c.props.OnRunItemAction(current.item, current.action.id, nil, func(errorMessage string) {
+		c.props.OnRunItemAction(current.item, current.action.id, nil, "", func(errorMessage string) {
 			c.running.Set("")
 			if errorMessage == "" {
 				c.feedback.Set(itemActionFeedback{key: key, message: "已提交，正在刷新…"})

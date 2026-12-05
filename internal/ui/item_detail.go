@@ -47,7 +47,7 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 			itemCommentDialog(cx, item, commentOpen, addComment, toaster, actions.bumpReload),
 		},
 		Footer: []core.Node{
-			detailActionRow(cx, item, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, close, core.JustifyEnd),
+			detailActionRow(cx, item, detail, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, close, core.JustifyEnd),
 		},
 	}
 }
@@ -85,7 +85,7 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 						core.View{Style: core.Style{Borders: core.Edges{Top: 1}, Padding: core.Edges{Top: 10}}, StyleFunc: func() core.Style {
 							return core.Style{BorderColor: colors.Border()}
 						}, Children: []core.Node{
-							detailActionRow(rowCx, current, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, nil, core.JustifyStart),
+							detailActionRow(rowCx, current, detail, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, nil, core.JustifyStart),
 						}},
 						itemCommentDialog(rowCx, current, commentOpen, addComment, toaster, actions.bumpReload),
 					},
@@ -107,10 +107,10 @@ func detailScroll(cx *core.Scope, detail func() domain.ItemDetail, loading func(
 
 // detailActionRow 是详情底部的操作区：禅道操作、备注与链接，放不下时自动
 // 换行。弹窗靠右对齐并在链接前带一个「关闭」；详情栏从左排起，收起按钮在
-// 右上角，所以 close 传 nil。
-func detailActionRow(cx *core.Scope, item func() domain.Item, actions *itemActionController, commentOpen *core.Signal[bool], addComment func(domain.Item, string, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
+// 右上角，所以 close 传 nil。禅道操作按钮按 detail 里的操作栏链接补充。
+func detailActionRow(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail, actions *itemActionController, commentOpen *core.Signal[bool], addComment func(domain.Item, string, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
 	children := []core.Node{
-		core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item) }),
+		core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item, detail) }),
 		ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
 			Disabled: func() bool { return addComment == nil },
 			OnPress:  func() { commentOpen.Set(true) }},

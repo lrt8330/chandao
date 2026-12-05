@@ -406,3 +406,125 @@ func TestParseActionFormAppliesKuid(t *testing.T) {
 		t.Fatalf("uid = %q, want kuid value", got)
 	}
 }
+
+// 禅道 22.7 的操作方法名与地址形态：指派是 assignTo、记录工时是 recordWorkhour、
+// 暂停后的继续是 restart。企业版伪静态与普通版查询串各一种。
+func TestActionPagePathFollowsZentao227Methods(t *testing.T) {
+	enterprise, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	enterprise.Edition = EditionEnterprise
+	standard, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	standard.Edition = EditionStandard
+	for _, tc := range []struct{ object, action, want string }{
+		{"task", "recordWorkhour", "task-recordWorkhour-108.html"},
+		{"task", "restart", "task-restart-108.html"},
+		{"bug", "assignTo", "bug-assignTo-108.html"},
+		{"bug", "confirm", "bug-confirm-108.html"},
+		{"story", "submitReview", "story-submitReview-108.html"},
+		{"story", "review", "story-review-108.html"},
+		{"story", "change", "story-change-108.html"},
+	} {
+		got, err := enterprise.actionPagePath(tc.object, tc.action, "108")
+		if err != nil || got != tc.want {
+			t.Errorf("enterprise %s %s = %q, %v; want %q", tc.object, tc.action, got, err, tc.want)
+		}
+	}
+	got, err := standard.actionPagePath("bug", "assignTo", "108")
+	if err != nil || got != "index.php?m=bug&f=assignTo&bugID=108" {
+		t.Fatalf("standard bug assignTo = %q, %v", got, err)
+	}
+	// 任务指派的地址是「执行-任务」两个位置参数，拼不出正确的默认地址：两个
+	// 版本都要求用详情页里的链接。
+	for _, client := range []*Client{enterprise, standard} {
+		if path, err := client.actionPagePath("task", "assignTo", "108"); !errors.Is(err, ErrActionLinkRequired) {
+			t.Errorf("edition %q task assignTo path = %q, %v; want ErrActionLinkRequired", client.Edition, path, err)
+		}
+	}
+}
+
+// 22.7 的任务与 Bug 没有 transfer，也没有 assign / recordEstimate 这些旧名或
+// 想当然的名字；方法不属于该对象、编号不是正整数时同样拒绝。
+func TestActionPagePathRejectsMethodsMissingInZentao227(t *testing.T) {
+	client, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, tc := range []struct{ object, action, id string }{
+		{"task", "transfer", "108"},
+		{"bug", "transfer", "108"},
+		{"task", "assign", "108"},
+		{"task", "recordEstimate", "108"},
+		{"task", "delete", "108"},
+		{"story", "restart", "108"},
+		{"bug", "review", "108"},
+		{"story", "recall", "108"},
+		{"user", "start", "108"},
+		{"task", "start", "0"},
+		{"task", "start", "108 OR 1=1"},
+	} {
+		if got, err := client.actionPagePath(tc.object, tc.action, tc.id); err == nil {
+			t.Errorf("actionPagePath(%s, %s, %q) = %q, want error", tc.object, tc.action, tc.id, got)
+		}
+	}
+}
+
+// 详情页给出的操作链接要用在真正的请求上：任务指派带执行编号、需求的评审带
+// 来源与需求类型，这些参数只有服务端拼得对。
+func TestActionPageFromLinkAcceptsServerBuiltLinks(t *testing.T) {
+	client, err := New("https://zentao.example/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, tc := range []struct{ object, action, id, link, want string }{
+		{"task", "assignTo", "108", "/biz/task-assignTo-57-108.html", "task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "https://zentao.example/biz/task-assignTo-57-108.html", "task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "task-assignTo-57-108.html", "task-assignTo-57-108.html"},
+		{"task", "start", "108", "https://zentao.example/biz/task-start-108.html#modal", "task-start-108.html"},
+		{"story", "review", "2340", "story-review-2340-product-requirement.html", "story-review-2340-product-requirement.html"},
+		{"story", "close", "2340", "story-close-2340--story.html", "story-close-2340--story.html"},
+		{"story", "close", "2340", "story-close-2340.html", "story-close-2340.html"},
+		{"task", "assignTo", "108", "/biz/index.php?m=task&f=assignTo&execution=57&taskID=108", "index.php?execution=57&f=assignTo&m=task&taskID=108"},
+		{"task", "start", "108", "index.php?m=task&f=start&taskID=108&zentaosid=secret", "index.php?f=start&m=task&taskID=108"},
+	} {
+		got, err := client.ActionPageFromLink(tc.object, tc.action, tc.id, tc.link)
+		if err != nil || got != tc.want {
+			t.Errorf("ActionPageFromLink(%s, %s, %s, %q) = %q, %v; want %q", tc.object, tc.action, tc.id, tc.link, got, err, tc.want)
+		}
+	}
+}
+
+// 对不上的链接一律拒绝，不退回猜的地址：指到别的事项、别的操作、别的对象，
+// 跳出当前实例，或方法不在支持范围内。
+func TestActionPageFromLinkRejectsMismatchedLinks(t *testing.T) {
+	client, err := New("https://zentao.example/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, tc := range []struct{ object, action, id, link string }{
+		{"task", "assignTo", "108", "task-assignTo-57-109.html"},
+		{"task", "assignTo", "108", "task-assignTo-108-57.html"},
+		{"task", "assignTo", "108", "task-assignTo-108.html"},
+		{"task", "start", "108", "task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "bug-assignTo-108.html"},
+		{"task", "assignTo", "108", "task-assignTo-57-108-evil.html"},
+		{"task", "assignTo", "108", "https://evil.example/biz/task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "https://zentao.example@evil.example/biz/task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "/other/task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "../../task-assignTo-57-108.html"},
+		{"task", "assignTo", "108", "javascript:alert(1)"},
+		{"task", "start", "108", "task-delete-108.html"},
+		{"task", "start", "108", "task-start-108.html?onlybody=yes"},
+		{"task", "assignTo", "108", "index.php?m=bug&f=assignTo&bugID=108"},
+		{"task", "assignTo", "108", "index.php?m=task&f=assignTo&execution=57&taskID=109"},
+		{"task", "assignTo", "108", ""},
+	} {
+		if got, err := client.ActionPageFromLink(tc.object, tc.action, tc.id, tc.link); err == nil {
+			t.Errorf("ActionPageFromLink(%s, %s, %s, %q) = %q, want error", tc.object, tc.action, tc.id, tc.link, got)
+		}
+	}
+}

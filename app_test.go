@@ -467,6 +467,8 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "response size", err: fmt.Errorf("fetch: %w", zentao.ErrResponseTooLarge), want: responseSizeMessage},
 		{name: "snapshot too large", err: fmt.Errorf("fetch: %w", application.ErrSnapshotTooLarge), want: snapshotTooLargeMessage},
 		{name: "secure store", err: fmt.Errorf("read: %w", core.ErrSecretsUnavailable), want: secureReadMessage},
+		{name: "action link required", err: fmt.Errorf("run task:108 assignTo: %w", zentao.ErrActionLinkRequired), want: actionLinkRequiredMessage},
+		{name: "action form missing", err: fmt.Errorf("fetch bug:109 review form: %w", zentao.ErrActionFormNotFound), want: actionFormMissingMessage},
 		{name: "cancelled", err: fmt.Errorf("refresh: %w", context.Canceled), want: cancelledMessage},
 		{name: "network", err: errors.New("private transport detail"), want: networkMessage},
 		{name: "unknown", err: errors.New("private implementation detail"), want: networkMessage},

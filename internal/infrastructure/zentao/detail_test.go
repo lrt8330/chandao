@@ -6,6 +6,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -25,7 +26,7 @@ func TestParseItemDetailExtractsContentImagesHistoryAndAttachments(t *testing.T)
 </div>
 <div class="detail-side"><table><tr><th>状态</th><td>doing</td></tr></table></div>
 </div>`, html.EscapeString(config))
-	detail, err := ParseItemDetail([]byte(body), "https://zentao.example/biz/index.php?m=task&f=view&taskID=7")
+	detail, err := ParseItemDetail([]byte(body), "https://zentao.example/biz/index.php?m=task&f=view&taskID=7", domain.ItemTask, "7")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestParseItemDetailDropsNavigationLinks(t *testing.T) {
   <a href="https://example.com/doc">外部文档</a>。</p>
 </div>
 </div></div>`
-	detail, err := ParseItemDetail([]byte(body), "https://zentao.example/biz/story-view-2339.html")
+	detail, err := ParseItemDetail([]byte(body), "https://zentao.example/biz/story-view-2339.html", domain.ItemStory, "2339")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,5 +128,97 @@ func TestParseItemDetailDropsNavigationLinks(t *testing.T) {
 		if !strings.Contains(main, want) {
 			t.Fatalf("main missing %q:/n%s", want, main)
 		}
+	}
+}
+
+// 详情页操作栏的地址是禅道按权限与状态生成的：任务指派带执行编号、需求的
+// 评审带来源与需求类型。只认该事项自己的支持操作；查看、删除、别的编号、
+// 别的对象与别的模块路径都不收。
+func TestParseItemDetailCollectsActionLinks(t *testing.T) {
+	for _, tc := range []struct {
+		name, body, pageURL string
+		itemType            domain.ItemType
+		id                  string
+		want                map[string]string
+	}{
+		{
+			name:     "企业版伪静态，链接写在 href、data-url 与页面脚本里",
+			itemType: domain.ItemTask,
+			id:       "108",
+			body: `<div id="mainContent"><div class="detail-main"><div class="article">正文</div></div>
+			<div class="detail-actions">
+			  <a class="btn" href="/biz/task-assignTo-57-108.html">指派</a>
+			  <a class="btn" href="/biz/task-start-108.html" data-toggle="modal">开始</a>
+			  <a class="btn" data-url="&quot;/biz/task-recordWorkhour-108.html&quot;">记录工时</a>
+			  <a class="btn" href="/biz/task-view-108.html">查看</a>
+			  <a class="btn" href="/biz/task-delete-108.html">删除</a>
+			  <a class="btn" href="/biz/task-assignTo-57-109.html">别的任务</a>
+			  <a class="btn" href="/biz/story-edit-108.html">别的对象</a>
+			</div>
+			<a href="/biz/my-task-type=assignedTo-0-id_desc-2273-10-1.html">返回</a>
+			<script>var pageConfig = {"actions":[{"url":"\/biz\/task-finish-108.html?onlybody=yes"}]};</script>
+			</div>`,
+			pageURL: "https://zentao.example/biz/task-view-108.html",
+			want: map[string]string{
+				"assignTo":       "task-assignTo-57-108.html",
+				"start":          "task-start-108.html",
+				"recordWorkhour": "task-recordWorkhour-108.html",
+				"finish":         "task-finish-108.html",
+			},
+		},
+		{
+			name:     "普通版查询串，参数按名字传",
+			itemType: domain.ItemTask,
+			id:       "108",
+			body: `<div id="mainContent"><div class="detail-main"><div class="article">正文</div>
+			<a href="/biz/index.php?m=task&amp;f=assignTo&amp;execution=57&amp;taskID=108">指派</a>
+			<a href="/biz/index.php?m=task&amp;f=start&amp;taskID=108">开始</a>
+			<a href="/biz/index.php?m=file&amp;f=download&amp;fileID=108">附件</a>
+			</div></div>`,
+			pageURL: "https://zentao.example/biz/index.php?m=task&f=view&taskID=108",
+			want: map[string]string{
+				"assignTo": "index.php?execution=57&f=assignTo&m=task&taskID=108",
+				"start":    "index.php?f=start&m=task&taskID=108",
+			},
+		},
+		{
+			name:     "需求的评审带来源与需求类型，撤回不是表单不收",
+			itemType: domain.ItemStory,
+			id:       "2340",
+			body: `<div id="mainContent"><div class="detail-main"><div class="article">正文</div>
+			<a class="btn" href="/biz/story-review-2340-product-requirement.html">评审</a>
+			<a class="btn" href="/biz/story-assignTo-2340-default--requirement.html">指派</a>
+			<a class="btn" href="/biz/story-close-2340--requirement.html">关闭</a>
+			<a class="btn" href="/biz/story-recall-2340-view-no-requirement.html">撤回</a>
+			</div></div>`,
+			pageURL: "https://zentao.example/biz/story-view-2340-requirement.html",
+			want: map[string]string{
+				"review":   "story-review-2340-product-requirement.html",
+				"assignTo": "story-assignTo-2340-default--requirement.html",
+				"close":    "story-close-2340--requirement.html",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			detail, err := ParseItemDetail([]byte(tc.body), tc.pageURL, tc.itemType, tc.id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(detail.ActionLinks, tc.want) {
+				t.Fatalf("action links = %#v, want %#v", detail.ActionLinks, tc.want)
+			}
+		})
+	}
+}
+
+// 页面里没有操作栏（读不到或结构变了）时不报错，详情照常解析，操作链接为空。
+func TestParseItemDetailWithoutActionLinks(t *testing.T) {
+	body := `<div id="mainContent"><div class="detail-main"><div class="article">正文</div></div></div>`
+	detail, err := ParseItemDetail([]byte(body), "https://zentao.example/biz/bug-view-312130.html", domain.ItemBug, "312130")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.ActionLinks != nil || !strings.Contains(detail.Main, "正文") {
+		t.Fatalf("detail = %#v", detail)
 	}
 }

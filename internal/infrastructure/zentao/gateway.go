@@ -360,16 +360,18 @@ func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, i
 }
 
 // FetchActionForm 读取操作页字段。REST API 没有等价的表单描述，始终走
-// 网页；读取失败不影响后续按页面默认值执行。
-func (g *Gateway) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action string) (domain.ActionForm, error) {
-	return g.web.FetchActionForm(ctx, itemType, id, action)
+// 网页；读取失败不影响后续按页面默认值执行。pagePath 是详情页操作栏里
+// 该操作的链接，为空时按「对象-方法-ID」规则拼。
+func (g *Gateway) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action, pagePath string) (domain.ActionForm, error) {
+	return g.web.FetchActionForm(ctx, itemType, id, action, pagePath)
 }
 
 // RunItemActionWithFields 带用户填写的字段执行操作。API 动作接口只接受
-// 最小请求体，无法表达解决方案/备注等字段，因此有字段时改走网页表单。
-func (g *Gateway) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error {
-	if len(fields) > 0 {
-		return g.web.RunItemActionWithFields(ctx, itemType, id, action, fields)
+// 最小请求体，无法表达解决方案/备注等字段，因此有字段时改走网页表单；
+// 带详情页链接时同样走网页，链接里的执行、需求类型等参数只有网页认识。
+func (g *Gateway) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error {
+	if len(fields) > 0 || pagePath != "" {
+		return g.web.RunItemActionWithFields(ctx, itemType, id, action, fields, pagePath)
 	}
 	return g.RunItemAction(ctx, itemType, id, action)
 }

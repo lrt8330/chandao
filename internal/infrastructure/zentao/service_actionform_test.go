@@ -45,7 +45,7 @@ func TestServiceFetchActionForm(t *testing.T) {
 	if err := client.Login(context.Background()); err != nil {
 		t.Fatalf("Login: %v", err)
 	}
-	form, err := NewService(client).FetchActionForm(context.Background(), domain.ItemBug, "312124", "resolve")
+	form, err := NewService(client).FetchActionForm(context.Background(), domain.ItemBug, "312124", "resolve", "")
 	if err != nil {
 		t.Fatalf("FetchActionForm: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestServiceRunItemActionWithFieldsOverrides(t *testing.T) {
 		"resolution": {"wontfix"},
 		"comment":    {"不会复现"},
 		"mailto":     nil,
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("RunItemActionWithFields: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestServiceResolveFillsBlankFields(t *testing.T) {
 	err := NewService(client).RunItemActionWithFields(context.Background(), domain.ItemBug, "312124", "resolve", map[string][]string{
 		"resolution":    {""},
 		"resolvedBuild": {""},
-	})
+	}, "")
 	if err != nil {
 		t.Fatalf("RunItemActionWithFields: %v", err)
 	}
@@ -151,5 +151,83 @@ func TestServiceResolveFillsBlankFields(t *testing.T) {
 	}
 	if got := posted.Get("resolvedBuild"); got != "trunk" {
 		t.Fatalf("posted resolvedBuild = %q, want trunk", got)
+	}
+}
+
+const assignFormPage = `<html><body>
+<form method="post" action="/biz/index.php?m=task&amp;f=assignTo&amp;execution=57&amp;taskID=108">
+  <div class="form-group"><label>指派给</label>
+    <select name="assignedTo"><option value="dev" selected>开发</option><option value="tester">测试</option></select>
+  </div>
+  <div class="form-group"><label>备注</label><textarea name="comment"></textarea></div>
+  <input type="hidden" name="uid" value="token-abc">
+</form></body></html>`
+
+// 任务指派的地址带执行编号（task-assignTo-{执行}-{任务}），只有详情页里的
+// 链接拼得对：读取表单和提交都走这条链接；对不上的链接直接拒绝、不发请求。
+func TestServiceActionFormUsesDetailPageLink(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case isRefreshRandomRequest(r):
+			fmt.Fprint(w, "123456")
+		case isLoginRequest(r):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/biz/task-assignTo-57-108.html":
+			requests = append(requests, "GET "+r.URL.Path)
+			fmt.Fprint(w, assignFormPage)
+		case r.Method == http.MethodPost && r.URL.Query().Get("f") == "assignTo":
+			_ = r.ParseForm()
+			requests = append(requests, "POST "+r.URL.RequestURI()+" assignedTo="+r.PostForm.Get("assignedTo"))
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client := actionTestClient(t, server.URL)
+	client.Edition = EditionEnterprise
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	service := NewService(client)
+	link := "task-assignTo-57-108.html"
+	form, err := service.FetchActionForm(context.Background(), domain.ItemTask, "108", "assignTo", link)
+	if err != nil {
+		t.Fatalf("FetchActionForm: %v", err)
+	}
+	if len(form.Fields) != 2 || form.Fields[0].Name != "assignedTo" || form.Fields[0].Value != "dev" {
+		t.Fatalf("fields = %#v", form.Fields)
+	}
+	// 指到别的任务、或与操作对不上的链接都不发请求。
+	for _, bad := range []struct{ action, link string }{
+		{"assignTo", "task-assignTo-57-109.html"},
+		{"start", "task-assignTo-57-108.html"},
+		{"assignTo", "https://evil.example/biz/task-assignTo-57-108.html"},
+	} {
+		if _, err := service.FetchActionForm(context.Background(), domain.ItemTask, "108", bad.action, bad.link); err == nil {
+			t.Fatalf("FetchActionForm(%s, %q) accepted a mismatched link", bad.action, bad.link)
+		}
+	}
+	if len(requests) != 1 {
+		t.Fatalf("requests after rejected links = %#v", requests)
+	}
+	err = service.RunItemActionWithFields(context.Background(), domain.ItemTask, "108", "assignTo", map[string][]string{
+		"assignedTo": {"tester"},
+	}, link)
+	if err != nil {
+		t.Fatalf("RunItemActionWithFields: %v", err)
+	}
+	// 读取表单一次，提交前再读一次带隐藏域的表单。
+	want := []string{
+		"GET /biz/task-assignTo-57-108.html",
+		"GET /biz/task-assignTo-57-108.html",
+		"POST /biz/index.php?m=task&f=assignTo&execution=57&taskID=108 assignedTo=tester",
+	}
+	if len(requests) != len(want) || requests[2] != want[2] {
+		t.Fatalf("requests = %#v, want %#v", requests, want)
 	}
 }

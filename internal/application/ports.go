@@ -60,10 +60,12 @@ type ZentaoGateway interface {
 // ActionFormGateway 提供操作页字段描述与带字段的提交。网页通道实现它；
 // 只有 API 通道的网关可以只实现 ZentaoGateway。
 type ActionFormGateway interface {
-	// FetchActionForm 读取操作页可编辑字段（只读）。
-	FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action string) (domain.ActionForm, error)
+	// FetchActionForm 读取操作页可编辑字段（只读）。pagePath 是详情页操作栏
+	// 里该操作的链接（禅道按权限与状态生成，带执行、需求类型等参数），为空
+	// 时按「对象-方法-ID」规则拼。
+	FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action, pagePath string) (domain.ActionForm, error)
 	// RunItemActionWithFields 在页面预填值之上应用用户填写的字段再提交。
-	RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string) error
+	RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error
 }
 
 // Notifier delivers changes detected by a successful refresh.

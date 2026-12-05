@@ -117,34 +117,78 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 
 等效于在禅道页面上打开操作弹窗直接点「确定」：
 
-1. `GET index.php?m={type}&f={action}&{type}ID={id}` 抓操作页
+1. `GET` 操作页：企业版 `{type}-{method}-{id}.html`，普通版
+   `index.php?m={type}&f={method}&{type}ID={id}`；详情页里读到了该操作的
+   链接时改用链接（见下）
 2. 解析表单：隐藏域（token 等）、输入框/下拉选中值/文本域的**页面预填值**
    全部回填（工时、解决方案等保持禅道默认）
-3. `POST` 表单 action 地址，`overrides` 可覆盖同名字段（当前 UI 未暴露）
+3. `POST` 表单 action 地址，`overrides` 覆盖同名字段（界面表单里用户改过的
+   字段）
 4. 响应是登录页即视为会话失效；JSON `result=success` 才算成功，
    `result=fail` 或带错误提示的表单页算明确拒绝；其余响应标记为
    「结果未知」，提示先刷新核实，绝不自动重试写操作
 
-动作与对象走白名单（task/bug/story × start/finish/pause/cancel/close/
-activate/resolve/confirm/assign/transfer/recordEstimate），防注入。
-Controller 在会话过期时自动重登录并重试一次。
+对象与方法走白名单，取自禅道 22.7 各模块 `config.php` 的
+`actions->view`（`zentao/actions.go` 的 `actionMethods`）：
+
+| 对象 | 方法 |
+|---|---|
+| 任务 | assignTo / start / recordWorkhour / restart / pause / finish / activate / close / cancel / edit |
+| Bug | confirm / assignTo / resolve / close / activate / edit |
+| 需求 | change / submitReview / review / assignTo / close / activate / edit |
+
+方法名原样拼进地址：指派是 `assignTo`、记录工时是 `recordWorkhour`、暂停后的
+继续是 `restart`。任务与 Bug 没有 `transfer`，旧版的 `assign` /
+`recordEstimate` 也不在 22.7 里。Controller 在会话过期时自动重登录并重试一次。
+
+### 操作链接取自详情页（zentao/detail.go、actions.go）
+
+企业版伪静态按**位置**传参，有些操作的地址不只「对象-方法-ID」：
+
+- 任务指派是 `task-assignTo-{执行}-{任务}.html`
+- 需求的评审是 `story-review-{需求}-{来源}-{需求类型}.html`，关闭、指派、
+  编辑、激活、提交评审也都带 `storyType`
+
+执行编号、需求类型只有服务端知道，按规则硬拼会指到别的对象上。所以读详情
+页时顺手把页面里该事项自己的操作链接读出来（`ItemDetail.ActionLinks`，
+方法名 → 相对实例根的路径）：链接可能写在 `href` / `data-url` 属性或页面
+脚本的 JSON 里，按地址形态匹配，不依赖操作栏的 DOM 结构。读表单和提交都
+用这条链接；链接与「对象 + 方法 + 编号」对不上时拒绝，不退回猜的地址。
+需求与 Bug 的操作编号在第一个参数上，任务指派在最后一个参数上。
+
+读不到链接的操作按状态规则给按钮；任务指派的地址拼不出默认值，只在读到了
+链接时才出现（`ErrActionLinkRequired`）。
 
 ### 按状态可用的操作（ui/item_actions.go）
 
+状态规则取自 22.7 各模块的 `isClickable`；详情页读到了操作链接时，链接里
+有的操作一并开放（如取决于「是否已确认」的 Bug「确认」）。
+
 | 对象 | 状态 | 按钮 |
 |---|---|---|
-| 任务 | wait | 开始 / 取消 |
-| 任务 | doing | 完成 / 暂停 / 取消 |
-| 任务 | pause | 继续 / 取消 |
-| 任务 | done/cancel | 关闭 |
-| Bug | active | 解决 / 关闭 |
-| Bug | resolved | 激活 / 关闭 |
+| 任务 | wait | 开始 / 记录工时 / 完成 / 取消 / 编辑 |
+| 任务 | doing | 记录工时 / 暂停 / 完成 / 取消 / 编辑 |
+| 任务 | pause | 记录工时 / 继续（restart）/ 完成 / 取消 / 编辑 |
+| 任务 | done / cancel | 记录工时 / 激活 / 关闭 / 编辑 |
+| 任务 | closed | 记录工时 / 激活 / 编辑 |
+| 任务 | 有指派链接 | 指派 |
+| Bug | active | 指派 / 解决 / 关闭 / 编辑 |
+| Bug | resolved | 指派 / 关闭 / 激活 / 编辑 |
 | Bug | closed | 激活 |
-| 需求 | — | 暂不开放（只读） |
+| Bug | 有确认链接 | 确认 |
+| 需求 | draft / changing | 提交评审 / 指派 / 关闭 / 编辑 |
+| 需求 | reviewing | 评审 / 指派 / 关闭 / 编辑 |
+| 需求 | active | 变更 / 指派 / 关闭 / 编辑 |
+| 需求 | closed | 激活 |
 
-UI 上每一步都要过 AlertDialog 确认；确认时会用最新数据复核事项状态，
-状态已变化则关闭确认框、不提交过期操作。请求执行期间同一事项的按钮
-禁用，避免重复提交；成功后自动刷新，错误回显在对应事项的操作行。
+点操作先读禅道操作页的字段，在原生表单里改完再提交（读不到表单时可按页面
+默认值执行）。提交时用最新数据复核事项状态，状态已变化则关闭表单、不提交
+过期操作。请求执行期间同一事项的按钮禁用，避免重复提交；成功后列表与详情
+自动刷新，错误回显在表单与操作行。
+
+需求的撤回（recall）与任务的确认需求变更（confirmStoryChange）不是表单，
+是带确认框的 ajax 请求，没有接入。需求的评审只应在当前账号是评审人时可用，
+这个条件取自详情页的操作栏：读不到链接时按状态给出，点了会被禅道拒绝。
 
 ## 评论回写（智能体结论 → 禅道备注）
 

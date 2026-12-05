@@ -34,6 +34,10 @@ type ItemDetail struct {
 	History     []string
 	Images      []string
 	Attachments []DetailAttachment
+	// ActionLinks 是详情页操作栏里该事项可用操作的链接（禅道操作方法名 →
+	// 相对实例根的路径）。禅道按当前账号的权限和事项状态生成，地址带着执行、
+	// 需求类型等参数；页面里读不到时为空。
+	ActionLinks map[string]string
 }
 
 // MyDashboard is the native summary of the Zentao /my dashboard.

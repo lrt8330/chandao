@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"golang.org/x/net/html"
 )
@@ -26,6 +27,9 @@ var (
 	// ErrActionOutcomeUnknown 已提交但无法确认结果；界面应提示刷新核实，
 	// 而不是自动重试，避免重复执行写操作。
 	ErrActionOutcomeUnknown = errors.New("zentao action outcome unknown")
+	// ErrActionLinkRequired 该操作的地址带着只有详情页才知道的参数（如任务
+	// 指派的执行编号），没有链接时拒绝执行，而不是拼一个可能指错的地址。
+	ErrActionLinkRequired = errors.New("zentao action needs the link from the detail page")
 )
 
 // ActionForm 是从禅道操作页解析出的表单：目标路径与全部字段。多值字段
@@ -41,7 +45,17 @@ type ActionForm struct {
 // 页面地址：普通版形如 index.php?m=task&f=start&taskID=123，企业版形如
 // task-start-123.html（企业版不识别 query 形态，会落到首页）。
 func (c *Client) FetchActionForm(ctx context.Context, objectType, action, id string) (*ActionForm, error) {
-	path, err := c.actionPagePath(objectType, action, id)
+	return c.fetchActionForm(ctx, objectType, action, id, "")
+}
+
+// FetchActionFormAt 同 FetchActionForm，但操作页地址用详情页给出的 pagePath
+// （见 actionPageFromLink）。
+func (c *Client) FetchActionFormAt(ctx context.Context, objectType, action, id, pagePath string) (*ActionForm, error) {
+	return c.fetchActionForm(ctx, objectType, action, id, pagePath)
+}
+
+func (c *Client) fetchActionForm(ctx context.Context, objectType, action, id, pagePath string) (*ActionForm, error) {
+	path, err := c.actionPagePathFor(objectType, action, id, pagePath)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +75,12 @@ func (c *Client) FetchActionForm(ctx context.Context, objectType, action, id str
 
 // FetchActionPage 返回操作页原始 HTML（zentaoctl 存夹具用）。
 func (c *Client) FetchActionPage(ctx context.Context, objectType, action, id string) ([]byte, error) {
-	path, err := c.actionPagePath(objectType, action, id)
+	return c.fetchActionPage(ctx, objectType, action, id, "")
+}
+
+// fetchActionPage 读取操作页原始 HTML；pagePath 为空时按版本规则拼地址。
+func (c *Client) fetchActionPage(ctx context.Context, objectType, action, id, pagePath string) ([]byte, error) {
+	path, err := c.actionPagePathFor(objectType, action, id, pagePath)
 	if err != nil {
 		return nil, err
 	}
@@ -75,24 +94,195 @@ func (c *Client) FetchActionPage(ctx context.Context, objectType, action, id str
 	return body, nil
 }
 
+// actionMethods 是禅道 22.7 详情页操作栏里各对象的操作方法（module/*/
+// config.php 的 actions->view）。方法名原样拼进地址：指派是 assignTo、记录
+// 工时是 recordWorkhour、暂停后的继续是 restart；任务与 Bug 没有 transfer
+// 这类方法。
+var actionMethods = map[string]string{
+	"task":  "assignTo start recordWorkhour restart pause finish activate close cancel edit",
+	"bug":   "confirm assignTo resolve close activate edit",
+	"story": "change submitReview review assignTo close activate edit",
+}
+
+// actionMethod 返回 objectType 下 action 的规范方法名；不支持的对象或动作
+// 返回空串。
+func actionMethod(objectType, action string) string {
+	for _, method := range strings.Fields(actionMethods[objectType]) {
+		if strings.EqualFold(method, action) {
+			return method
+		}
+	}
+	return ""
+}
+
+// actionPagePathFor 返回实际请求的操作页地址：详情页给了该操作的链接就用
+// 链接，否则按版本规则拼。
+func (c *Client) actionPagePathFor(objectType, action, id, pagePath string) (string, error) {
+	if strings.TrimSpace(pagePath) == "" {
+		return c.actionPagePath(objectType, action, id)
+	}
+	return c.ActionPageFromLink(objectType, action, id, pagePath)
+}
+
 // actionPagePath 校验对象与动作白名单后拼出操作页地址。企业版的伪静态
 // 路由不接受 index.php?m=…&f=… 形态（实测会返回首页而非操作页），必须用
-// 「对象-动作-ID.html」。
+// 「对象-方法-ID.html」。
 func (c *Client) actionPagePath(objectType, action, id string) (string, error) {
-	switch objectType {
-	case "task", "bug", "story":
-	default:
+	method := actionMethod(objectType, action)
+	if method == "" || !validActionID(id) {
 		return "", ErrInvalidPagination
 	}
-	switch action {
-	case "start", "finish", "pause", "cancel", "close", "activate", "resolve", "confirm", "assign", "transfer", "recordEstimate", "edit":
-	default:
-		return "", ErrInvalidPagination
+	// 伪静态地址按位置传参，任务指派是「执行-任务」两个参数：缺了执行编号会把
+	// 任务编号送进执行参数，指到别的对象。这个操作只能用详情页里的链接。
+	if objectType == "task" && method == "assignTo" {
+		return "", ErrActionLinkRequired
 	}
 	if c.Edition == EditionEnterprise {
-		return fmt.Sprintf("%s-%s-%s.html", objectType, action, url.PathEscape(id)), nil
+		return fmt.Sprintf("%s-%s-%s.html", objectType, method, id), nil
 	}
-	return fmt.Sprintf("index.php?m=%s&f=%s&%sID=%s", objectType, action, objectType, url.QueryEscape(id)), nil
+	return fmt.Sprintf("index.php?m=%s&f=%s&%sID=%s", objectType, method, objectType, id), nil
+}
+
+func validActionID(id string) bool {
+	number, err := strconv.Atoi(id)
+	return err == nil && number > 0 && !strings.ContainsAny(id, "+- ")
+}
+
+// ActionPageFromLink 校验详情页给出的操作链接确实指向当前实例里该事项的该
+// 操作，返回可以直接请求的相对路径。企业版伪静态按位置传参：任务指派是
+// task-assignTo-{执行}-{任务}.html，需求的操作还带 storyType，这些参数只有
+// 服务端拼得对，所以优先用详情页里的链接；对不上就拒绝，不退回猜的地址。
+func (c *Client) ActionPageFromLink(objectType, action, id, link string) (string, error) {
+	base, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return "", ErrInvalidPagination
+	}
+	return actionPageFromLink(base, objectType, action, id, link)
+}
+
+func actionPageFromLink(base *url.URL, objectType, action, id, link string) (string, error) {
+	method := actionMethod(objectType, action)
+	if method == "" || base == nil || base.Host == "" || !validActionID(id) {
+		return "", ErrInvalidPagination
+	}
+	reference, err := url.Parse(strings.TrimSpace(html.UnescapeString(link)))
+	if err != nil || reference.User != nil {
+		return "", ErrInvalidPagination
+	}
+	// 相对地址补全到实例内；绝对地址必须仍是当前实例，不跟着链接跳出禅道。
+	if reference.Scheme != "" && !strings.EqualFold(reference.Scheme, base.Scheme) {
+		return "", ErrInvalidPagination
+	}
+	if reference.Host != "" && !strings.EqualFold(reference.Host, base.Host) {
+		return "", ErrInvalidPagination
+	}
+	basePath := base.Path
+	if !strings.HasSuffix(basePath, "/") {
+		basePath += "/"
+	}
+	target := base.ResolveReference(reference)
+	if !strings.HasPrefix(target.Path, basePath) {
+		return "", ErrInvalidPagination
+	}
+	return normalizeActionLink(objectType, method, id, strings.TrimPrefix(target.Path, basePath), target.RawQuery)
+}
+
+// normalizeActionLink 把相对实例根的操作页地址规范成「对象-方法-参数….html」
+// 或 index.php 查询串，并确认对象、方法与事项编号都对得上。事项编号必须在
+// 首个或末个参数上：需求的操作是 storyID 在前，任务指派是 taskID 在后。
+func normalizeActionLink(objectType, method, id, file, rawQuery string) (string, error) {
+	invalid := fmt.Errorf("%w: action link %q for %s %s %s", ErrInvalidPagination, file, objectType, method, id)
+	if file == "" || strings.ContainsAny(file, `/\`) {
+		return "", invalid
+	}
+	if file == "index.php" {
+		query, err := url.ParseQuery(rawQuery)
+		if err != nil || !strings.EqualFold(query.Get("m"), objectType) || !strings.EqualFold(query.Get("f"), method) || query.Get(objectType+"ID") != id {
+			return "", invalid
+		}
+		query.Set("m", objectType)
+		query.Set("f", method)
+		// 会话参数不随链接留在本地状态里，与导出、附件链接的处理一致。
+		query.Del("zentaosid")
+		return "index.php?" + query.Encode(), nil
+	}
+	if rawQuery != "" || !strings.HasSuffix(file, ".html") {
+		return "", invalid
+	}
+	parts := strings.Split(strings.TrimSuffix(file, ".html"), "-")
+	if len(parts) < 3 || parts[0] != objectType || !strings.EqualFold(parts[1], method) {
+		return "", invalid
+	}
+	params := parts[2:]
+	// 事项编号的位置是固定的：需求的操作与 Bug 都是第一个参数，任务指派是
+	// 「执行在前、任务在后」。只认对应位置，别的事项的链接不会被当成这条的。
+	if objectType == "task" && method == "assignTo" {
+		if len(params) < 2 || params[len(params)-1] != id {
+			return "", invalid
+		}
+	} else if params[0] != id {
+		return "", invalid
+	}
+	for _, param := range params {
+		if strings.ContainsAny(param, `/"'\?#<>&=`) || strings.ContainsFunc(param, unicode.IsSpace) {
+			return "", invalid
+		}
+	}
+	return strings.Join(append([]string{objectType, method}, params...), "-") + ".html", nil
+}
+
+var (
+	// actionLinkPattern 匹配页面文本里的「对象-方法-参数….html」伪静态地址。
+	// 前面不能紧挨字母数字或连字符，避免把别的模块路径（my-task-…）截成 task。
+	actionLinkPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])((?:task|bug|story)-[A-Za-z][A-Za-z0-9]*(?:-[^-<>"'\s?#/=&]*)*\.html)`)
+	// actionQueryPattern 匹配页面文本里的 index.php?m=对象&f=方法… 查询串地址。
+	actionQueryPattern = regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(index\.php\?[A-Za-z0-9=&_.%+~-]*)`)
+)
+
+// parseActionLinks 从详情页里找出该事项各操作的链接（规范方法名 → 相对实例
+// 根的路径）。禅道按当前账号的权限和事项状态生成操作栏，这里的地址带着
+// 执行、需求类型等只有服务端才知道的参数；页面里读不到时返回空表。
+func parseActionLinks(body []byte, base *url.URL, objectType, id string) map[string]string {
+	links := map[string]string{}
+	add := func(link string) {
+		method := ""
+		if query, ok := strings.CutPrefix(link, "index.php?"); ok {
+			values, err := url.ParseQuery(query)
+			if err != nil {
+				return
+			}
+			method = values.Get("f")
+		} else {
+			method, _, _ = strings.Cut(strings.TrimPrefix(link, objectType+"-"), "-")
+		}
+		canonical := actionMethod(objectType, method)
+		if canonical == "" {
+			return
+		}
+		if _, exists := links[canonical]; exists {
+			return
+		}
+		if path, err := actionPageFromLink(base, objectType, canonical, id, link); err == nil {
+			links[canonical] = path
+		}
+	}
+	decoded, err := decodeAssignedHTML(body)
+	if err != nil {
+		return links
+	}
+	// 链接可能写在 href / data-url 属性（&amp;）或页面脚本的 JSON 里，先统一
+	// 还原转义再按地址形态找。
+	text := html.UnescapeString(string(decoded))
+	for _, location := range actionLinkPattern.FindAllStringSubmatchIndex(text, -1) {
+		add(text[location[2]:location[3]])
+	}
+	for _, location := range actionQueryPattern.FindAllStringSubmatchIndex(text, -1) {
+		add(text[location[2]:location[3]])
+	}
+	if len(links) == 0 {
+		return nil
+	}
+	return links
 }
 
 // SubmitAction 提交操作表单。overrides 里的字段覆盖页面预填值（如备注）。

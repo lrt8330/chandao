@@ -229,6 +229,36 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 真实详情页核对。需求有未确认的变更时（`URChanged`）状态类名是
 `status-changed`，这里把它也记作需求的一种状态。
 
+## 「我的」概览（地盘页，zentao/dashboard.go）
+
+`Gateway.FetchMyDashboard` 等效于在浏览器里打开「地盘」页：
+
+1. 取地盘页。地址按版本选：企业版 `my`（伪静态），普通版/开源版
+   `index.php?m=my&f=index`——这两个版本没有 `my` 这条路由，裸写拿到的是站点
+   首页（标题「首页 - 禅道」），解析器报「my welcome block missing」。只认带
+   欢迎总览或区块配置的页面
+2. 页面里直接有欢迎总览（旧版内嵌结构）就按原样解析
+3. 22 起页面只有一份区块配置：`<div id="dashboard" zui-create-dashboard="{…}">`
+   （`block::dashboard` 渲染，`my::index` 只是 `fetch('block','dashboard',
+   'dashboard=my')`）。配置里混着 `onClickMenu:handleClickBlockMenu` 这样的函数
+   引用，不是严格的 JSON，按键名截取 `blocks` 数组，再按每项的 `fetch`
+   （`index.php?m=block&f=printBlock&id={区块编号}&params={base64}`）取区块；
+   区块编号属于账号，只能从页面里读
+   - 欢迎总览（`module=welcome`）：日期、问候语，「指派给我」一栏的数字靠链接
+     里的 `f=work&mode=` 认类别（账号没有 `my::work` 权限时没有链接，按说明
+     文字认），「待我评审」一栏不算
+   - 未完成的项目列表（`module=project`、`code=project`）：表格由浏览器渲染，
+     列定义（含状态对照）、行数据与账号姓名对照都在 `zui-create-dtable` 属性里
+4. 三个数量以三类列表的实际条数为准：22 的欢迎总览里数字取自度量库
+   （`count_of_assigned_task_in_user` 等），实例没跑定时任务时全是 0
+
+区块在禅道里被隐藏或删掉时对应内容为空，不算错误；区块在却解析不了照常报
+解析失败。地址不在 BaseURL 目录下的区块不请求。
+
+2026-12-06 在本地普通版 22.7 上只读核对：概览读到日期、问候语，数量与列表
+一致（任务 1 / Bug 5 / 需求 1），项目列表 1 行。企业版的 `my` 地址与旧版内嵌
+结构仍按夹具实现，未实机验证。
+
 ## 评论回写（智能体结论 → 禅道备注）
 
 `zentao/comment.go` 等效于在详情页填写评论后点保存，供「智能体」运行记录
@@ -354,6 +384,12 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
 
 回归命令：`go test ./...`、`go vet ./...`、`go test -race ./internal/...`。
 
+### 2026-12-06 增补
+
+- 「我的」概览在普通版 22.7 上解析失败：原因与修法见「「我的」概览」一节。
+  三类列表在本地普通版 22.7 上已只读核对能读出（任务 1 / Bug 5 / 需求 1），
+  超过一页（20 条）时的翻页仍未实测
+
 ## 实机校验（zentaoctl）
 
 网络可达时在仓库根目录执行：
@@ -433,6 +469,7 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 待我评审页 | `internal/ui/review_panel.go`、`runtime.go`（loadReviewItems） |
 | 智能体 / CLI 流程 / 通知 / 日志页 | `internal/ui/agent_runs_page.go`、`cli_flows_page.go`、`history_page.go`、`logs_page.go`、`runtime.go`（writeBackComment / loadLogs） |
 | 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
+| 「我的」概览 | `internal/infrastructure/zentao/dashboard.go`、`service.go`（FetchMyDashboard）、`client.go`（dashboardPaths） |
 | MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
 | 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |
 | 夹具 | `testdata/` |

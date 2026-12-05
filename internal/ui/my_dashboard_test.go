@@ -120,10 +120,20 @@ func TestMyDashboardRetriesAndPagesLocally(t *testing.T) {
 		}, nil, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 	app.Find("id:my-summary-error")
-	if app.Exists("id:my-dashboard-table") || app.Exists("id:my-task-count-value") {
-		t.Fatal("failed summary displayed empty data")
+	// 概览读不到：数量卡不显示空数据，但列表照常读——整页不能只剩一条错误。
+	if app.Exists("id:my-task-count-value") {
+		t.Fatal("failed summary displayed empty counts")
+	}
+	app.Find("id:my-table-error")
+	if listCalls != 1 {
+		t.Fatalf("list reads after a failed summary = %d, want the default tab loaded once", listCalls)
 	}
 	app.Press("id:my-summary-retry")
+	app.Settle()
+	// 概览回来后不重读列表，页签也不动。
+	if listCalls != 1 || app.Exists("id:my-summary-error") {
+		t.Fatalf("summary retry reloaded the page: lists=%d", listCalls)
+	}
 	app.Find("id:my-table-error")
 	app.Press("id:my-table-retry")
 	app.Find("text:第 1–20 条 / 共 21 条")

@@ -254,6 +254,10 @@ func (r *workbenchRuntime) loadDashboard(done func(domain.MyDashboard, string)) 
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		dashboard, err := gateway.FetchMyDashboard(ctx)
 		cancel()
+		if err != nil {
+			// 界面只显示归类后的文案，具体是哪一步解析失败记在这里。
+			r.log.Errorf("我的概览读取失败: %v", err)
+		}
 		r.cx.Post(func() {
 			if r.viewSession.Get() != session {
 				return

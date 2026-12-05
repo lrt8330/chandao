@@ -247,16 +247,69 @@ func decodeLoginResponse(body []byte) (loginResponse, error) {
 	return result, nil
 }
 
+// dashboardPaths 是「我的地盘」页的候选地址（相对 BaseURL），按尝试顺序。
+// 企业版走伪静态；普通版/开源版没有 my.html 这条路由，裸写 my 会落到站点
+// 首页，要用 index.php?m=my&f=index。版本尚未识别时与「我的」列表一样先
+// 走查询串。
+func (c *Client) dashboardPaths() []string {
+	if c.Edition == EditionEnterprise {
+		return []string{"my", "my.html", "index.php?m=my&f=index"}
+	}
+	return []string{"index.php?m=my&f=index", "my.html", "my"}
+}
+
 // FetchMyDashboard returns the authenticated /my dashboard page.
 func (c *Client) FetchMyDashboard(ctx context.Context) ([]byte, error) {
-	body, err := c.request(ctx, http.MethodGet, "my", nil, "")
+	var lastBody []byte
+	var lastErr error
+	for _, path := range c.dashboardPaths() {
+		body, err := c.request(ctx, http.MethodGet, path, nil, "")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if isLoginPage(body) {
+			return nil, ErrSessionExpired
+		}
+		if looksLikeMyDashboard(body) {
+			return body, nil
+		}
+		lastBody = body
+	}
+	if lastBody != nil {
+		return lastBody, nil
+	}
+	return nil, fmt.Errorf("fetch my dashboard: %w", lastErr)
+}
+
+// looksLikeMyDashboard 判断页面是不是「我的地盘」。旧版把欢迎总览直接写在
+// 页面里；22 起页面只带一份区块配置（zui-create-dashboard），内容由浏览器
+// 按区块再请求。路由不存在时服务端返回的是站点首页，不能当成地盘页。
+func looksLikeMyDashboard(body []byte) bool {
+	text := string(body)
+	return strings.Contains(text, "block-welcome") || strings.Contains(text, "zui-create-dashboard")
+}
+
+// dashboardBlockPath 把区块配置里的取数地址换算成相对 BaseURL 的路径。地址
+// 是站点绝对路径（/biz/index.php?m=block&f=printBlock&id=…）；只有落在
+// BaseURL 目录下的才请求，会话不能跟着发到别处。
+func (c *Client) dashboardBlockPath(fetch string) (string, bool) {
+	fetch = strings.TrimSpace(fetch)
+	if fetch == "" {
+		return "", false
+	}
+	base, err := url.Parse(c.BaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("fetch my dashboard: %w", err)
+		return "", false
 	}
-	if isLoginPage(body) {
-		return nil, ErrSessionExpired
+	prefix := strings.TrimSuffix(base.Path, "/") + "/"
+	if strings.HasPrefix(fetch, prefix) {
+		return strings.TrimPrefix(fetch, prefix), true
 	}
-	return body, nil
+	if strings.HasPrefix(fetch, "/") || strings.Contains(fetch, "://") {
+		return "", false
+	}
+	return fetch, true
 }
 
 // AssignedPageCandidates 按尝试顺序返回列表页路径（相对 BaseURL），供实机校验

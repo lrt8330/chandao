@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -197,15 +198,92 @@ func pageShapeFailure(err error) bool {
 	return true
 }
 
-// FetchMyDashboard loads the native summary blocks from /my.
+// FetchMyDashboard loads the dashboard. 旧版把欢迎总览与项目列表直接写在
+// 地盘页里；22 起页面只带一份区块配置，这两块要按配置里的地址各取一次。
 func (s *Service) FetchMyDashboard(ctx context.Context) (domain.MyDashboard, error) {
 	body, err := s.client.FetchMyDashboard(ctx)
 	if err != nil {
 		return domain.MyDashboard{}, serviceError(err)
 	}
-	dashboard, err := ParseMyDashboard(body)
+	dashboard, inlineErr := ParseMyDashboard(body)
+	if inlineErr == nil {
+		return dashboard, nil
+	}
+	if errors.Is(inlineErr, ErrSessionExpired) {
+		return domain.MyDashboard{}, serviceError(inlineErr)
+	}
+	blocks, ok := parseDashboardBlocks(body)
+	if !ok {
+		// 不是区块式地盘页：保留「结构不符」的结论，界面提示解析失败。
+		return domain.MyDashboard{}, serviceError(inlineErr)
+	}
+	dashboard, err = s.fetchDashboardBlocks(ctx, blocks)
 	if err != nil {
 		return domain.MyDashboard{}, serviceError(err)
+	}
+	return s.countMyWork(ctx, dashboard)
+}
+
+// fetchDashboardBlocks 按区块配置取欢迎总览与项目列表。其余区块（使用帮助、
+// 统计图表、动态……）这里用不上，不请求；区块在禅道里被隐藏或删掉时对应的
+// 内容为空，不算错误，但区块在却解析不了要照常报错。
+func (s *Service) fetchDashboardBlocks(ctx context.Context, blocks []dashboardBlock) (domain.MyDashboard, error) {
+	var dashboard domain.MyDashboard
+	for _, block := range blocks {
+		isWelcome, isProjectList := block.Code == "welcome", block.Module == "project" && block.Code == "project"
+		if block.Hidden != 0 || !isWelcome && !isProjectList {
+			continue
+		}
+		path, ok := s.client.dashboardBlockPath(block.Fetch)
+		if !ok {
+			continue
+		}
+		part, err := s.client.request(ctx, http.MethodGet, path, nil, "")
+		if err != nil {
+			return domain.MyDashboard{}, fmt.Errorf("fetch dashboard block %s: %w", block.Code, err)
+		}
+		if isLoginPage(part) {
+			return domain.MyDashboard{}, ErrSessionExpired
+		}
+		if isWelcome {
+			summary, err := parseWelcomeBlock(part)
+			if err != nil {
+				return domain.MyDashboard{}, err
+			}
+			dashboard.Greeting, dashboard.Date = summary.Greeting, summary.Date
+			dashboard.TaskCount, dashboard.BugCount, dashboard.StoryCount = summary.TaskCount, summary.BugCount, summary.StoryCount
+			continue
+		}
+		projects, err := parseProjectListBlock(part)
+		if err != nil {
+			return domain.MyDashboard{}, err
+		}
+		dashboard.Projects = projects
+	}
+	return dashboard, nil
+}
+
+// countMyWork 用三类「我的」列表的实际条数覆盖概览里的数量。22 的欢迎总览
+// 里数字取自度量库，实例没跑定时任务时全是 0，和列表对不上。列表读不到时
+// 保留区块里的数字，列表页签自己会再报错；只有会话失效要照常报出来。
+func (s *Service) countMyWork(ctx context.Context, dashboard domain.MyDashboard) (domain.MyDashboard, error) {
+	counts := []struct {
+		kind  domain.ItemType
+		count *int
+	}{
+		{domain.ItemTask, &dashboard.TaskCount},
+		{domain.ItemBug, &dashboard.BugCount},
+		{domain.ItemStory, &dashboard.StoryCount},
+	}
+	for _, entry := range counts {
+		items, err := s.FetchMyWorkItems(ctx, entry.kind)
+		if err != nil {
+			if errors.Is(err, ErrSessionExpired) || errors.Is(err, application.ErrSessionExpired) {
+				return domain.MyDashboard{}, err
+			}
+			continue
+		}
+		*entry.count = len(items)
 	}
 	return dashboard, nil
 }

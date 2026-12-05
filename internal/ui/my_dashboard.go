@@ -95,6 +95,11 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 			summaryLoading.Set(false)
 			summaryError.Set(errMessage)
 			if errMessage != "" {
+				// 概览读不到不该让整页只剩一条错误：还没读过列表时先按任务
+				// 页签读出来，重试成功后概览回来，页签不动。
+				if listRequest == 0 {
+					loadKind(myTabTask)
+				}
 				return
 			}
 			dashboard.Set(&value)

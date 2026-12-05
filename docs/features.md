@@ -304,8 +304,10 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
    客户端按类别自动选用能解析出列表的那一种（`client.go` 的 `assignedPathStyle`）。
    不能写成 `my-bug-type=assignedTo-…`：服务端把 `type=assignedTo` 整个当成
    browseType，Bug/任务列表为空、需求列表不过滤指派人。
-10. 「我的」窗口的列表只读 `/my-work-{task|bug|story}.html` 的首页（服务端默认
-    20 条/页），超过 20 条只显示前 20 条；其中 Bug 列表含已解决（待验证）的 Bug。
+10. 「我的」窗口的列表（`/my-work-{task|bug|story}`）按页读到 `recTotal` 为止：
+    每页请求 100 行，服务端不按请求的页大小渲染时按页面自己写的页大小重翻；
+    带分页参数的路径换不来列表时退回不带参数的首页（服务端默认 20 行）并在
+    本次登录内记住。其中 Bug 列表含已解决（待验证）的 Bug。
 
 ### 3.12 CLI 自动处理（实验，`autoflow` + `agentcli`）
 

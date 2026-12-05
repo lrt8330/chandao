@@ -66,6 +66,9 @@ type Client struct {
 
 	styleMu sync.Mutex
 	styles  map[domain.ItemType]assignedPathStyle
+	// myWorkBare 记住哪几类「我的」列表只认不带参数的首页：分页路径解析
+	// 不出列表时退回首页，并记下来，之后的轮询不再多发请求。
+	myWorkBare map[domain.ItemType]bool
 }
 
 // assignedPathStyle 是企业版指派列表页伪静态路径的一种写法。
@@ -119,6 +122,7 @@ func New(baseURL, account, password string) (*Client, error) {
 		Edition:          EditionAuto,
 		totals:           make(map[domain.ItemType]int),
 		styles:           make(map[domain.ItemType]assignedPathStyle),
+		myWorkBare:       make(map[domain.ItemType]bool),
 	}, nil
 }
 
@@ -280,10 +284,11 @@ func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]b
 	}
 	pretty := "my-work-" + string(kind) + ".html"
 	paths := []string{pretty}
-	if c.Edition == EditionStandard {
+	if c.Edition != EditionEnterprise {
 		// 普通版/开源版没有 my-work-<type>.html 伪静态路由，会落到首页；
 		// 我的任务/Bug/需求分别是 my&f=work&mode=<type>。仍保留伪静态作为
-		// 回退，兼容个别普通版实例开启了 URL 重写的情况。
+		// 回退，兼容个别普通版实例开启了 URL 重写的情况。版本尚未识别时
+		// 与指派列表一样先走查询串。
 		paths = []string{fmt.Sprintf("index.php?m=my&f=work&mode=%s", kind), pretty}
 	}
 	var lastBody []byte
@@ -313,6 +318,68 @@ func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]b
 func looksLikeMyWorkPage(body []byte) bool {
 	text := string(body)
 	return strings.Contains(text, "zui-create-dtable") || strings.Contains(text, "<table")
+}
+
+// myWorkStyleKey 是「我的」列表记住伪静态写法与总数用的键。它和指派列表
+// （my-{type}-…）分开记：两个方法的形参表不一定同时有 $param。
+func myWorkStyleKey(kind domain.ItemType) string {
+	return "work:" + string(kind)
+}
+
+// myWorkPageCandidates 返回「我的」窗口某一类列表页带分页参数的候选路径。
+// 路由是 my::work($mode, $browseType, $param, $orderBy, $recTotal, $recPerPage,
+// $pageID)：企业版按位置写成 my-work-{mode}-assignedTo-0-id_desc-{recTotal}-
+// {recPerPage}-{pageID}.html（另一种写法没有 $param 位），普通版按名字走查询
+// 串。服务端默认每页 20 行，带上分页参数是为了按页读到 recTotal 为止。
+func (c *Client) myWorkPageCandidates(kind domain.ItemType, pageID, recPerPage int) []assignedPathCandidate {
+	if c.Edition != EditionEnterprise {
+		query := fmt.Sprintf("index.php?m=my&f=work&mode=%s&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=%d&pageID=%d", kind, recPerPage, pageID)
+		return []assignedPathCandidate{{path: query}}
+	}
+	key := myWorkStyleKey(kind)
+	preferred := c.preferredPathStyle(key)
+	candidates := make([]assignedPathCandidate, 0, int(assignedPathStyleCount))
+	for offset := 0; offset < int(assignedPathStyleCount); offset++ {
+		style := assignedPathStyle((int(preferred) + offset) % int(assignedPathStyleCount))
+		candidates = append(candidates, assignedPathCandidate{path: c.myWorkPagePathStyled(style, kind, pageID, recPerPage), style: style})
+	}
+	return candidates
+}
+
+// myWorkPagePathStyled 按指定写法生成企业版「我的」列表的伪静态路径。recTotal
+// 用缓存值即可，与指派列表同理。
+func (c *Client) myWorkPagePathStyled(style assignedPathStyle, kind domain.ItemType, pageID, recPerPage int) string {
+	recTotal := c.cachedRecTotal(myWorkStyleKey(kind))
+	if style == assignedPathWithoutParam {
+		return fmt.Sprintf("my-work-%s-assignedTo-id_desc-%d-%d-%d.html", kind, recTotal, recPerPage, pageID)
+	}
+	return fmt.Sprintf("my-work-%s-assignedTo-0-id_desc-%d-%d-%d.html", kind, recTotal, recPerPage, pageID)
+}
+
+// FetchMyWorkPagePath 抓取一条指定的「我的」列表页路径。
+func (c *Client) FetchMyWorkPagePath(ctx context.Context, path string) ([]byte, error) {
+	body, err := c.fetchAssignedPage(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// myWorkBareOnly 判断某类「我的」列表是否只认不带参数的首页。
+func (c *Client) myWorkBareOnly(kind domain.ItemType) bool {
+	c.styleMu.Lock()
+	defer c.styleMu.Unlock()
+	return c.myWorkBare[kind]
+}
+
+// preferMyWorkBarePage 记住某类「我的」列表走不带参数的首页。
+func (c *Client) preferMyWorkBarePage(kind domain.ItemType) {
+	c.styleMu.Lock()
+	if c.myWorkBare == nil {
+		c.myWorkBare = make(map[domain.ItemType]bool)
+	}
+	c.myWorkBare[kind] = true
+	c.styleMu.Unlock()
 }
 
 // Download 校验 rawURL 仍是当前实例同源 /biz 路径后，带会话 Cookie 下载

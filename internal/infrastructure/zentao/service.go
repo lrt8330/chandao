@@ -102,26 +102,65 @@ func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, i
 	return nil
 }
 
-// FetchMyWorkItems loads the dashboard's clickable task/story/bug list.
+// myWorkRecPerPage 是「我的」列表每页请求的行数：服务端默认 20 行，按 100 行
+// 一页请求通常一次就取完，总数更多的账号按页读到 recTotal 为止。
+const myWorkRecPerPage = serviceRecPerPage
+
+// FetchMyWorkItems 读取「我的」窗口某一类的完整列表，按页取到 recTotal 为止。
+// 概览窗口的表格与「我的工作」轮询共用同一口径：只看首页时，第 21 条起既看
+// 不到，新增一条还会把首页末尾那条挤到下一页，被轮询当成「已离开」。
 func (s *Service) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([]domain.Item, error) {
+	switch kind {
+	case domain.ItemTask, domain.ItemBug, domain.ItemStory:
+	default:
+		return nil, fmt.Errorf("invalid my-work item type %q", kind)
+	}
+	parse := func(body []byte, pageURL string) ([]domain.Item, error) {
+		return parseMyWorkPage(body, pageURL, kind)
+	}
+	if s.client.myWorkBareOnly(kind) {
+		return s.fetchMyWorkFirstPage(ctx, kind, parse)
+	}
+	source := func(ctx context.Context, pageID, perPage int) (assignedPageResult, error) {
+		return s.fetchPageCandidates(ctx, myWorkStyleKey(kind), pageID, "my-work "+string(kind),
+			fmt.Sprintf("my-work-%s-p%d", kind, pageID), s.client.myWorkPageCandidates(kind, pageID, perPage), parse)
+	}
+	items, err := s.collectPages(ctx, source, "my-work "+string(kind), myWorkRecPerPage, true)
+	if err == nil || !pageShapeFailure(err) {
+		return items, err
+	}
+	// 带分页参数的路径在这个服务端上换不来列表：退回不带参数的首页（服务端
+	// 默认的 20 行），并记下来，之后的轮询直接走首页。
+	first, firstErr := s.fetchMyWorkFirstPage(ctx, kind, parse)
+	if firstErr != nil {
+		return nil, err
+	}
+	s.client.preferMyWorkBarePage(kind)
+	return first, nil
+}
+
+// parseMyWorkPage 按类别解析「我的」列表页。
+func parseMyWorkPage(body []byte, pageURL string, kind domain.ItemType) ([]domain.Item, error) {
+	switch kind {
+	case domain.ItemTask:
+		return ParseMyWorkTasks(body, pageURL)
+	case domain.ItemBug:
+		return ParseMyWorkBugs(body, pageURL)
+	case domain.ItemStory:
+		return ParseMyWorkStories(body, pageURL)
+	}
+	return nil, fmt.Errorf("invalid my-work item type %q", kind)
+}
+
+// fetchMyWorkFirstPage 读取不带参数的首页：记录多到要翻页不是失败，已解析
+// 出的首页条目照常返回。
+func (s *Service) fetchMyWorkFirstPage(ctx context.Context, kind domain.ItemType, parse assignedPageParser) ([]domain.Item, error) {
 	body, err := s.client.FetchMyWorkPage(ctx, kind)
 	if err != nil {
 		return nil, serviceError(err)
 	}
-	var items []domain.Item
-	switch kind {
-	case domain.ItemTask:
-		items, err = ParseMyWorkTasks(body, s.client.BaseURL+"my-work-task.html")
-	case domain.ItemBug:
-		items, err = ParseMyWorkBugs(body, s.client.BaseURL+"my-work-bug.html")
-	case domain.ItemStory:
-		items, err = ParseMyWorkStories(body, s.client.BaseURL+"my-work-story.html")
-	default:
-		return nil, fmt.Errorf("invalid my-work item type %q", kind)
-	}
+	items, err := parse(body, s.client.BaseURL+"my-work-"+string(kind)+".html")
 	if err != nil {
-		// 「我的」窗口只展示首页（服务端默认 20 行）：记录多到要翻页不是失败，
-		// 已解析出的首页条目照常返回。
 		if errors.Is(err, ErrPaginationRequired) {
 			return items, nil
 		}
@@ -130,6 +169,20 @@ func (s *Service) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([
 		return nil, noteDumpedPage(parseContext(serviceError(err), "parse my-work %s", kind), "my-work-"+string(kind), body)
 	}
 	return items, nil
+}
+
+// pageShapeFailure 判断列表页失败是不是「这条路径换不来一张列表」。只有这类
+// 失败换写法或退回首页才有意义；会话失效、取消、超限换路径也救不回来。
+func pageShapeFailure(err error) bool {
+	switch {
+	case errors.Is(err, application.ErrSessionExpired), errors.Is(err, ErrSessionExpired),
+		errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded),
+		errors.Is(err, ErrResponseTooLarge), errors.Is(err, application.ErrSnapshotTooLarge),
+		errors.Is(err, ErrSnapshotTooLarge), errors.Is(err, ErrPageLimitExceeded),
+		errors.Is(err, ErrIncrementalBudgetExceeded), errors.Is(err, application.ErrIncrementalBudgetExceeded):
+		return false
+	}
+	return true
 }
 
 // FetchMyDashboard loads the native summary blocks from /my.
@@ -181,7 +234,7 @@ type assignedPageResult struct {
 	parseErr error
 }
 
-// fetchAssignedCandidates 依次请求列表页的候选路径，返回第一张结构正确的
+// fetchAssignedCandidates 依次请求指派列表页的候选路径，返回第一张结构正确的
 // 页面及解析结论。
 //
 // 企业版的两种伪静态写法只有一种与服务端的形参表对得上。对不上的那种会把
@@ -190,14 +243,23 @@ type assignedPageResult struct {
 // 分页未完是正常页面的信号，不触发换写法。某种写法一旦成功就记住，之后该
 // 类别直接用它，不再多发请求。
 func (s *Service) fetchAssignedCandidates(ctx context.Context, kind domain.ItemType, page, pageSize int, orderBy string, parse assignedPageParser) (assignedPageResult, error) {
+	return s.fetchPageCandidates(ctx, string(kind), page, "assigned "+string(kind),
+		fmt.Sprintf("assigned-%s-p%d-%s", kind, page, orderBy),
+		s.client.assignedPageCandidates(string(kind), orderBy, page, pageSize), parse)
+}
+
+// fetchPageCandidates 依次请求列表页的候选路径，返回第一张结构正确的页面及
+// 解析结论。key 是记住写法与总数用的键，label 进错误信息，dumpName 是解析
+// 失败时落盘的页面名。换写法的规则见 fetchAssignedCandidates。
+func (s *Service) fetchPageCandidates(ctx context.Context, key string, page int, label, dumpName string, candidates []assignedPathCandidate, parse assignedPageParser) (assignedPageResult, error) {
 	var firstErr error
-	for _, candidate := range s.client.assignedPageCandidates(string(kind), orderBy, page, pageSize) {
+	for _, candidate := range candidates {
 		body, err := s.client.fetchAssignedPage(ctx, candidate.path)
 		if err != nil {
 			if ctx.Err() != nil {
 				return assignedPageResult{}, ctx.Err()
 			}
-			failure := fmt.Errorf("fetch assigned %s page %d: %w", kind, page, serviceError(err))
+			failure := fmt.Errorf("fetch %s page %d: %w", label, page, serviceError(err))
 			// 会话失效与响应超限和路径写法无关，换一种也救不回来。
 			if errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrResponseTooLarge) {
 				return assignedPageResult{}, failure
@@ -207,17 +269,17 @@ func (s *Service) fetchAssignedCandidates(ctx context.Context, kind domain.ItemT
 			}
 			continue
 		}
-		s.client.cacheRecTotal(string(kind), body)
+		s.client.cacheRecTotal(key, body)
 		pageURL := s.client.BaseURL + candidate.path
 		items, parseErr := parse(body, pageURL)
 		if parseErr != nil && errors.Is(parseErr, ErrUnexpectedStructure) {
-			failure := parseContext(serviceError(parseErr), "parse assigned %s page %d", kind, page)
+			failure := parseContext(serviceError(parseErr), "parse %s page %d", label, page)
 			if firstErr == nil {
-				firstErr = noteDumpedPage(failure, fmt.Sprintf("assigned-%s-p%d-%s", kind, page, orderBy), body)
+				firstErr = noteDumpedPage(failure, dumpName, body)
 			}
 			continue
 		}
-		s.client.preferAssignedPathStyle(string(kind), candidate.style)
+		s.client.preferAssignedPathStyle(key, candidate.style)
 		return assignedPageResult{body: body, pageURL: pageURL, items: items, parseErr: parseErr}, nil
 	}
 	return assignedPageResult{}, firstErr
@@ -357,17 +419,14 @@ func collectAssigned(ctx context.Context, since *time.Time, fetch func(context.C
 
 type assignedPageParser func([]byte, string) ([]domain.Item, error)
 
+// pageSource 按页大小请求一张列表页，给出页面与解析结论。
+type pageSource func(ctx context.Context, pageID, perPage int) (assignedPageResult, error)
+
 func (s *Service) fetchPages(ctx context.Context, kind domain.ItemType, parse assignedPageParser) ([]domain.Item, error) {
 	return s.fetchPagesSized(ctx, kind, parse, serviceRecPerPage, true)
 }
 
-// fetchPagesSized 按 perPage 翻页。服务端不一定按请求的 recPerPage 渲染整页：
-// 禅道需求列表在 recTotal≥100 时也只渲染 20 行（任务、Bug 正常给 100）。这时
-// 沿用请求的 100 当步长会按 100 行一格翻页，把第 21-100 行整段跳过；改成用
-// 实测行数当页大小从头重翻，步长才和服务端的实际分页一致。
-//
-// allowAdapt 只允许换一次页大小：换过之后仍然短页，说明是真的截断，照常报错，
-// 避免 100→20→15→12 这样一路试探。
+// fetchPagesSized 按 perPage 翻页读取某一类的指派列表。
 func (s *Service) fetchPagesSized(
 	ctx context.Context,
 	kind domain.ItemType,
@@ -375,18 +434,32 @@ func (s *Service) fetchPagesSized(
 	perPage int,
 	allowAdapt bool,
 ) ([]domain.Item, error) {
+	return s.collectPages(ctx, func(ctx context.Context, pageID, size int) (assignedPageResult, error) {
+		return s.fetchAssignedCandidates(ctx, kind, pageID, size, "id_desc", parse)
+	}, fmt.Sprintf("assigned %s", kind), perPage, allowAdapt)
+}
+
+// collectPages 按页收集列表直到 recTotal 取完。服务端不一定按请求的 recPerPage
+// 渲染整页：禅道需求列表在 recTotal≥100 时也只渲染 20 行（任务、Bug 正常给
+// 100）。这时沿用请求的 100 当步长会按 100 行一格翻页，把第 21-100 行整段
+// 跳过；改成用实测行数当页大小从头重翻，步长才和服务端的实际分页一致。
+// sourceName 进错误信息。
+//
+// allowAdapt 只允许换一次页大小：换过之后仍然短页，说明是真的截断，照常报错，
+// 避免 100→20→15→12 这样一路试探。
+func (s *Service) collectPages(ctx context.Context, source pageSource, sourceName string, perPage int, allowAdapt bool) ([]domain.Item, error) {
 	var all []domain.Item
 	for pageID := 1; pageID <= maxServicePages; pageID++ {
-		result, err := s.fetchAssignedCandidates(ctx, kind, pageID, perPage, "id_desc", parse)
+		result, err := source(ctx, pageID, perPage)
 		if err != nil {
 			return nil, err
 		}
 		items, err := result.items, result.parseErr
 		if retry, ok := adaptivePageSize(err, perPage, allowAdapt); ok {
-			return s.fetchPagesSized(ctx, kind, parse, retry, false)
+			return s.collectPages(ctx, source, sourceName, retry, false)
 		}
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
-			return nil, parseContext(serviceError(err), "parse assigned %s page %d", kind, pageID)
+			return nil, parseContext(serviceError(err), "parse %s page %d", sourceName, pageID)
 		}
 		all = append(all, items...)
 		if len(all) > maxServiceItems {
@@ -396,15 +469,19 @@ func (s *Service) fetchPagesSized(
 			return all, nil
 		}
 		if pageID == maxServicePages {
-			return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, kind)
+			return nil, fmt.Errorf("%w: %s", ErrPageLimitExceeded, sourceName)
 		}
 	}
-	return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, kind)
+	return nil, fmt.Errorf("%w: %s", ErrPageLimitExceeded, sourceName)
 }
 
 // adaptivePageSize 判断「整页没渲染满」是不是服务端换了页大小：只有请求的
 // 就是整页（Expected == perPage）且实际行数够多时，才认为这是服务端自己的
 // 页大小，值得按它重翻；被截断的残页（行数太少或本来就该短）继续报错。
+//
+// 另一种明确的情况是页面自己写的每页行数比请求的小，而实际行数正好等于它：
+// 服务端按自己的页大小渲染了一整页。「我的」列表默认 20 行，总数在 21–99
+// 之间时请求 100 行就属于这种，这时 Expected 是剩余行数而不是请求的页大小。
 func adaptivePageSize(err error, perPage int, allow bool) (int, bool) {
 	if !allow {
 		return 0, false
@@ -412,6 +489,9 @@ func adaptivePageSize(err error, perPage int, allow bool) (int, bool) {
 	var incomplete *IncompletePageError
 	if !errors.As(err, &incomplete) {
 		return 0, false
+	}
+	if server := incomplete.ServerPerPage; server >= minAdaptiveRecPerPage && server < perPage && incomplete.Got == server {
+		return server, true
 	}
 	if incomplete.Expected != perPage || incomplete.Got < minAdaptiveRecPerPage || incomplete.Got >= perPage {
 		return 0, false

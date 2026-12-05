@@ -104,12 +104,24 @@ var actionMethods = map[string]string{
 	"story": "change submitReview review assignTo close activate edit",
 }
 
-// actionMethod 返回 objectType 下 action 的规范方法名；不支持的对象或动作
-// 返回空串。
+// actionMethodAliases 是同一操作在部分版本里的另一个方法名，键是 22.7 的规范
+// 名。企业版的「确认 Bug」实测是 bug-confirmBug-{id}，开源版是 bug-confirm。
+var actionMethodAliases = map[string][]string{
+	"confirm":        {"confirmBug"},
+	"recordWorkhour": {"recordEstimate"},
+}
+
+// actionMethod 返回 objectType 下 action 的规范方法名（别名归到规范名）；
+// 不支持的对象或动作返回空串。
 func actionMethod(objectType, action string) string {
 	for _, method := range strings.Fields(actionMethods[objectType]) {
 		if strings.EqualFold(method, action) {
 			return method
+		}
+		for _, alias := range actionMethodAliases[method] {
+			if strings.EqualFold(alias, action) {
+				return method
+			}
 		}
 	}
 	return ""
@@ -188,8 +200,9 @@ func actionPageFromLink(base *url.URL, objectType, action, id, link string) (str
 }
 
 // normalizeActionLink 把相对实例根的操作页地址规范成「对象-方法-参数….html」
-// 或 index.php 查询串，并确认对象、方法与事项编号都对得上。事项编号必须在
-// 首个或末个参数上：需求的操作是 storyID 在前，任务指派是 taskID 在后。
+// 或 index.php 查询串，并确认对象、方法与事项编号都对得上。事项编号的位置
+// 是固定的：需求的操作与 Bug 在第一个参数上，任务指派是「执行在前、任务在
+// 后」。方法名保留链接里原来的写法（别名的服务器只认它自己的那个）。
 func normalizeActionLink(objectType, method, id, file, rawQuery string) (string, error) {
 	invalid := fmt.Errorf("%w: action link %q for %s %s %s", ErrInvalidPagination, file, objectType, method, id)
 	if file == "" || strings.ContainsAny(file, `/\`) {
@@ -197,25 +210,24 @@ func normalizeActionLink(objectType, method, id, file, rawQuery string) (string,
 	}
 	if file == "index.php" {
 		query, err := url.ParseQuery(rawQuery)
-		if err != nil || !strings.EqualFold(query.Get("m"), objectType) || !strings.EqualFold(query.Get("f"), method) || query.Get(objectType+"ID") != id {
+		if err != nil || !strings.EqualFold(query.Get("m"), objectType) || actionMethod(objectType, query.Get("f")) != method || query.Get(objectType+"ID") != id {
 			return "", invalid
 		}
 		query.Set("m", objectType)
-		query.Set("f", method)
 		// 会话参数不随链接留在本地状态里，与导出、附件链接的处理一致。
 		query.Del("zentaosid")
 		return "index.php?" + query.Encode(), nil
 	}
-	if rawQuery != "" || !strings.HasSuffix(file, ".html") {
+	if !strings.HasSuffix(file, ".html") {
 		return "", invalid
 	}
+	// 伪静态地址后面的查询串（?onlybody=yes、会话参数）不参与路由，直接丢掉：
+	// 这里请求的是整页，不带弹窗参数。
 	parts := strings.Split(strings.TrimSuffix(file, ".html"), "-")
-	if len(parts) < 3 || parts[0] != objectType || !strings.EqualFold(parts[1], method) {
+	if len(parts) < 3 || parts[0] != objectType || actionMethod(objectType, parts[1]) != method {
 		return "", invalid
 	}
 	params := parts[2:]
-	// 事项编号的位置是固定的：需求的操作与 Bug 都是第一个参数，任务指派是
-	// 「执行在前、任务在后」。只认对应位置，别的事项的链接不会被当成这条的。
 	if objectType == "task" && method == "assignTo" {
 		if len(params) < 2 || params[len(params)-1] != id {
 			return "", invalid
@@ -228,7 +240,7 @@ func normalizeActionLink(objectType, method, id, file, rawQuery string) (string,
 			return "", invalid
 		}
 	}
-	return strings.Join(append([]string{objectType, method}, params...), "-") + ".html", nil
+	return strings.Join(append([]string{objectType, parts[1]}, params...), "-") + ".html", nil
 }
 
 var (

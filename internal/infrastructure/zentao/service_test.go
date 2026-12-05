@@ -816,19 +816,47 @@ func TestServiceMyWorkParseFailureIsClassifiedAsParseFailure(t *testing.T) {
 	}
 }
 
-// 「我的」列表只展示首页：记录超过一页时返回首页条目，而不是把分页信号当失败。
-// 同时覆盖企业版 Bug 列表没有状态列的真实结构。
-func TestServiceMyWorkItemsReturnFirstPageWhenPaged(t *testing.T) {
-	var rows strings.Builder
-	for i := 1; i <= 20; i++ {
-		fmt.Fprintf(&rows, `<tr><td class="c-id">%d</td><td><a href="/biz/bug-view-%d.html">Bug %d</a></td><td class="c-product">示例产品</td></tr>`, i, i, i)
+// myWorkBugTable 生成「我的 Bug」列表页：企业版真实结构没有状态列，总数与
+// 页大小写在隐藏域里。
+func myWorkBugTable(firstID, rows, total, perPage int) string {
+	var body strings.Builder
+	for index := 0; index < rows; index++ {
+		id := firstID + index
+		fmt.Fprintf(&body, `<tr><td class="c-id">%d</td><td><a href="/biz/bug-view-%d.html">Bug %d</a></td><td class="c-product">示例产品</td></tr>`, id, id, id)
 	}
-	page := `<table id="bugList"><thead><tr><th class="c-id">ID</th><th>Bug标题</th><th class="c-product">所属产品</th></tr></thead><tbody>` +
-		rows.String() + `</tbody></table><input id="recTotal" value="21"><input id="recPerPage" value="20">`
+	fmt.Fprintf(&body, `<input id="recTotal" value="%d"><input id="recPerPage" value="%d">`, total, perPage)
+	return `<table id="bugList"><thead><tr><th class="c-id">ID</th><th>Bug标题</th><th class="c-product">所属产品</th></tr></thead><tbody>` +
+		body.String() + `</tbody></table>`
+}
+
+func myWorkRequests(t *testing.T, handler func(http.ResponseWriter, *http.Request, int, int)) (*httptest.Server, *[]string) {
+	t.Helper()
+	var requests []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, page)
+		requests = append(requests, r.URL.RequestURI())
+		query := r.URL.Query()
+		page, _ := strconv.Atoi(query.Get("pageID"))
+		perPage, _ := strconv.Atoi(query.Get("recPerPage"))
+		handler(w, r, page, perPage)
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	return server, &requests
+}
+
+// 「我的」列表按页读到总数为止：请求 100 行一页，服务端照办时 150 条两次
+// 请求取完，而不是只给首页的 20 条。
+func TestServiceMyWorkItemsReadEveryPage(t *testing.T) {
+	server, requests := myWorkRequests(t, func(w http.ResponseWriter, r *http.Request, page, perPage int) {
+		switch {
+		case page == 1 && perPage == 100:
+			fmt.Fprint(w, myWorkBugTable(1, 100, 150, 100))
+		case page == 2 && perPage == 100:
+			fmt.Fprint(w, myWorkBugTable(101, 50, 150, 100))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	})
 	client, err := New(server.URL+"/biz/", "test-user", "test-password")
 	if err != nil {
 		t.Fatal(err)
@@ -837,10 +865,150 @@ func TestServiceMyWorkItemsReturnFirstPageWhenPaged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FetchMyWorkItems: %v", err)
 	}
-	if len(items) != 20 {
-		t.Fatalf("items = %d, want the first page of 20", len(items))
+	if len(items) != 150 || items[0].ID != "1" || items[149].ID != "150" {
+		t.Fatalf("items = %d (%s … %s), want 150 (1 … 150)", len(items), items[0].ID, items[len(items)-1].ID)
 	}
 	if items[0].Status != "active" {
 		t.Fatalf("status = %q, want inferred active", items[0].Status)
+	}
+	want := []string{
+		"/biz/index.php?m=my&f=work&mode=bug&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1",
+		"/biz/index.php?m=my&f=work&mode=bug&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=2",
+	}
+	if !reflect.DeepEqual(*requests, want) {
+		t.Fatalf("requests = %#v, want %#v", *requests, want)
+	}
+}
+
+// 服务端不按请求的 100 行、仍按自己的 20 行一页渲染时，按实测页大小从头重翻：
+// 总数 21 条的最后一页也拿得到，不会因为「首页只给 20 行」而报错或漏掉。
+func TestServiceMyWorkItemsAdaptsToServerPageSize(t *testing.T) {
+	server, requests := myWorkRequests(t, func(w http.ResponseWriter, r *http.Request, page, perPage int) {
+		switch {
+		case page == 1:
+			fmt.Fprint(w, myWorkBugTable(1, 20, 21, 20))
+		case page == 2 && perPage == 20:
+			fmt.Fprint(w, myWorkBugTable(21, 1, 21, 20))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	})
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := NewService(client).FetchMyWorkItems(context.Background(), domain.ItemBug)
+	if err != nil {
+		t.Fatalf("FetchMyWorkItems: %v", err)
+	}
+	if len(items) != 21 || items[20].ID != "21" {
+		t.Fatalf("items = %d, want 21 ending with #21", len(items))
+	}
+	want := []string{"recPerPage=100&pageID=1", "recPerPage=20&pageID=1", "recPerPage=20&pageID=2"}
+	if len(*requests) != len(want) {
+		t.Fatalf("requests = %#v, want %#v", *requests, want)
+	}
+	for index, suffix := range want {
+		if !strings.HasSuffix((*requests)[index], suffix) {
+			t.Fatalf("request %d = %q, want it to end with %q", index, (*requests)[index], suffix)
+		}
+	}
+}
+
+// 带分页参数的路径换不来列表（服务端不认这种写法、返回首页）时，退回不带
+// 参数的首页：只给服务端默认的一页，但不报错；之后的读取直接走首页。
+func TestServiceMyWorkItemsFallsBackToBarePage(t *testing.T) {
+	var listRequests atomic.Int32
+	server, requests := myWorkRequests(t, func(w http.ResponseWriter, r *http.Request, page, perPage int) {
+		switch {
+		case r.URL.Query().Has("browseType"):
+			// 路由不认参数时落到的首页：没有列表，也没有登录表单。
+			fmt.Fprint(w, `<html><body><div id="mainMenu"><a href="/biz/my-index.html">我的地盘</a></div></body></html>`)
+		case r.URL.Path == "/biz/index.php" && r.URL.Query().Get("mode") == "bug":
+			listRequests.Add(1)
+			fmt.Fprint(w, myWorkBugTable(1, 20, 21, 20))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+		}
+	})
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(client)
+	items, err := service.FetchMyWorkItems(context.Background(), domain.ItemBug)
+	if err != nil {
+		t.Fatalf("FetchMyWorkItems: %v", err)
+	}
+	if len(items) != 20 || items[0].ID != "1" {
+		t.Fatalf("items = %d, want the first page of 20", len(items))
+	}
+	before := len(*requests)
+	if _, err := service.FetchMyWorkItems(context.Background(), domain.ItemBug); err != nil {
+		t.Fatalf("second FetchMyWorkItems: %v", err)
+	}
+	// 第二次不再试分页路径：一次首页请求。
+	if got := len(*requests) - before; got != 1 || listRequests.Load() != 2 {
+		t.Fatalf("second read made %d requests (list page fetched %d times), want 1 bare page", got, listRequests.Load())
+	}
+}
+
+// 企业版「我的」列表按位置传参：my-work-{类别}-assignedTo-0-id_desc-{总数}-
+// {页大小}-{页码}.html。写法与指派列表分开记，互不影响。
+func TestClientMyWorkPageCandidates(t *testing.T) {
+	client, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	standard, _ := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	standard.Edition = EditionStandard
+	if got := standard.myWorkPageCandidates(domain.ItemTask, 2, 100); len(got) != 1 || got[0].path != "index.php?m=my&f=work&mode=task&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=2" {
+		t.Fatalf("standard candidates = %#v", got)
+	}
+
+	client.Edition = EditionEnterprise
+	candidates := client.myWorkPageCandidates(domain.ItemTask, 2, 100)
+	if len(candidates) != 2 || candidates[0].path != "my-work-task-assignedTo-0-id_desc-0-100-2.html" || candidates[0].style != assignedPathWithParam ||
+		candidates[1].path != "my-work-task-assignedTo-id_desc-0-100-2.html" || candidates[1].style != assignedPathWithoutParam {
+		t.Fatalf("enterprise candidates = %#v", candidates)
+	}
+	// 服务端认的是没有 $param 的写法：之后先试它。
+	client.preferAssignedPathStyle(myWorkStyleKey(domain.ItemTask), assignedPathWithoutParam)
+	if got := client.myWorkPageCandidates(domain.ItemTask, 1, 100); got[0].style != assignedPathWithoutParam {
+		t.Fatalf("candidates after preference = %#v", got)
+	}
+	// 指派列表（my-task-…）的写法没有被「我的」列表带偏。
+	if got := client.assignedPageCandidates("task", "id_desc", 1, 100); got[0].style != assignedPathWithParam {
+		t.Fatalf("assigned candidates = %#v", got[0])
+	}
+}
+
+// 企业版的「我的」列表：分页路径解析成功后直接用，不再多发请求；总数随
+// 之后的请求带上。
+func TestServiceMyWorkItemsUsesEnterprisePagedPath(t *testing.T) {
+	server, requests := myWorkRequests(t, func(w http.ResponseWriter, r *http.Request, page, perPage int) {
+		if r.URL.Path != "/biz/my-work-story-assignedTo-0-id_desc-0-100-1.html" {
+			t.Errorf("unexpected request: %s", r.URL.RequestURI())
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `<div zui-create-dtable="{&quot;data&quot;:[{&quot;id&quot;:9,&quot;title&quot;:&quot;评审中的需求&quot;,&quot;status&quot;:&quot;reviewing&quot;}],&quot;recTotal&quot;:1,&quot;recPerPage&quot;:100}"></div>`)
+	})
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	items, err := NewService(client).FetchMyWorkItems(context.Background(), domain.ItemStory)
+	if err != nil {
+		t.Fatalf("FetchMyWorkItems: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "9" || items[0].Status != "reviewing" {
+		t.Fatalf("items = %#v", items)
+	}
+	if len(*requests) != 1 {
+		t.Fatalf("requests = %#v, want the paged path only", *requests)
 	}
 }

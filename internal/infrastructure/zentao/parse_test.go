@@ -1021,6 +1021,31 @@ func TestParseMyWorkTasksWithoutUpdatedColumn(t *testing.T) {
 	}
 }
 
+// 22.7 的需求状态是 draft、reviewing、changing、active、closed：评审中、变更中
+// 的需求在指派列表和「我的研发需求」里都算未完结，不能因为不认识状态码让
+// 整页解析失败。
+func TestParseStoriesKeepsReviewingAndChangingStatus(t *testing.T) {
+	body := []byte(dtableAssignedPage(4, 4,
+		`{"id":1,"title":"评审中的需求","status":"评审中","rawStatus":"reviewing","productName":"示例产品","product":9}`,
+		`{"id":2,"title":"变更中的需求","status":"变更中","rawStatus":"changing","productName":"示例产品","product":9}`,
+		`{"id":3,"title":"草稿","status":"草稿","rawStatus":"draft","productName":"示例产品","product":9}`,
+		`{"id":4,"title":"已关闭","status":"已关闭","rawStatus":"closed","productName":"示例产品","product":9}`,
+	))
+	items, err := ParseAssignedStories(body, "https://zentao.example/biz/my-story-assignedTo-0-id_desc-4-100-1.html")
+	if err != nil {
+		t.Fatalf("ParseAssignedStories: %v", err)
+	}
+	want := []string{"reviewing", "changing", "draft"}
+	if len(items) != len(want) {
+		t.Fatalf("items = %#v, want the %d unfinished stories", items, len(want))
+	}
+	for index, status := range want {
+		if items[index].Status != status {
+			t.Fatalf("items[%d].Status = %q, want %q", index, items[index].Status, status)
+		}
+	}
+}
+
 // 企业版「我的 Bug」列表没有状态列：不能整页失败，已解决待验证的行靠
 // 「关闭/激活」操作识别，其余按激活处理。
 func TestParseMyWorkBugsWithoutStatusColumn(t *testing.T) {

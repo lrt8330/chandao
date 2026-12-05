@@ -103,6 +103,14 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 - 「我的」窗口的 Bug 列表保留已解决的 Bug：它们被指回创建者验证，禅道把它们计入
   「待处理」数量，列表条数才和概览卡对得上。列表行里没有现成项目名（只有产品/
   项目编号）时先写「产品 #12」占位，网关再用 API 的产品/项目目录换成真实名称。
+- 「我的」窗口的三类列表按页读到 `recTotal` 为止（「我的工作」轮询也用它）。
+  路由是 `my::work($mode, $browseType, $param, $orderBy, $recTotal, $recPerPage,
+  $pageID)`：企业版写成 `my-work-{mode}-assignedTo-0-id_desc-{recTotal}-{recPerPage}-
+  {pageID}.html`（两种写法都试，按类别记住能解析出列表的那一种），普通版按名字
+  走查询串。每页请求 100 行；服务端仍按自己的页大小渲染时按页面写的
+  `recPerPage` 重翻。带参数的路径换不来列表时退回不带参数的首页（20 行），
+  并在本次登录内记住，不再多发请求。只读首页时，第 21 条起看不到，新增一条
+  还会把首页末尾那条挤到下一页，被轮询当成「已离开」。
 - API 说某类首页为空、网页复核又失败时，通道仍按 API 的空结果继续轮询，复核失败的
   原因写入应用日志（`API 报告 bug 首页为空，网页复核失败: …`）。
 - API 动作路由不存在或不是 POST-only → 只有该动作改用网页表单；明确拒绝

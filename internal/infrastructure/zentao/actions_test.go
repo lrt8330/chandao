@@ -447,8 +447,9 @@ func TestActionPagePathFollowsZentao227Methods(t *testing.T) {
 	}
 }
 
-// 22.7 的任务与 Bug 没有 transfer，也没有 assign / recordEstimate 这些旧名或
-// 想当然的名字；方法不属于该对象、编号不是正整数时同样拒绝。
+// 22.7 的任务与 Bug 没有 transfer，也没有 assign 这个想当然的名字；方法不属于
+// 该对象、编号不是正整数时同样拒绝。旧版的 recordEstimate、confirmBug 只作为
+// 详情页链接里的别名被认出来，不在这张表里。
 func TestActionPagePathRejectsMethodsMissingInZentao227(t *testing.T) {
 	client, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
 	if err != nil {
@@ -458,7 +459,6 @@ func TestActionPagePathRejectsMethodsMissingInZentao227(t *testing.T) {
 		{"task", "transfer", "108"},
 		{"bug", "transfer", "108"},
 		{"task", "assign", "108"},
-		{"task", "recordEstimate", "108"},
 		{"task", "delete", "108"},
 		{"story", "restart", "108"},
 		{"bug", "review", "108"},
@@ -485,11 +485,18 @@ func TestActionPageFromLinkAcceptsServerBuiltLinks(t *testing.T) {
 		{"task", "assignTo", "108", "https://zentao.example/biz/task-assignTo-57-108.html", "task-assignTo-57-108.html"},
 		{"task", "assignTo", "108", "task-assignTo-57-108.html", "task-assignTo-57-108.html"},
 		{"task", "start", "108", "https://zentao.example/biz/task-start-108.html#modal", "task-start-108.html"},
+		// 列表行与操作栏里的链接常带弹窗参数，伪静态路由不读查询串，直接丢掉。
+		{"task", "start", "108", "/biz/task-start-108.html?onlybody=yes", "task-start-108.html"},
 		{"story", "review", "2340", "story-review-2340-product-requirement.html", "story-review-2340-product-requirement.html"},
 		{"story", "close", "2340", "story-close-2340--story.html", "story-close-2340--story.html"},
 		{"story", "close", "2340", "story-close-2340.html", "story-close-2340.html"},
 		{"task", "assignTo", "108", "/biz/index.php?m=task&f=assignTo&execution=57&taskID=108", "index.php?execution=57&f=assignTo&m=task&taskID=108"},
 		{"task", "start", "108", "index.php?m=task&f=start&taskID=108&zentaosid=secret", "index.php?f=start&m=task&taskID=108"},
+		// 别名：企业版的「确认 Bug」是 confirmBug，旧版的记录工时是 recordEstimate。
+		// 请求仍用链接里原来的方法名，那个服务器只认它自己的叫法。
+		{"bug", "confirm", "109", "/biz/bug-confirmBug-109.html?onlybody=yes", "bug-confirmBug-109.html"},
+		{"task", "recordWorkhour", "108", "task-recordEstimate-108.html", "task-recordEstimate-108.html"},
+		{"bug", "confirm", "109", "index.php?m=bug&f=confirmBug&bugID=109", "index.php?bugID=109&f=confirmBug&m=bug"},
 	} {
 		got, err := client.ActionPageFromLink(tc.object, tc.action, tc.id, tc.link)
 		if err != nil || got != tc.want {
@@ -518,7 +525,10 @@ func TestActionPageFromLinkRejectsMismatchedLinks(t *testing.T) {
 		{"task", "assignTo", "108", "../../task-assignTo-57-108.html"},
 		{"task", "assignTo", "108", "javascript:alert(1)"},
 		{"task", "start", "108", "task-delete-108.html"},
-		{"task", "start", "108", "task-start-108.html?onlybody=yes"},
+		{"task", "start", "108", "task-delete-108.html?onlybody=yes"},
+		// 别名不能跨操作借用：confirmBug 只算 Bug 的确认。
+		{"task", "confirm", "108", "task-confirmBug-108.html"},
+		{"bug", "resolve", "109", "bug-confirmBug-109.html"},
 		{"task", "assignTo", "108", "index.php?m=bug&f=assignTo&bugID=108"},
 		{"task", "assignTo", "108", "index.php?m=task&f=assignTo&execution=57&taskID=109"},
 		{"task", "assignTo", "108", ""},

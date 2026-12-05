@@ -36,6 +36,9 @@ type IncompletePageError struct {
 	Page     int
 	Expected int
 	Got      int
+	// ServerPerPage 是页面自己写的每页行数（data-rec-per-page），页面没写
+	// 时为 0。它比请求的页大小小时，说明服务端没按请求的行数渲染。
+	ServerPerPage int
 }
 
 func (e *IncompletePageError) Error() string {
@@ -224,6 +227,14 @@ type paginationMetadata struct {
 	hasTotal   bool
 	hasPerPage bool
 	hasPage    bool
+}
+
+// serverPerPage 返回页面自己写的每页行数；页面没写时为 0。
+func (m paginationMetadata) serverPerPage() int {
+	if !m.hasPerPage {
+		return 0
+	}
+	return m.perPage
 }
 
 func readPaginationMetadata(doc *html.Node) (paginationMetadata, error) {
@@ -442,7 +453,7 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 			complete = len(rows) >= remaining
 		}
 		if len(rows) < expected {
-			return nil, &IncompletePageError{Page: pageID, Expected: expected, Got: len(rows)}
+			return nil, &IncompletePageError{Page: pageID, Expected: expected, Got: len(rows), ServerPerPage: pagination.serverPerPage()}
 		}
 		if !complete {
 			collected := pageOffset*perPage + len(rows)
@@ -708,7 +719,7 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 			complete = len(records) >= remaining
 		}
 		if len(records) < expected {
-			return nil, &IncompletePageError{Page: pageID, Expected: expected, Got: len(records)}
+			return nil, &IncompletePageError{Page: pageID, Expected: expected, Got: len(records), ServerPerPage: pagination.serverPerPage()}
 		}
 		if !complete {
 			collected := pageOffset*perPage + len(records)
@@ -906,8 +917,9 @@ func (spec assignedSpec) unfinished(status string) (bool, error) {
 	case "active":
 		// Bug 的活跃态；需求的激活态同为未完结。
 		return spec.itemType == domain.ItemBug || spec.itemType == domain.ItemStory, nil
-	case "changed", "draft":
-		// 需求的已变更/草稿态：指派给人时仍未完结。
+	case "changed", "draft", "reviewing", "changing":
+		// 需求的已变更/草稿/评审中/变更中：指派给人时仍未完结。22.7 的需求
+		// 状态是 draft、reviewing、changing、active、closed，changed 是旧版的叫法。
 		return spec.itemType == domain.ItemStory, nil
 	case "done", "cancel", "canceled", "cancelled", "closed", "resolved":
 		return false, nil

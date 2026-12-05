@@ -22,6 +22,8 @@ var (
 	ErrInvalidSettings = errors.New("invalid settings")
 	ErrItemChanged     = errors.New("item no longer exists or its status changed")
 	ErrPageUnsupported = errors.New("gateway does not support on-demand pages")
+	// ErrCommentFilesUnsupported 网关不支持给备注上传附件（附件非空时）。
+	ErrCommentFilesUnsupported = errors.New("gateway does not support comment attachments")
 )
 
 // RefreshResult is the snapshot and changes produced by a successful refresh.
@@ -297,13 +299,29 @@ func (c *Controller) SetOnSnapshot(fn func(Snapshot)) {
 // AddComment 在事项详情页追加一条评论（备注）。评论不校验事项状态：
 // 完结事项也可备注。会话过期自动重登录并重试一次。
 func (c *Controller) AddComment(ctx context.Context, item domain.Item, comment string) error {
+	return c.addComment(ctx, item, comment, nil)
+}
+
+// AddCommentWithFiles 追加一条可带附件的备注。没有附件时与 AddComment 相同；
+// 带附件要求网关支持上传（CommentFilesGateway），否则返回
+// ErrCommentFilesUnsupported。文字与附件都为空不算一条备注。
+func (c *Controller) AddCommentWithFiles(ctx context.Context, item domain.Item, comment string, files []domain.UploadFile) error {
+	return c.addComment(ctx, item, comment, files)
+}
+
+func (c *Controller) addComment(ctx context.Context, item domain.Item, comment string, files []domain.UploadFile) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(comment) == "" {
+	if strings.TrimSpace(comment) == "" && len(files) == 0 {
 		return fmt.Errorf("comment is empty")
+	}
+	// 不带附件的备注只要求网关能评论；带附件的另外要求它能上传。
+	withFiles, supportsFiles := c.gateway.(CommentFilesGateway)
+	if len(files) > 0 && !supportsFiles {
+		return ErrCommentFilesUnsupported
 	}
 	if !c.loggedIn {
 		if err := c.gateway.Login(ctx); err != nil {
@@ -311,14 +329,20 @@ func (c *Controller) AddComment(ctx context.Context, item domain.Item, comment s
 		}
 		c.loggedIn = true
 	}
-	err := c.gateway.AddComment(ctx, item.Type, item.ID, comment)
+	post := func() error {
+		if len(files) == 0 {
+			return c.gateway.AddComment(ctx, item.Type, item.ID, comment)
+		}
+		return withFiles.AddCommentWithFiles(ctx, item.Type, item.ID, comment, files)
+	}
+	err := post()
 	if errors.Is(err, ErrSessionExpired) {
 		c.loggedIn = false
 		if err := c.gateway.Login(ctx); err != nil {
 			return fmt.Errorf("re-login: %w", err)
 		}
 		c.loggedIn = true
-		err = c.gateway.AddComment(ctx, item.Type, item.ID, comment)
+		err = post()
 		if errors.Is(err, ErrSessionExpired) {
 			c.loggedIn = false
 		}

@@ -37,6 +37,14 @@ func (s *Service) DownloadAttachment(ctx context.Context, rawURL string, maxByte
 // 企业版把评论表单放在详情页里；个人版是 ZUI 弹窗，详情页没有表单，
 // 需要再取 action/comment 弹窗页。
 func (s *Service) AddComment(ctx context.Context, objectType domain.ItemType, id, comment string) error {
+	return s.AddCommentWithFiles(ctx, objectType, id, comment, nil)
+}
+
+// AddCommentWithFiles 提交一条可带附件的备注。22.7 的备注表单是 HTML 编辑器
+// （actioncomment）加文件选择（files[]），在同一个表单里提交：文字按
+// commentHTML 转成 HTML，附件作为 multipart 的文件段一起发；没有附件时仍是
+// 普通的表单编码。禅道允许只带附件不写文字。
+func (s *Service) AddCommentWithFiles(ctx context.Context, objectType domain.ItemType, id, comment string, files []domain.UploadFile) error {
 	pagePath, err := commentPagePath(objectType, id)
 	if err != nil {
 		return err
@@ -61,7 +69,15 @@ func (s *Service) AddComment(ctx context.Context, objectType domain.ItemType, id
 		}
 		overrides := url.Values{}
 		overrides.Set("comment", comment)
-		if _, err := s.client.SubmitAction(ctx, form, overrides); err != nil {
+		if !form.plainTextComment {
+			overrides.Set("comment", commentHTML(comment))
+		}
+		if len(files) > 0 {
+			_, err = s.client.SubmitActionWithFiles(ctx, form, overrides, files)
+		} else {
+			_, err = s.client.SubmitAction(ctx, form, overrides)
+		}
+		if err != nil {
 			return serviceError(err)
 		}
 		return nil
@@ -101,7 +117,7 @@ func parseCommentForm(body []byte, objectType, pageURL, baseURL string) (*Action
 		if !isComment && !formHasCommentTextarea(node) {
 			return
 		}
-		form := &ActionForm{Fields: url.Values{}}
+		form := &ActionForm{Fields: url.Values{}, plainTextComment: formHasCommentTextarea(node)}
 		collectFormFields(node, form.Fields)
 		// 评论文本域在页面上通常为空，提交时由 overrides 覆盖。
 		raw := strings.TrimSpace(attr(node, "action"))

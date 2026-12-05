@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,5 +166,93 @@ func TestServiceAddCommentFallsBackToCommentDialog(t *testing.T) {
 	}
 	if !strings.Contains(posted, "objectType=bug") || !strings.Contains(posted, "objectID=312126") {
 		t.Fatalf("posted path = %q", posted)
+	}
+}
+
+// 22.7 的备注表单是 HTML 编辑器：文字按 HTML 提交，换行才不会在禅道里
+// 折成一行；附件是同一个表单里的 files[] 文件段。
+func TestServiceAddCommentSendsHTMLAndAttachments(t *testing.T) {
+	commentView := `<!DOCTYPE html><html><body><div id="mainContent"><div class="detail-main">任务 108</div>
+<form class="comment-form" action="/biz/action-comment-task-108.html" method="post">
+  <zen-editor></zen-editor><textarea rows="1"></textarea>
+  <input type="hidden" name="uid" value="comment-token-9">
+  <input type="file" name="files[]" multiple>
+</form></div></body></html>`
+	posts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case isRefreshRandomRequest(r):
+			fmt.Fprint(w, "123456")
+		case isLoginRequest(r):
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success"}`)
+		case r.Method == http.MethodGet:
+			fmt.Fprint(w, commentView)
+		case r.Method == http.MethodPost && r.URL.Path == "/biz/action-comment-task-108.html":
+			posts++
+			if err := r.ParseMultipartForm(1 << 20); err != nil {
+				t.Errorf("ParseMultipartForm: %v (content type %q)", err, r.Header.Get("Content-Type"))
+			}
+			// 第二次只带附件：文字为空。
+			want := "<p>第一行<br>第二行</p>"
+			if posts > 1 {
+				want = ""
+			}
+			if got := r.FormValue("comment"); got != want {
+				t.Errorf("comment = %q, want %q", got, want)
+			}
+			if got := r.FormValue("uid"); got != "comment-token-9" {
+				t.Errorf("hidden field uid = %q", got)
+			}
+			files := r.MultipartForm.File["files[]"]
+			if len(files) != 2 {
+				t.Fatalf("files[] = %d parts, want 2", len(files))
+			}
+			var names []string
+			for _, header := range files {
+				names = append(names, header.Filename)
+				part, err := header.Open()
+				if err != nil {
+					t.Fatal(err)
+				}
+				content, _ := io.ReadAll(part)
+				part.Close()
+				if header.Filename == "日志.txt" && string(content) != "第一行\n第二行\n" {
+					t.Errorf("attachment content = %q", content)
+				}
+				if header.Size == 0 {
+					t.Errorf("attachment %q is empty", header.Filename)
+				}
+			}
+			if strings.Join(names, ",") != "日志.txt,截图.png" {
+				t.Errorf("attachments = %v", names)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"status":"success","closeModal":true}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "alice", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := []domain.UploadFile{
+		{Name: "日志.txt", Content: []byte("第一行\n第二行\n")},
+		{Name: "截图.png", Content: []byte{0x89, 'P', 'N', 'G', 0, 1, 2}},
+		{Name: "", Content: []byte("没有文件名的不发")},
+	}
+	if err := NewService(client).AddCommentWithFiles(context.Background(), domain.ItemTask, "108", "第一行\n第二行", files); err != nil {
+		t.Fatalf("AddCommentWithFiles: %v", err)
+	}
+
+	// 只有附件没有文字也能提交：禅道用文件名当备注。
+	if err := NewService(client).AddCommentWithFiles(context.Background(), domain.ItemTask, "108", "  ", files); err != nil {
+		t.Fatalf("AddCommentWithFiles(attachments only): %v", err)
+	}
+	if posts != 2 {
+		t.Fatalf("posts = %d, want 2", posts)
 	}
 }

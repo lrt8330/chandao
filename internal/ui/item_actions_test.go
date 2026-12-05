@@ -327,7 +327,7 @@ func TestItemCommentDialogSubmits(t *testing.T) {
 		commentDone func(string)
 	)
 	props := WorkbenchProps{Data: WorkbenchData{Connected: true, Items: items}}
-	props.OnAddItemComment = func(item domain.Item, comment string, done func(string)) {
+	props.OnAddItemComment = func(item domain.Item, comment string, files []core.File, done func(string)) {
 		gotComment, commentDone = comment, done
 	}
 	app := startWorkbench(t, props)

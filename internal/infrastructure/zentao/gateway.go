@@ -352,6 +352,11 @@ func (g *Gateway) AddComment(ctx context.Context, itemType domain.ItemType, id, 
 	return g.web.AddComment(ctx, itemType, id, comment)
 }
 
+// AddCommentWithFiles 带附件的备注：与文字在同一个网页表单里提交（files[]）。
+func (g *Gateway) AddCommentWithFiles(ctx context.Context, itemType domain.ItemType, id, comment string, files []domain.UploadFile) error {
+	return g.web.AddCommentWithFiles(ctx, itemType, id, comment, files)
+}
+
 // RunItemAction 优先 API；只有路由不存在时才对该动作改用网页表单。
 func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
 	g.mu.Lock()
@@ -387,14 +392,15 @@ func (g *Gateway) RunItemActionWithFields(ctx context.Context, itemType domain.I
 }
 
 var (
-	_ application.ZentaoGateway     = (*Gateway)(nil)
-	_ application.ActionFormGateway = (*Gateway)(nil)
-	_ application.RecentGateway     = (*Gateway)(nil)
-	_ application.PageGateway       = (*Gateway)(nil)
-	_ application.DetailGateway     = (*Gateway)(nil)
-	_ application.DashboardGateway  = (*Gateway)(nil)
-	_ application.MyWorkGateway     = (*Gateway)(nil)
-	_ application.ReviewGateway     = (*Gateway)(nil)
+	_ application.ZentaoGateway       = (*Gateway)(nil)
+	_ application.ActionFormGateway   = (*Gateway)(nil)
+	_ application.CommentFilesGateway = (*Gateway)(nil)
+	_ application.RecentGateway       = (*Gateway)(nil)
+	_ application.PageGateway         = (*Gateway)(nil)
+	_ application.DetailGateway       = (*Gateway)(nil)
+	_ application.DashboardGateway    = (*Gateway)(nil)
+	_ application.MyWorkGateway       = (*Gateway)(nil)
+	_ application.ReviewGateway       = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

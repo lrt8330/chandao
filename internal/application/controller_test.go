@@ -1280,3 +1280,77 @@ func TestControllerRunsItemActionWithoutLogin(t *testing.T) {
 		t.Errorf("login calls = %d, want 1", gateway.loginCalls)
 	}
 }
+
+// commentGateway 是备注用例的网关：分开记录纯文字与带附件的提交。
+type commentGateway struct {
+	fakeGateway
+	plainCalls, fileCalls int
+	commentErrs           []error
+	lastFiles             []domain.UploadFile
+}
+
+func (g *commentGateway) AddComment(context.Context, domain.ItemType, string, string) error {
+	g.plainCalls++
+	return g.nextErr()
+}
+
+func (g *commentGateway) AddCommentWithFiles(_ context.Context, _ domain.ItemType, _ string, _ string, files []domain.UploadFile) error {
+	g.fileCalls++
+	g.lastFiles = files
+	return g.nextErr()
+}
+
+func (g *commentGateway) nextErr() error {
+	if len(g.commentErrs) == 0 {
+		return nil
+	}
+	err := g.commentErrs[0]
+	g.commentErrs = g.commentErrs[1:]
+	return err
+}
+
+// 备注附件：没有附件走原有的评论通道；带附件走上传通道，附件原样交给
+// 网关，会话过期同样重登录重试一次；网关不支持上传时在登录前就拒绝。
+func TestControllerAddCommentWithFiles(t *testing.T) {
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap()
+	item := testItem("108", domain.ItemTask, "doing")
+	gateway := &commentGateway{fakeGateway: fakeGateway{loginErrors: []error{nil, nil}}}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	files := []domain.UploadFile{{Name: "日志.txt", Content: []byte("内容")}}
+	if err := controller.AddCommentWithFiles(context.Background(), item, "备注", nil); err != nil {
+		t.Fatalf("AddCommentWithFiles without files: %v", err)
+	}
+	if gateway.plainCalls != 1 || gateway.fileCalls != 0 {
+		t.Fatalf("plain = %d, with files = %d", gateway.plainCalls, gateway.fileCalls)
+	}
+
+	// 会话过期：重登录后再提交一次。
+	gateway.commentErrs = []error{application.ErrSessionExpired, nil}
+	if err := controller.AddCommentWithFiles(context.Background(), item, "", files); err != nil {
+		t.Fatalf("AddCommentWithFiles: %v", err)
+	}
+	if gateway.fileCalls != 2 || gateway.loginCalls != 2 || len(gateway.lastFiles) != 1 || gateway.lastFiles[0].Name != "日志.txt" {
+		t.Fatalf("with files = %d, logins = %d, files = %#v", gateway.fileCalls, gateway.loginCalls, gateway.lastFiles)
+	}
+
+	if err := controller.AddCommentWithFiles(context.Background(), item, "  ", nil); err == nil {
+		t.Fatal("an empty comment without attachments was accepted")
+	}
+
+	plain := &fakeGateway{loginErrors: []error{nil}}
+	plainController, err := application.NewController(context.Background(), plain, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	if err := plainController.AddCommentWithFiles(context.Background(), item, "备注", files); !errors.Is(err, application.ErrCommentFilesUnsupported) {
+		t.Fatalf("error = %v, want ErrCommentFilesUnsupported", err)
+	}
+	if plain.loginCalls != 0 || plain.actionCalls != 0 {
+		t.Fatalf("gateway was used although it cannot upload: logins = %d", plain.loginCalls)
+	}
+}

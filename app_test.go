@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -790,5 +792,38 @@ func TestItemFromDetailAndWithDetailFacts(t *testing.T) {
 	}
 	if got := withDetailFacts(item, domain.ItemDetail{}); got != item {
 		t.Fatalf("an empty detail changed the item: %+v", got)
+	}
+}
+
+// 备注附件在提交前读成内容，并按上限再查一遍：界面选文件时已经拦过，
+// 这里兜住绕过界面的调用（数量、单个大小、读不出来）。
+func TestReadUploadFilesEnforcesLimits(t *testing.T) {
+	file := func(name string, size int64, content string) core.File {
+		return core.File{Name: name, Size: size, Opener: func() (io.ReadCloser, error) {
+			return io.NopCloser(strings.NewReader(content)), nil
+		}}
+	}
+	uploads, err := readUploadFiles([]core.File{file("日志.txt", 6, "内容"), {Name: "空.txt", Size: 0, Opener: func() (io.ReadCloser, error) {
+		return io.NopCloser(strings.NewReader("")), nil
+	}}})
+	if err != nil || len(uploads) != 2 || uploads[0].Name != "日志.txt" || string(uploads[0].Content) != "内容" || len(uploads[1].Content) != 0 {
+		t.Fatalf("readUploadFiles() = %#v, %v", uploads, err)
+	}
+	broken := core.File{Name: "读不出.bin", Size: 10, Opener: func() (io.ReadCloser, error) { return nil, errors.New("gone") }}
+	if _, err := readUploadFiles([]core.File{broken}); !errors.Is(err, errCommentAttachment) {
+		t.Fatalf("unreadable file: %v, want errCommentAttachment", err)
+	}
+	if _, err := readUploadFiles([]core.File{{Name: "太大.zip", Size: domain.MaxCommentAttachmentBytes + 1}}); !errors.Is(err, errCommentAttachment) {
+		t.Fatalf("oversized file: %v, want errCommentAttachment", err)
+	}
+	tooMany := make([]core.File, domain.MaxCommentAttachments+1)
+	if _, err := readUploadFiles(tooMany); !errors.Is(err, errCommentAttachment) {
+		t.Fatalf("too many files: %v, want errCommentAttachment", err)
+	}
+	if got := userMessage(fmt.Errorf("add comment: %w", errCommentAttachment)); got != commentAttachmentMessage {
+		t.Fatalf("userMessage() = %q", got)
+	}
+	if got := userMessage(fmt.Errorf("add comment: %w", application.ErrCommentFilesUnsupported)); got != commentFilesMessage {
+		t.Fatalf("userMessage() = %q", got)
 	}
 }

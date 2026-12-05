@@ -717,6 +717,16 @@ func passwordHash(password, challenge string) string {
 }
 
 func (c *Client) request(ctx context.Context, method, path string, form url.Values, contentType string) ([]byte, error) {
+	var body io.Reader
+	if form != nil {
+		body = strings.NewReader(form.Encode())
+	}
+	return c.send(ctx, method, path, body, contentType)
+}
+
+// send 发出带请求体的请求并读回响应；request 是表单编码的常用形式，带附件
+// 的 multipart 请求直接调用这里。
+func (c *Client) send(ctx context.Context, method, path string, body io.Reader, contentType string) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -727,10 +737,6 @@ func (c *Client) request(ctx context.Context, method, path string, form url.Valu
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	var body io.Reader
-	if form != nil {
-		body = strings.NewReader(form.Encode())
-	}
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("create zentao request: %w", err)

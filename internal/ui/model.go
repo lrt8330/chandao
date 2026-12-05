@@ -165,8 +165,9 @@ type WorkbenchProps struct {
 	// OnLoadItemActionForm 读取操作页字段（解决方案、备注、工时等）；pagePath
 	// 是详情页操作栏里该操作的链接，为空时由网关按版本规则拼。
 	OnLoadItemActionForm func(item domain.Item, action, pagePath string, done func(form domain.ActionForm, errorMessage string))
-	// OnAddItemComment 在事项详情页追加一条备注。
-	OnAddItemComment func(item domain.Item, comment string, done func(errorMessage string))
+	// OnAddItemComment 在事项详情页追加一条备注，可带附件。files 是用户在
+	// 系统文件框里选的文件（尚未读取）；文字与附件不能都为空。
+	OnAddItemComment func(item domain.Item, comment string, files []core.File, done func(errorMessage string))
 	OnExportItem     func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadItemDetail loads the full Zentao detail body for an item panel.
 	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))

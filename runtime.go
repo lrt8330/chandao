@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -378,10 +379,14 @@ func (r *workbenchRuntime) loadItemActionForm(item domain.Item, action, pagePath
 	}()
 }
 
-// addItemComment 在事项详情页追加一条备注，成功后刷新。
-func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, done func(errorMessage string)) {
-	if strings.TrimSpace(comment) == "" {
-		done("备注内容不能为空。")
+// addItemComment 在事项详情页追加一条备注（可带附件），成功后刷新。files
+// 是用户在系统文件框里选的文件，在后台读出内容后再提交。
+func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, files []core.File, done func(errorMessage string)) {
+	if done == nil {
+		return
+	}
+	if strings.TrimSpace(comment) == "" && len(files) == 0 {
+		done("请先填写备注内容或选择附件。")
 		return
 	}
 	if r.data.Get().NeedsLogin {
@@ -400,9 +405,12 @@ func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, done
 			r.opMu.Unlock()
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		err := controller.AddComment(ctx, item, comment)
-		cancel()
+		uploads, err := readUploadFiles(files)
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+			err = controller.AddCommentWithFiles(ctx, item, comment, uploads)
+			cancel()
+		}
 		r.opMu.Unlock()
 		r.cx.Post(func() {
 			if !r.isCurrent(generation) {
@@ -416,6 +424,38 @@ func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, done
 			done("")
 		})
 	}()
+}
+
+// errCommentAttachment 附件读不出来或超过上限。界面在选文件时已经按同样的
+// 上限拦过一次，这里是提交前的兜底。
+var errCommentAttachment = errors.New("comment attachment unreadable or over the limit")
+
+// readUploadFiles 读出用户选的附件，并按 domain 里的上限逐个、合计检查。
+func readUploadFiles(files []core.File) ([]domain.UploadFile, error) {
+	if len(files) > domain.MaxCommentAttachments {
+		return nil, errCommentAttachment
+	}
+	uploads := make([]domain.UploadFile, 0, len(files))
+	var total int
+	for _, file := range files {
+		if file.Size > domain.MaxCommentAttachmentBytes {
+			return nil, errCommentAttachment
+		}
+		opened, err := file.Open()
+		if err != nil {
+			return nil, errCommentAttachment
+		}
+		content, err := io.ReadAll(io.LimitReader(opened, domain.MaxCommentAttachmentBytes+1))
+		opened.Close()
+		if err != nil || len(content) > domain.MaxCommentAttachmentBytes {
+			return nil, errCommentAttachment
+		}
+		if total += len(content); total > domain.MaxCommentUploadBytes {
+			return nil, errCommentAttachment
+		}
+		uploads = append(uploads, domain.UploadFile{Name: file.Name, Content: content})
+	}
+	return uploads, nil
 }
 
 func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.ItemDetail, string)) {
@@ -2071,6 +2111,8 @@ const (
 	actionLinkRequiredMessage   = "这个操作要用事项详情里的链接，请等详情加载完成后再试。"
 	actionFormMissingMessage    = "禅道没有给出这个操作的表单：可能是没有权限、事项状态已变化，或禅道页面结构有变。"
 	itemNotFoundMessage         = "禅道没有给出这条事项的详情：它可能已被删除，或者当前账号没有权限查看。"
+	commentAttachmentMessage    = "附件读不出来或超过上限：单个不超过 20 MB，一条备注最多 10 个、合计不超过 50 MB。"
+	commentFilesMessage         = "当前禅道通道不支持给备注上传附件，去掉附件后再试。"
 	itemChangedMessage          = "事项状态已变化，请刷新后重新选择操作。"
 )
 
@@ -2142,6 +2184,12 @@ func userMessage(err error) string {
 	// 按编号打开的事项不存在或无权限：出路不是「稍后重试」，先于解析提示。
 	if errors.Is(err, zentao.ErrItemNotFound) {
 		return itemNotFoundMessage
+	}
+	if errors.Is(err, errCommentAttachment) {
+		return commentAttachmentMessage
+	}
+	if errors.Is(err, application.ErrCommentFilesUnsupported) {
+		return commentFilesMessage
 	}
 	if isParseFailure(err) {
 		return parseMessage

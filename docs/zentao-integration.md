@@ -232,7 +232,7 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 ## 评论回写（智能体结论 → 禅道备注）
 
 `zentao/comment.go` 等效于在详情页填写评论后点保存，供「智能体」运行记录
-把 result.md 写回事项：
+把 result.md 写回事项，以及详情里的「备注」：
 
 1. `GET index.php?m={task|bug|story}&f=view&{type}ID={id}` 抓详情页
 2. 定位 action 含 `f=comment`（或包含 `comment` 文本域）的表单，收集隐藏域
@@ -241,9 +241,44 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 4. 返回登录页视为会话失效（Controller 自动重登录并重试一次）；其他错误
    按写操作错误分类
 
-入口：工作台头部「智能体」→ 运行记录 →「写回禅道备注」。当前实现写回
-**最近一次调度**的 result.md；评论不校验事项状态，完结事项也可备注；
-空内容拒绝提交。评论始终走网页表单，API 模式下网页会话在登录时已同时建立。
+入口：工作台头部「智能体」→ 运行记录 →「写回禅道备注」，以及详情里的
+「备注」（可带附件）。当前实现写回**最近一次调度**的 result.md；评论不校验
+事项状态，完结事项也可备注；文字与附件都为空拒绝提交。评论始终走网页
+表单，API 模式下网页会话在登录时已同时建立。
+
+### 文字按 HTML 写入（zentao/comment_html.go）
+
+22.7 的备注字段 `actioncomment` 是 **editor**（`module/action/config/
+form.php`，`control => 'editor'`），服务端取值 `$this->post->comment` 覆盖
+过去（`action::comment`）。原样提交纯文本会被当成 HTML：换行折成一行、
+尖括号被吃掉。所以文字先经 `commentHTML` 转换——
+
+- 先整体转义，再按空行分段，段内换行写成 `<br>`
+- 识别少量 Markdown：`**粗体**`、`` `代码` ``、围栏代码块、`- ` / `1. `
+  列表、`#` 标题（压成一行加粗）、`[文字](地址)` 与裸链接
+- 表单是老的纯文本域（名为 `comment` 的文本域）时不转换，照旧提交原文
+
+### 备注附件（multipart）
+
+同一个备注表单里带 `files[]`（`fileSelector()`，字段名取自
+`lib/zin/wg/fileselector`），所以附件不需要额外的上传接口：
+
+- `Client.SubmitActionWithFiles`：字段与普通提交相同，改用 multipart，
+  每个附件一个 `files[]` 文件段；没有附件时仍是表单编码
+- 只有附件没有文字也能提交：禅道把文件名当备注内容（`action::comment`）
+- 上限在本地先拦：单个 ≤ 20 MB、一条备注 ≤ 10 个、合计 ≤ 50 MB
+  （`domain.MaxCommentAttachment*`；禅道自己的 `upload_max_filesize`、
+  `max_file_uploads` 可能更小，超了禅道会拒绝整条备注）
+- 控制器 `AddCommentWithFiles`：附件非空时要求网关实现
+  `CommentFilesGateway`，否则返回 `ErrCommentFilesUnsupported`
+- 界面（`ui/item_comment.go`）：「添加附件」走系统文件选择框
+  （`core.PickFiles`），已选的列在备注框里、可单独移除；文件内容在运行时
+  的后台协程里读取（`readUploadFiles`），不占界面线程
+
+操作表单（解决、完成等）里的附件没有接入，只有备注支持附件。
+
+**尚未实机验证**：HTML 转换与附件上传都按 22.7 源码实现、用合成夹具
+测试，需要在真实实例上各提交一条（多行文字 + 一个附件）核对显示效果。
 
 ## 完整详情导出（AI 分析）
 
@@ -367,7 +402,7 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | HTTP 客户端（登录/翻页/操作表单） | `internal/infrastructure/zentao/client.go`、`actions.go` |
 | 解析器 | `internal/infrastructure/zentao/parse.go` |
 | 轻量轮询、按需分页与页面缓存 | `internal/infrastructure/zentao/gateway.go`、`internal/application/controller.go` |
-| 评论回写 | `internal/infrastructure/zentao/comment.go`、`runtime.go`（writeBackComment） |
+| 评论回写与备注附件 | `internal/infrastructure/zentao/comment.go`、`comment_html.go`、`internal/ui/item_comment.go`、`runtime.go`（addItemComment / writeBackComment） |
 | 附件下载 | `internal/infrastructure/zentao/comment.go`（DownloadAttachment）、`internal/infrastructure/agentdispatch/attachments.go` |
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |

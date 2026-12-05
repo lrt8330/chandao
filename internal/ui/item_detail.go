@@ -21,7 +21,7 @@ func singleViewLink(raw string) string {
 
 // itemDetailDialog 是窄窗口的详情弹窗：窗口放不下左右两栏时，详情盖在
 // 整宽的列表上。
-func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string)), reload *core.Signal[int]) core.Node {
+func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, []core.File, func(string)), reload *core.Signal[int]) core.Node {
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail, reload)
 	commentOpen := core.NewSignal(cx, false)
 	// 详情关掉后，挂在它上面的备注弹窗也一起收起来。
@@ -55,7 +55,7 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 // itemDetailPane 是宽窗口右侧常驻的详情栏：选中事项时显示详情，没选中时
 // 提示去左侧选一条。详情按事项重建（Each），换一条事项时滚动位置和图片
 // 加载都从头开始，和弹窗每次重新打开一致。
-func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, func(string)), reload *core.Signal[int]) core.Node {
+func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, []core.File, func(string)), reload *core.Signal[int]) core.Node {
 	selected := core.NewMemoFunc(cx, func() []domain.Item {
 		if current := item(); current.ID != "" {
 			return []domain.Item{current}
@@ -108,7 +108,7 @@ func detailScroll(cx *core.Scope, detail func() domain.ItemDetail, loading func(
 // detailActionRow 是详情底部的操作区：禅道操作、备注与链接，放不下时自动
 // 换行。弹窗靠右对齐并在链接前带一个「关闭」；详情栏从左排起，收起按钮在
 // 右上角，所以 close 传 nil。禅道操作按钮按 detail 里的操作栏链接补充。
-func detailActionRow(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail, actions *itemActionController, commentOpen *core.Signal[bool], addComment func(domain.Item, string, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
+func detailActionRow(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail, actions *itemActionController, commentOpen *core.Signal[bool], addComment func(domain.Item, string, []core.File, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
 	children := []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item, detail) }),
 		ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,

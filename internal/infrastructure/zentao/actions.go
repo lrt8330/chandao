@@ -3,10 +3,12 @@
 package zentao
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,6 +16,7 @@ import (
 	"strings"
 	"unicode"
 
+	"chandao/zentaotray/internal/domain"
 	"golang.org/x/net/html"
 )
 
@@ -39,6 +42,9 @@ type ActionForm struct {
 	Path string
 	// Fields 含隐藏域（token 等）、输入框/下拉/文本域的页面预填值。
 	Fields url.Values
+	// plainTextComment 标出老的纯文本备注表单（名为 comment 的文本域）：
+	// 文字按原文提交。22.7 的备注是 HTML 编辑器，文字要转成 HTML。
+	plainTextComment bool
 }
 
 // FetchActionForm 抓取 objectType 的 action 操作页并解析表单。
@@ -301,6 +307,60 @@ func parseActionLinks(body []byte, base *url.URL, objectType, id string) map[str
 // 只有响应明确表示成功才返回 nil；登录页说明会话失效；业务失败返回
 // ErrActionRejected；其余无法判定的响应返回 ErrActionOutcomeUnknown。
 func (c *Client) SubmitAction(ctx context.Context, form *ActionForm, overrides url.Values) ([]byte, error) {
+	values, err := actionFormValues(form, overrides)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		// 尚未发出请求，可以安全放弃或重试。
+		return nil, err
+	}
+	body, err := c.request(ctx, http.MethodPost, form.Path, values, "application/x-www-form-urlencoded")
+	return c.submitted(ctx, body, err)
+}
+
+// SubmitActionWithFiles 提交带文件附件的表单（备注的 files[]）：字段与
+// SubmitAction 相同，改用 multipart 编码，每个附件是一个 files[] 文件段。
+// 结果判定也一样。
+func (c *Client) SubmitActionWithFiles(ctx context.Context, form *ActionForm, overrides url.Values, files []domain.UploadFile) ([]byte, error) {
+	values, err := actionFormValues(form, overrides)
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var payload bytes.Buffer
+	writer := multipart.NewWriter(&payload)
+	for key, list := range values {
+		for _, value := range list {
+			if err := writer.WriteField(key, value); err != nil {
+				return nil, fmt.Errorf("encode zentao form: %w", err)
+			}
+		}
+	}
+	for _, file := range files {
+		if file.Name == "" || len(file.Content) == 0 {
+			continue
+		}
+		part, err := writer.CreateFormFile("files[]", file.Name)
+		if err != nil {
+			return nil, fmt.Errorf("encode zentao attachment: %w", err)
+		}
+		if _, err := part.Write(file.Content); err != nil {
+			return nil, fmt.Errorf("encode zentao attachment: %w", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		return nil, fmt.Errorf("encode zentao form: %w", err)
+	}
+	body, err := c.send(ctx, http.MethodPost, form.Path, &payload, writer.FormDataContentType())
+	return c.submitted(ctx, body, err)
+}
+
+// actionFormValues 合并表单的页面预填值与覆盖值。nil 的覆盖值表示这个字段
+// 不该出现在提交里（取消勾选/清空多选），与「提交空字符串」区分开。
+func actionFormValues(form *ActionForm, overrides url.Values) (url.Values, error) {
 	if form == nil || strings.TrimSpace(form.Path) == "" {
 		return nil, ErrActionFormNotFound
 	}
@@ -309,19 +369,18 @@ func (c *Client) SubmitAction(ctx context.Context, form *ActionForm, overrides u
 		values[key] = append([]string(nil), list...)
 	}
 	for key, list := range overrides {
-		// nil 表示这个字段不该出现在提交里（取消勾选/清空多选），
-		// 与「提交空字符串」区分开。
 		if list == nil {
 			delete(values, key)
 			continue
 		}
 		values[key] = append([]string(nil), list...)
 	}
-	if err := ctx.Err(); err != nil {
-		// 尚未发出请求，可以安全放弃或重试。
-		return nil, err
-	}
-	body, err := c.request(ctx, http.MethodPost, form.Path, values, "application/x-www-form-urlencoded")
+	return values, nil
+}
+
+// submitted 把一次表单提交的结果归类：请求没发成是结果未知（服务端可能
+// 已经执行），登录页是会话失效，其余按响应内容判定。
+func (c *Client) submitted(ctx context.Context, body []byte, err error) ([]byte, error) {
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr

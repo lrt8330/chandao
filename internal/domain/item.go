@@ -28,6 +28,20 @@ type DetailAttachment struct {
 	Size string
 }
 
+// UploadFile 是随备注一起上传的附件：文件名与内容。
+type UploadFile struct {
+	Name    string
+	Content []byte
+}
+
+// 备注附件的上限：禅道按 upload_max_filesize 与 max_file_uploads 限制，这里
+// 先在本地拦住明显超限的，免得整个备注（连文字）都提交失败。
+const (
+	MaxCommentAttachments     = 10
+	MaxCommentAttachmentBytes = 20 << 20
+	MaxCommentUploadBytes     = 50 << 20
+)
+
 type ItemDetail struct {
 	Main        string
 	Side        string

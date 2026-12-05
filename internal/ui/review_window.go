@@ -24,7 +24,7 @@ type ReviewCallbacks struct {
 	LoadImage      func(string, func([]byte, string))
 	LoadActionForm func(domain.Item, string, string, func(domain.ActionForm, string))
 	RunAction      func(domain.Item, string, map[string][]string, string, func(string))
-	AddComment     func(domain.Item, string, func(string))
+	AddComment     func(domain.Item, string, []core.File, func(string))
 	DispatchAgent  func(domain.Item, func(string))
 	OpenURL        func(string)
 }

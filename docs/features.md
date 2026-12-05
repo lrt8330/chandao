@@ -110,8 +110,8 @@ projects/                             智能体项目目录：模板、项目对
 | 详情 | 主栏 + 侧栏字段、变更历史、图片、附件（名称/URL/大小）、操作栏链接（`ItemDetail.ActionLinks`，禅道按权限与状态给出的操作地址） |
 | 操作 | 方法与状态规则取自禅道 22.7（`itemActionCatalog`）：任务 开始/继续(restart)/暂停/完成/取消/激活/关闭/记录工时(recordWorkhour)/指派(assignTo)/编辑；Bug 确认/指派/解决/关闭/激活/编辑；需求 提交评审/评审/变更/指派/关闭/激活/编辑。点击操作先读取禅道操作页字段（解决方案、解决版本、指派给、备注、工时等），在原生表单里填写后提交，未改动的字段保持页面默认值；读取失败可按默认值执行；成功后列表与详情自动刷新（`ui/item_actions.go`、`zentao/actionform.go`） |
 | 操作地址 | 优先用详情页操作栏里的链接（任务指派带执行编号、需求的操作带 storyType，只有服务端拼得对），经「对象 + 方法 + 编号」校验后才请求；读不到链接时按状态规则给按钮并按版本规则拼地址，任务指派只在读到链接时出现（`zentao/actions.go` 的 `actionMethods` / `ActionPageFromLink`） |
-| 备注 | 详情页「备注」直接追加评论到禅道历史记录（`ui/item_comment.go`） |
-| 边界 | 操作表单不处理附件上传；备注按纯文本写入，不支持编辑器贴图；需求的撤回、任务的确认需求变更不是表单，未接入 |
+| 备注 | 详情页「备注」直接追加评论到禅道历史记录，可带附件（`ui/item_comment.go`）。文字按 HTML 写入：先转义再分段，识别少量 Markdown（粗体、代码、列表、链接），换行在禅道里不会折成一行；附件走同一个表单的 `files[]`，单个 ≤ 20 MB、一条最多 10 个、合计 ≤ 50 MB，只有附件没有文字也能提交（`Controller.AddCommentWithFiles`、`zentao/comment.go`、`comment_html.go`） |
+| 边界 | 备注没有所见即所得编辑器，也不支持剪贴板贴图（图片先存成文件再作为附件）；操作表单（解决、完成等）不处理附件上传；需求的撤回、任务的确认需求变更不是表单，未接入 |
 | 提示 | 统一 NSGo toast 反馈（`ui/feedback.go`，`f136bda`） |
 | 导出 | 「导出事项」独立窗口：抓取详情后只导出标题与正文，一键复制给 AI（`ui/item_export.go`、`zentao/detail.go`，`95804a0`） |
 
@@ -309,7 +309,7 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
 |---|---|
 | 根包 | 窗口/托盘装配、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射 |
 | application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体设置校验/事件回调 |
-| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、附件下载、22.7 端点 |
+| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、备注 HTML 与附件、附件下载、22.7 端点 |
 | infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键 |
 | infrastructure/localapi | Bearer 鉴权、items/detail/report、发现文件与错误 |
 | mcpserver | 三个工具的输入校验与本地 API 调用 |

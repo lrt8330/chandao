@@ -88,6 +88,12 @@ type ReviewGateway interface {
 	FetchReviewItems(ctx context.Context) ([]domain.Item, error)
 }
 
+// CommentFilesGateway 支持随备注上传附件：禅道 22.7 的备注表单带 files[]，
+// 文字与附件在同一个表单里提交。
+type CommentFilesGateway interface {
+	AddCommentWithFiles(ctx context.Context, itemType domain.ItemType, id, comment string, files []domain.UploadFile) error
+}
+
 // SnapshotStore loads and saves the local application state.
 type SnapshotStore interface {
 	Load(ctx context.Context) (Snapshot, error)

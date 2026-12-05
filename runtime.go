@@ -184,6 +184,53 @@ func (r *workbenchRuntime) loadReviewItems(done func([]domain.Item, string)) {
 	}()
 }
 
+// loadCreatedBugs 读取「我创建的 Bug」（地盘「贡献 → Bug」，my::contribute 的
+// openedBy 浏览方式），并把结果记为控制器的又一份基线：这些 Bug 多数不在指派
+// 列表里，读详情、做操作前按这份基线复核状态。
+func (r *workbenchRuntime) loadCreatedBugs(done func([]domain.Item, string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	session := r.viewSession.Get()
+	if session == nil {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	gateway, ok := session.gateway.(application.CreatedBugsGateway)
+	if !ok {
+		done(nil, "当前禅道版本暂不支持我创建的 Bug 列表。")
+		return
+	}
+	go func() {
+		if r.viewSession.Get() != session {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		items, err := gateway.FetchCreatedBugs(ctx)
+		cancel()
+		if err != nil {
+			// 界面只显示归类后的文案，具体是哪一步解析失败记在这里。
+			r.log.Errorf("我创建的 Bug 列表读取失败: %v", err)
+		} else {
+			session.controller.SetCreatedBaseline(items)
+		}
+		r.cx.Post(func() {
+			if r.viewSession.Get() != session {
+				return
+			}
+			if err != nil {
+				done(nil, userMessage(err))
+				return
+			}
+			done(items, "")
+		})
+	}()
+}
+
 // loadDashboardItems 读取「我的」里某一类的列表（/my-work），每次进入「我的」
 // 页或切换页签时调用，不动主工作台的列表分页状态。
 func (r *workbenchRuntime) loadDashboardItems(kind domain.ItemType, done func([]domain.Item, string)) {

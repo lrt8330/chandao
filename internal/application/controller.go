@@ -68,11 +68,13 @@ type Controller struct {
 	done            chan struct{}
 	settingsChanged chan struct{}
 	pageCache       map[string]ItemPage
-	// reviewItems 是「待我评审」列表最近一次的结果，pinnedItems 是用户按
-	// 编号打开的事项及其最近一次读到的状态。不在指派基线里的事项读详情、
-	// 做操作前用这两张表复核状态；三张表里都没有的一律拒绝。
-	reviewItems map[string]domain.Item
-	pinnedItems map[string]domain.Item
+	// reviewItems 是「待我评审」列表最近一次的结果，createdItems 是「我创建的
+	// Bug」列表最近一次的结果，pinnedItems 是用户按编号打开的事项及其最近一次
+	// 读到的状态。不在指派基线里的事项读详情、做操作前用这三张表复核状态；
+	// 四张表里都没有的一律拒绝。
+	reviewItems  map[string]domain.Item
+	createdItems map[string]domain.Item
+	pinnedItems  map[string]domain.Item
 }
 
 // NewController loads the persisted baseline before polling can begin.
@@ -871,6 +873,17 @@ func (c *Controller) SetReviewBaseline(items []domain.Item) {
 	}
 }
 
+// SetCreatedBaseline 记下「我创建的 Bug」列表的最新结果，供读详情与做操作前
+// 复核状态。传空表表示当前没有我创建的 Bug。
+func (c *Controller) SetCreatedBaseline(items []domain.Item) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	c.createdItems = make(map[string]domain.Item, len(items))
+	for _, item := range items {
+		c.createdItems[item.Key()] = item
+	}
+}
+
 // PinItem 记下按编号打开的事项及其最新状态，供读详情与做操作前复核状态。
 // 同一事项再次登记时覆盖旧状态：操作之后重读详情，以页面上的为准。
 func (c *Controller) PinItem(item domain.Item) {
@@ -883,7 +896,8 @@ func (c *Controller) PinItem(item domain.Item) {
 }
 
 // currentStatus 返回事项在最新基线里的状态：先看指派基线，再看按编号打开
-// 的事项，最后看「待我评审」。调用方必须已持有 refreshMu。
+// 的事项，然后是「待我评审」，最后是「我创建的 Bug」。指派基线排在最前：
+// 两边都有的事项以轮询刷新的那份为准。调用方必须已持有 refreshMu。
 func (c *Controller) currentStatus(item domain.Item) (string, bool) {
 	if current, ok := c.snapshot.Items[item.Key()]; ok {
 		return current.Status, true
@@ -891,7 +905,10 @@ func (c *Controller) currentStatus(item domain.Item) (string, bool) {
 	if current, ok := c.pinnedItems[item.Key()]; ok {
 		return current.Status, true
 	}
-	current, ok := c.reviewItems[item.Key()]
+	if current, ok := c.reviewItems[item.Key()]; ok {
+		return current.Status, true
+	}
+	current, ok := c.createdItems[item.Key()]
 	return current.Status, ok
 }
 

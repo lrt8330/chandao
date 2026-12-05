@@ -69,6 +69,8 @@ type Client struct {
 	// myWorkBare 记住哪几类「我的」列表只认不带参数的首页：分页路径解析
 	// 不出列表时退回首页，并记下来，之后的轮询不再多发请求。
 	myWorkBare map[domain.ItemType]bool
+	// createdBugsBare 同上，记的是「我创建的 Bug」列表：只有一类，用布尔值。
+	createdBugsBare bool
 }
 
 // assignedPathStyle 是企业版指派列表页伪静态路径的一种写法。
@@ -344,6 +346,13 @@ func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]b
 		// 与指派列表一样先走查询串。
 		paths = []string{fmt.Sprintf("index.php?m=my&f=work&mode=%s", kind), pretty}
 	}
+	return c.fetchListPage(ctx, "my-work "+string(kind), paths)
+}
+
+// fetchListPage 不带分页参数读取一张列表页：依次请求候选路径，返回第一张
+// 真的带列表的页面；都不像时返回最后抓到的那张，交给解析器报结构错误。
+// label 进错误信息。
+func (c *Client) fetchListPage(ctx context.Context, label string, paths []string) ([]byte, error) {
 	var lastBody []byte
 	var lastErr error
 	for _, path := range paths {
@@ -363,7 +372,7 @@ func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]b
 	if lastBody != nil {
 		return lastBody, nil
 	}
-	return nil, fmt.Errorf("fetch my-work %s: %w", kind, lastErr)
+	return nil, fmt.Errorf("fetch %s: %w", label, lastErr)
 }
 
 // looksLikeMyWorkPage 判断页面是否真的包含列表（ZUI dtable 或旧表格），
@@ -371,6 +380,62 @@ func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]b
 func looksLikeMyWorkPage(body []byte) bool {
 	text := string(body)
 	return strings.Contains(text, "zui-create-dtable") || strings.Contains(text, "<table")
+}
+
+// FetchCreatedBugPage 不带分页参数读取「我创建的 Bug」的首页：禅道地盘
+// 「贡献 → Bug」（my::contribute 的 Bug 模式，browseType 默认就是 openedBy）。
+func (c *Client) FetchCreatedBugPage(ctx context.Context) ([]byte, error) {
+	pretty := "my-contribute-bug.html"
+	paths := []string{pretty}
+	if c.Edition != EditionEnterprise {
+		// 与「我的」列表同理：普通版/开源版按名字传参，伪静态留作回退。
+		paths = []string{"index.php?m=my&f=contribute&mode=bug", pretty}
+	}
+	return c.fetchListPage(ctx, createdBugLabel, paths)
+}
+
+// createdBugLabel 是「我创建的 Bug」列表在错误信息与日志里的名字。
+const createdBugLabel = "created bug"
+
+// createdBugStyleKey 是「我创建的 Bug」列表记住伪静态写法与总数用的键。与
+// 指派列表、我的 Bug（my::bug / my::work 的 assignedTo）都分开记。
+const createdBugStyleKey = "contribute:bug"
+
+// createdBugPageCandidates 返回「我创建的 Bug」列表页带分页参数的候选路径。
+// 它是 my::contribute 的 Bug 模式，形参表与 my::work 相同：mode、browseType、
+// param、orderBy、recTotal、recPerPage、pageID；browseType=openedBy 即我创建
+// 的 Bug。企业版按位置写成 my-contribute-bug-openedBy-0-id_desc-{recTotal}-
+// {recPerPage}-{pageID}.html（另一种写法没有 $param 位），普通版按名字走查询
+// 串。服务端默认每页 20 行，带上分页参数是为了按页读到 recTotal 为止。
+func (c *Client) createdBugPageCandidates(pageID, recPerPage int) []assignedPathCandidate {
+	if c.Edition != EditionEnterprise {
+		query := fmt.Sprintf("index.php?m=my&f=contribute&mode=bug&browseType=openedBy&param=0&orderBy=id_desc&recTotal=0&recPerPage=%d&pageID=%d", recPerPage, pageID)
+		return []assignedPathCandidate{{path: query}}
+	}
+	preferred := c.preferredPathStyle(createdBugStyleKey)
+	candidates := make([]assignedPathCandidate, 0, int(assignedPathStyleCount))
+	for offset := 0; offset < int(assignedPathStyleCount); offset++ {
+		style := assignedPathStyle((int(preferred) + offset) % int(assignedPathStyleCount))
+		candidates = append(candidates, assignedPathCandidate{
+			path:  c.listPagePathStyled(style, createdBugStyleKey, "contribute-bug", "openedBy", "id_desc", pageID, recPerPage),
+			style: style,
+		})
+	}
+	return candidates
+}
+
+// createdBugsBareOnly 判断「我创建的 Bug」列表是否只认不带参数的首页。
+func (c *Client) createdBugsBareOnly() bool {
+	c.styleMu.Lock()
+	defer c.styleMu.Unlock()
+	return c.createdBugsBare
+}
+
+// preferCreatedBugBarePage 记住「我创建的 Bug」列表走不带参数的首页。
+func (c *Client) preferCreatedBugBarePage() {
+	c.styleMu.Lock()
+	c.createdBugsBare = true
+	c.styleMu.Unlock()
 }
 
 // myWorkStyleKey 是「我的」列表记住伪静态写法与总数用的键。它和指派列表

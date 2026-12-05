@@ -310,6 +310,16 @@ func (g *Gateway) FetchReviewItems(ctx context.Context) ([]domain.Item, error) {
 	return items, nil
 }
 
+// FetchCreatedBugs reads the bugs opened by the current account.
+func (g *Gateway) FetchCreatedBugs(ctx context.Context) ([]domain.Item, error) {
+	items, err := g.web.FetchCreatedBugs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	g.resolvePlaceholderProjects(ctx, items)
+	return items, nil
+}
+
 // resolvePlaceholderProjects 把网页列表解析器留下的「产品 #12」这类占位换成
 // 目录里的真实名称。目录拿不到就保留占位，事项照常展示，不影响本轮结果。
 func (g *Gateway) resolvePlaceholderProjects(ctx context.Context, items []domain.Item) {
@@ -401,6 +411,7 @@ var (
 	_ application.DashboardGateway    = (*Gateway)(nil)
 	_ application.MyWorkGateway       = (*Gateway)(nil)
 	_ application.ReviewGateway       = (*Gateway)(nil)
+	_ application.CreatedBugsGateway  = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

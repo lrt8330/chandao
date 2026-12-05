@@ -279,6 +279,12 @@ func (c *itemActionController) bumpReload() {
 	}
 }
 
+// clearFeedback 收掉操作行下面的提示。列表重读完成后「已提交，正在刷新…」
+// 已经过时：详情还开着的时候不该一直留着它。
+func (c *itemActionController) clearFeedback() {
+	c.feedback.Set(itemActionFeedback{})
+}
+
 func (c *itemActionController) closeForm() {
 	c.formRequest++
 	c.form.Set(itemActionFormState{})

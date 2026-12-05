@@ -1178,6 +1178,59 @@ func TestReviewBaselineAllowsDetailAndActionForReviewItems(t *testing.T) {
 	}
 }
 
+// 「我创建的 Bug」多数不在指派基线里：读详情、做操作前按最近一次「贡献 →
+// Bug」列表复核状态；列表里已经没有它（或从没见过）的事项仍然拒绝。两边都有
+// 的事项（我创建、也指派给我）以轮询刷新的指派基线为准。
+func TestCreatedBaselineAllowsDetailAndActionForCreatedBugs(t *testing.T) {
+	// bug:7 两边都有：指派基线里是「未开始」（轮询刷新的那份），「我创建的
+	// Bug」列表里是「激活」——复核取指派基线。
+	assigned := testItem("7", domain.ItemBug, "wait")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(assigned)
+	gateway := &fakeLazyGateway{fakeGateway: &fakeGateway{loginErrors: []error{nil}}}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	bug := testItem("312130", domain.ItemBug, "active")
+	if _, err := controller.FetchItemDetail(context.Background(), bug); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("detail before the created list loaded: %v, want ErrItemChanged", err)
+	}
+
+	controller.SetCreatedBaseline([]domain.Item{bug, testItem("7", domain.ItemBug, "active")})
+	gateway.detail = domain.ItemDetail{Main: "重现步骤"}
+	if detail, err := controller.FetchItemDetail(context.Background(), bug); err != nil || detail.Main != "重现步骤" {
+		t.Fatalf("FetchItemDetail() = %#v, %v", detail, err)
+	}
+	if err := controller.RunItemAction(context.Background(), bug, "resolve"); err != nil {
+		t.Fatalf("RunItemAction: %v", err)
+	}
+	if gateway.actionCalls != 1 || gateway.lastAction != "resolve" || gateway.lastActionItem.ID != "312130" {
+		t.Fatalf("actions = %d, last = %s %v", gateway.actionCalls, gateway.lastAction, gateway.lastActionItem)
+	}
+
+	// 状态以列表为准：列表里已经没有它（或已经解决）的 Bug 不能再按旧状态提交。
+	stale := testItem("312129", domain.ItemBug, "active")
+	controller.SetCreatedBaseline([]domain.Item{testItem("312129", domain.ItemBug, "resolved")})
+	if err := controller.RunItemAction(context.Background(), stale, "resolve"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction after the bug was resolved elsewhere: %v, want ErrItemChanged", err)
+	}
+	if err := controller.RunItemAction(context.Background(), testItem("7", domain.ItemBug, "active"), "resolve"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction with the created-list status of an assigned item: %v, want ErrItemChanged (assigned baseline wins)", err)
+	}
+	if err := controller.RunItemAction(context.Background(), assigned, "resolve"); err != nil {
+		t.Fatalf("RunItemAction with the assigned-baseline status: %v", err)
+	}
+	unknown := testItem("9999", domain.ItemBug, "active")
+	if _, err := controller.FetchItemDetail(context.Background(), unknown); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("detail of an item in no baseline: %v, want ErrItemChanged", err)
+	}
+	if gateway.actionCalls != 2 {
+		t.Fatalf("actions = %d, want 2", gateway.actionCalls)
+	}
+}
+
 // 按编号打开的事项不在指派列表里：登记打开时读到的状态后，详情和操作与
 // 列表里的事项同样处理；界面拿着旧状态提交时同样被拒。
 func TestPinnedItemAllowsDetailAndActionOutsideTheList(t *testing.T) {

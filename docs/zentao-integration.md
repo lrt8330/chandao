@@ -117,6 +117,13 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
   解析器，写法与总数记在单独的键上。**尚未实机验证**：列表的表格与列、评审
   表单（`story-review-{需求}-{来源}-{需求类型}.html`）都要先抓真实页面核对；
   解析失败时页面给出重试，应用日志里是「待我评审列表读取失败」。
+- 「我创建的 Bug」是 `my::contribute` 的 Bug 模式，浏览方式 `openedBy`（禅道地盘
+  「贡献 → Bug」，含已解决、已关闭的），形参表与 `my::work` 相同：
+  `index.php?m=my&f=contribute&mode=bug&browseType=openedBy&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID={页码}`
+  （企业版写成 `my-contribute-bug-openedBy-0-id_desc-{recTotal}-{recPerPage}-
+  {pageID}.html`，两种写法都试），复用「我的 Bug」的列表解析器，写法与总数记在
+  单独的键上（`createdBugStyleKey`）。翻页、回退首页与「我的」列表同一套规则；
+  2026-12-06 在本地普通版 22.7 上只读核对过（见「「我创建的 Bug」」一节）。
 - API 说某类首页为空、网页复核又失败时，通道仍按 API 的空结果继续轮询，复核失败的
   原因写入应用日志（`API 报告 bug 首页为空，网页复核失败: …`）。
 - API 动作路由不存在或不是 POST-only → 只有该动作改用网页表单；明确拒绝
@@ -259,6 +266,39 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 一致（任务 1 / Bug 5 / 需求 1），项目列表 1 行。企业版的 `my` 地址与旧版内嵌
 结构仍按夹具实现，未实机验证。
 
+## 「我创建的 Bug」（地盘「贡献 → Bug」，ui/my_dashboard.go）
+
+「我的」页的页签之一，读禅道「地盘 → 贡献 → Bug」——我创建的 Bug，含已解决、
+已关闭的（`Gateway.FetchCreatedBugs`）：
+
+1. 地址是 `my::contribute($mode, $browseType, $param, $orderBy, $recTotal,
+   $recPerPage, $pageID)` 的 Bug 模式：普通版/开源版按名字走查询串
+   `index.php?m=my&f=contribute&mode=bug&browseType=openedBy&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID={页码}`；
+   企业版按位置写成 `my-contribute-bug-openedBy-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html`
+   （另一种写法没有 `$param` 位，两种都试，记住能解析出列表的那一种）
+2. 复用「我的 Bug」的列表解析器（`ParseMyWorkBugs`），按页读到 `recTotal` 为止；
+   带分页参数的路径换不来列表时退回不带参数的首页
+   （`index.php?m=my&f=contribute&mode=bug` / `my-contribute-bug.html`）并在本次
+   登录内记住；会话失效、取消、超限不回退。解析失败会再试一次首页，两条路径
+   都解析不了才报解析失败
+3. 这份列表不在指派基线里：`runtime.loadCreatedBugs` 把结果交给
+   `Controller.SetCreatedBaseline`，读详情、做操作前按它复核状态；复核顺序是
+   指派基线 → 按编号打开的事项 → 待我评审 → 我创建的 Bug，两边都有的事项以
+   轮询刷新的指派基线为准
+4. 界面上这一页签的详情复用主工作台的详情弹窗与操作控制器：操作按钮按状态
+   规则与详情页操作栏的链接给出（激活：指派 / 解决 / 关闭 / 编辑，已解决：指派 /
+   关闭 / 激活 / 编辑；其中激活状态的「关闭」来自状态规则，禅道的操作栏里没有，
+   以禅道的校验为准），操作页链接与提交走主工作台同一套回调，操作复核的基线
+   就是这份列表。操作或备注成功后详情重新拉取，列表原位重读，选中的那条换成
+   最新状态；其余三个页签的详情仍是只读的那一份
+5. 解析失败时页签里给出重试，应用日志里是「我创建的 Bug 列表读取失败」
+
+2026-12-06 在本地普通版 22.7 上只读核对：带分页参数的地址一次请求读出 5 条
+（1 激活、4 已解决），项目名齐全，再读一次仍是 1 个请求（没有回退到首页）；
+详情页操作栏的链接读得到（激活 → `assignTo` / `edit` / `resolve`，已解决 →
+`activate` / `assignTo` / `close` / `edit`）。企业版的伪静态写法按夹具实现，未实机
+验证；应用内提交没有在真实实例上执行过。
+
 ## 评论回写（智能体结论 → 禅道备注）
 
 `zentao/comment.go` 等效于在详情页填写评论后点保存，供「智能体」运行记录
@@ -389,6 +429,10 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
 - 「我的」概览在普通版 22.7 上解析失败：原因与修法见「「我的」概览」一节。
   三类列表在本地普通版 22.7 上已只读核对能读出（任务 1 / Bug 5 / 需求 1），
   超过一页（20 条）时的翻页仍未实测
+- 「我的」页新增页签「我创建的 Bug」（地盘「贡献 → Bug」）：列表与详情页
+  操作栏链接已在本地普通版 22.7 上只读核对，见「「我创建的 Bug」」一节；
+  应用内的提交仍待在**测试用**的 Bug 上验证（解决一条已激活的、再关闭或
+  激活一条已解决的，核对列表里的状态跟着变）
 
 ## 实机校验（zentaoctl）
 
@@ -470,6 +514,7 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 智能体 / CLI 流程 / 通知 / 日志页 | `internal/ui/agent_runs_page.go`、`cli_flows_page.go`、`history_page.go`、`logs_page.go`、`runtime.go`（writeBackComment / loadLogs） |
 | 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
 | 「我的」概览 | `internal/infrastructure/zentao/dashboard.go`、`service.go`（FetchMyDashboard）、`client.go`（dashboardPaths） |
+| 「我创建的 Bug」页签 | `internal/ui/my_dashboard.go`、`runtime.go`（loadCreatedBugs）、`service.go`（FetchCreatedBugs）、`client.go`（createdBugPageCandidates）、`internal/application/controller.go`（SetCreatedBaseline） |
 | MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
 | 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |
 | 夹具 | `testdata/` |

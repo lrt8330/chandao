@@ -155,6 +155,9 @@ type WorkbenchProps struct {
 	// 里某一类的列表（我的任务 / 研发需求 / Bug）。
 	OnLoadMyDashboard      func(done func(domain.MyDashboard, string))
 	OnLoadMyDashboardItems func(kind domain.ItemType, done func([]domain.Item, string))
+	// OnLoadCreatedBugs 读取「我创建的 Bug」：禅道地盘「贡献 → Bug」那份列表，
+	// 是「我的」页的同名页签；回调为空时不出这一页签。
+	OnLoadCreatedBugs func(done func([]domain.Item, string))
 	// OnOpenItemByID 按类型和编号打开一条不在已加载列表里的事项：搜索框里
 	// 写的是 bug:108 这类精确编号、而列表里没有它时，从空状态直接打开。
 	// done 在 UI 线程带回事项（标题、状态码、地址取自详情页）或错误文案。

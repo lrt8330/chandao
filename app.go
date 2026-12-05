@@ -79,6 +79,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 				OnLoadReviewItems:      runtime.loadReviewItems,
 				OnLoadMyDashboard:      runtime.loadDashboard,
 				OnLoadMyDashboardItems: runtime.loadDashboardItems,
+				OnLoadCreatedBugs:      runtime.loadCreatedBugs,
 				OnOpenItemByID:         runtime.openItemByID,
 				OpenedItems:            runtime.openedItemsView,
 				OnRunItemAction:        runtime.runItemAction,

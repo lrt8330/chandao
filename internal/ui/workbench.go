@@ -687,12 +687,18 @@ func (p reviewPage) Render(cx *core.Scope) core.Node {
 	})
 }
 
-// myDashboardPage 是「我的」：/my 概览与我的任务、研发需求、Bug。
+// myDashboardPage 是「我的」：/my 概览与我的任务、研发需求、Bug、我创建的
+// Bug。「我创建的 Bug」页签的详情带禅道操作与备注，走主工作台同一套回调。
 type myDashboardPage struct{ props WorkbenchProps }
 
 func (p myDashboardPage) Render(cx *core.Scope) core.Node {
 	return myDashboardBody(cx, p.props.OnLoadMyDashboard, p.props.OnLoadMyDashboardItems, p.props.OnLoadItemDetail,
-		p.props.OnLoadImage, p.props.OnExportItem, p.props.OnDispatchAgent, p.props.OnOpenURL)
+		p.props.OnLoadImage, p.props.OnExportItem, p.props.OnDispatchAgent, p.props.OnOpenURL, myCreatedBugs{
+			LoadItems:      p.props.OnLoadCreatedBugs,
+			LoadActionForm: p.props.OnLoadItemActionForm,
+			RunAction:      p.props.OnRunItemAction,
+			AddComment:     p.props.OnAddItemComment,
+		})
 }
 
 // reportPage 是「报表」：待办跟踪与变化趋势。

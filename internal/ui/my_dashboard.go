@@ -21,11 +21,26 @@ const (
 	myTabStory    myDashboardTab = "story"
 	myTabBug      myDashboardTab = "bug"
 	myTabProjects myDashboardTab = "projects"
+	// myTabCreatedBug 不是「我的」里的一个类别：它读禅道地盘「贡献 → Bug」，
+	// 列表与基线都单独走。
+	myTabCreatedBug myDashboardTab = "created-bug"
 )
 
-// myDashboardBody 是「我的」页：概览卡与我的任务、研发需求、Bug、项目。
-// 内边距与背景由右侧内容区提供，每次进入这一页时重新读概览与列表。
-func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string)) core.Node {
+// myCreatedBugs 是「我创建的 Bug」页签的能力。LoadItems 读取禅道地盘「贡献 →
+// Bug」那份列表（我创建的 Bug，含已解决、已关闭的），为空时不出这一页签；其余
+// 三项是详情里的禅道操作与备注，与「待我评审」页一样走主工作台的回调，为空时
+// 这一页签的详情只读。
+type myCreatedBugs struct {
+	LoadItems      func(done func([]domain.Item, string))
+	LoadActionForm func(domain.Item, string, string, func(domain.ActionForm, string))
+	RunAction      func(domain.Item, string, map[string][]string, string, func(string))
+	AddComment     func(domain.Item, string, []core.File, func(string))
+}
+
+// myDashboardBody 是「我的」页：概览卡与我的任务、研发需求、Bug、我创建的 Bug、
+// 项目。内边距与背景由右侧内容区提供，每次进入这一页时重新读概览与列表。
+// 「我创建的 Bug」页签的详情带禅道操作与备注，其余页签的详情只读。
+func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, string)), loadItems func(domain.ItemType, func([]domain.Item, string)), loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string), createdBugs myCreatedBugs) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	toaster := ui.NewToaster(cx)
@@ -39,6 +54,9 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 	page := core.NewSignal(cx, 1)
 	selected := core.NewSignal[*domain.Item](cx, nil)
 	detailOpen := core.NewSignal(cx, false)
+	// detailCreated 记着打开的详情是不是从「我创建的 Bug」页签点开的：只有
+	// 那一页签的详情带禅道操作。
+	detailCreated := core.NewSignal(cx, false)
 	selectedView := func() domain.Item {
 		value := selected.Get()
 		if value == nil {
@@ -46,7 +64,20 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 		}
 		return *value
 	}
-	detailData, detailLoading, detailError := newDetailState(cx, selectedView, loadDetail, nil)
+	// 两份详情各认各的事项：只读详情与带操作的详情不会同时打开，关掉后两份
+	// 都不再指向选中项。
+	plainView := func() domain.Item {
+		if !detailOpen.Get() || detailCreated.Get() {
+			return domain.Item{}
+		}
+		return selectedView()
+	}
+	createdView := func() domain.Item {
+		if !detailOpen.Get() || !detailCreated.Get() {
+			return domain.Item{}
+		}
+		return selectedView()
+	}
 	rowsView := func() []domain.Item {
 		value := rows.Get()
 		if value == nil {
@@ -54,6 +85,22 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 		}
 		return *value
 	}
+	// 操作复核以「我创建的 Bug」列表为基线：选中的 Bug 还在列表里、状态没变
+	// 才发得出操作。
+	actionProps := WorkbenchProps{
+		OnLoadItemActionForm: createdBugs.LoadActionForm,
+		OnRunItemAction:      createdBugs.RunAction,
+	}
+	actionProps.DataFunc = func() WorkbenchData {
+		if active.Get() != myTabCreatedBug {
+			return WorkbenchData{Connected: true}
+		}
+		return WorkbenchData{Connected: true, Items: rowsView()}
+	}
+	// reload 在操作或备注成功后自增：带操作的详情由它自己重新拉取。
+	reload := core.NewSignal(cx, 0)
+	createdActions := newItemActionController(cx, actionProps, createdView, toaster, reload)
+	detailData, detailLoading, detailError := newDetailState(cx, plainView, loadDetail, nil)
 
 	data := func() domain.MyDashboard {
 		value := dashboard.Get()
@@ -63,7 +110,22 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 		return *value
 	}
 	var listRequest int
+	// applyList 是列表读回来后的统一处理：只认最后一次请求的结果。
+	applyList := func(request int, items []domain.Item, errMessage string) {
+		if cx.Disposed() || request != listRequest {
+			return
+		}
+		tableLoading.Set(false)
+		tableError.Set(errMessage)
+		if errMessage == "" {
+			rows.Set(&items)
+		}
+	}
 	loadKind := func(kind myDashboardTab) {
+		// 页签只在配了读取回调时出现；保险起见，没有回调时不进这一页签。
+		if kind == myTabCreatedBug && createdBugs.LoadItems == nil {
+			return
+		}
 		listRequest++
 		request := listRequest
 		active.Set(kind)
@@ -74,17 +136,59 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 		if kind == myTabProjects {
 			return
 		}
-		loadItems(domain.ItemType(kind), func(items []domain.Item, errMessage string) {
-			if cx.Disposed() || request != listRequest {
+		if kind == myTabCreatedBug {
+			createdBugs.LoadItems(func(items []domain.Item, errMessage string) { applyList(request, items, errMessage) })
+			return
+		}
+		loadItems(domain.ItemType(kind), func(items []domain.Item, errMessage string) { applyList(request, items, errMessage) })
+	}
+	// rereadCreated 在操作或备注成功后重读「我创建的 Bug」：不清空当前列表、不翻
+	// 回第一页，读回来后原位替换，选中的那条换成列表里的最新状态——详情里的操作
+	// 按钮按它的新状态给，解决之后接着关闭不用关掉详情重开。重读失败时保留旧
+	// 列表并给出错误，重试走 loadKind。
+	rereadCreated := func() {
+		listRequest++
+		request := listRequest
+		createdBugs.LoadItems(func(items []domain.Item, errMessage string) {
+			if cx.Disposed() || request != listRequest || active.Get() != myTabCreatedBug {
 				return
 			}
-			tableLoading.Set(false)
-			tableError.Set(errMessage)
-			if errMessage == "" {
-				rows.Set(&items)
+			// 详情不会像「待我评审」那样收起：重读结束后把「正在刷新…」收掉。
+			createdActions.clearFeedback()
+			if errMessage != "" {
+				tableError.Set(errMessage)
+				return
+			}
+			rows.Set(&items)
+			tableError.Set("")
+			// 记录变少时页码跟着退回最后一页。
+			if pages, _, _ := pageBounds(len(items), page.Get(), myDashboardPageSize); page.Get() > pages {
+				page.Set(pages)
+			}
+			if value := selected.Get(); value != nil {
+				for _, item := range items {
+					if item.Key() == value.Key() {
+						fresh := item
+						selected.Set(&fresh)
+						break
+					}
+				}
 			}
 		})
 	}
+	// 只认 reload 自增那一下；切回这一页签时 loadKind 已经重读过了，不再多读。
+	handledReload := 0
+	cx.Effect(func() {
+		version := reload.Get()
+		if version == handledReload {
+			return
+		}
+		handledReload = version
+		if active.Get() == myTabCreatedBug {
+			// rereadCreated 里会读选中项，那些读取不能变成这个副作用的依赖。
+			core.Untracked(cx, func() bool { rereadCreated(); return true })
+		}
+	})
 	refreshSummary := func() {
 		summaryLoading.Set(true)
 		summaryError.Set("")
@@ -118,6 +222,37 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 		})
 	}
 	refreshSummary()
+
+	var dispatchItem func(domain.Item)
+	if dispatch != nil {
+		dispatchItem = func(item domain.Item) {
+			dispatch(item, func(message string) {
+				if message == "" {
+					showFeedback(toaster, ui.ToastSuccess, "已交给桌面智能体", "任务已注入客户端窗口")
+					return
+				}
+				showFeedback(toaster, ui.ToastInfo, "桌面智能体", message)
+			})
+		}
+	}
+	var exportCreated func(domain.Item)
+	if exportItem != nil {
+		exportCreated = func(item domain.Item) {
+			exportItem(item, func(domain.ItemDetail, string) {
+				showFeedback(toaster, ui.ToastSuccess, "导出已打开", "可复制完整详情内容")
+			})
+		}
+	}
+	closeDetail := func() { detailOpen.Set(false) }
+	tabOptions := []ui.Option[myDashboardTab]{
+		{Value: myTabTask, Label: "我的任务", TestID: "my-tab-task"},
+		{Value: myTabStory, Label: "我的研发需求", TestID: "my-tab-story"},
+		{Value: myTabBug, Label: "我的 Bug", TestID: "my-tab-bug"},
+	}
+	if createdBugs.LoadItems != nil {
+		tabOptions = append(tabOptions, ui.Option[myDashboardTab]{Value: myTabCreatedBug, Label: "我创建的 Bug", TestID: "my-tab-created-bug"})
+	}
+	tabOptions = append(tabOptions, ui.Option[myDashboardTab]{Value: myTabProjects, Label: "项目", TestID: "my-tab-projects"})
 	return core.View{
 		TestID: "my-dashboard",
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 16},
@@ -135,12 +270,7 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 				ui.Tabs[myDashboardTab]{
 					Label: "我的分类", Value: active.Get, OnChange: loadKind,
-					Options: []ui.Option[myDashboardTab]{
-						{Value: myTabTask, Label: "我的任务", TestID: "my-tab-task"},
-						{Value: myTabStory, Label: "我的研发需求", TestID: "my-tab-story"},
-						{Value: myTabBug, Label: "我的 Bug", TestID: "my-tab-bug"},
-						{Value: myTabProjects, Label: "项目", TestID: "my-tab-projects"},
-					},
+					Options: tabOptions,
 				},
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
@@ -171,6 +301,7 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 				return core.View{Style: ui.FillRest.Merge(core.Style{Gap: 8}), Children: []core.Node{
 					myDashboardTable(cx, active.Get(), data, items[start:end], openURL, func(item domain.Item) {
 						selected.Set(&item)
+						detailCreated.Set(active.Get() == myTabCreatedBug)
 						detailOpen.Set(true)
 					}),
 					core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
@@ -182,17 +313,23 @@ func myDashboardBody(cx *core.Scope, loadSummary func(func(domain.MyDashboard, s
 					}},
 				}}
 			}),
-			myDashboardDetailDialog(cx, selectedView, detailOpen, detailData, detailLoading, detailError, exportItem, dispatch, openURL, toaster, loadImage),
+			myDashboardDetailDialog(cx, plainView, func() bool { return detailOpen.Get() && !detailCreated.Get() }, closeDetail, detailData, detailLoading, detailError, exportItem, dispatchItem, openURL, toaster, loadImage),
+			// 「我创建的 Bug」的操作确认框与表单：随带操作的详情一起挂在页面上。
+			createdActions.confirmDialog(cx),
+			createdActions.formDialog(cx),
+			itemDetailDialog(cx, createdView, openURL, closeDetail, createdActions, exportCreated, dispatchItem,
+				func() string { return "交给桌面智能体" }, toaster, loadDetail, loadImage, createdBugs.AddComment, reload),
 			TopToasts(toaster, "my-dashboard-toasts"),
 		},
 	}
 }
 
-func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core.Signal[bool], detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatch func(domain.Item, func(string)), openURL func(string), toaster *ui.Toaster, loadImage func(string, func([]byte, string))) core.Node {
-	close := func() { open.Set(false) }
+// myDashboardDetailDialog 是「我的」里只读的详情弹窗：我的任务、研发需求、Bug
+// 与这里没有禅道操作，只有导出、复制链接、交给桌面智能体与在禅道打开。
+func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open func() bool, close func(), detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, exportItem func(domain.Item, func(domain.ItemDetail, string)), dispatchItem func(domain.Item), openURL func(string), toaster *ui.Toaster, loadImage func(string, func([]byte, string))) core.Node {
 	return ui.Dialog{
 		TestID: "my-item-detail", Title: "事项详情",
-		Open: open.Get,
+		Open: open,
 		OnOpenChange: func(shown bool, _ base.Reason) {
 			if !shown {
 				close()
@@ -220,15 +357,9 @@ func myDashboardDetailDialog(cx *core.Scope, item func() domain.Item, open *core
 					cx.SetClipboard(singleViewLink(item().URL))
 					showFeedback(toaster, ui.ToastSuccess, "复制成功", "事项链接已复制到剪贴板")
 				}},
-				ui.Button{Text: "交给桌面智能体", TestID: "my-item-dispatch", Variant: ui.ButtonOutline, Disabled: func() bool { return dispatch == nil }, OnPress: func() {
-					if dispatch != nil {
-						dispatch(item(), func(message string) {
-							if message == "" {
-								showFeedback(toaster, ui.ToastSuccess, "已交给桌面智能体", "任务已注入客户端窗口")
-							} else {
-								showFeedback(toaster, ui.ToastInfo, "桌面智能体", message)
-							}
-						})
+				ui.Button{Text: "交给桌面智能体", TestID: "my-item-dispatch", Variant: ui.ButtonOutline, Disabled: func() bool { return dispatchItem == nil }, OnPress: func() {
+					if dispatchItem != nil {
+						dispatchItem(item())
 					}
 				}},
 				ui.Button{Text: "关闭", TestID: "close-my-item-detail", Variant: ui.ButtonOutline, OnPress: close},

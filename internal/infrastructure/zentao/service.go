@@ -152,6 +152,42 @@ func (s *Service) FetchReviewItems(ctx context.Context) ([]domain.Item, error) {
 	}, "review story", myWorkRecPerPage, true)
 }
 
+// FetchCreatedBugs 读取「我创建的 Bug」：禅道地盘「贡献 → Bug」那份列表
+// （my::contribute 的 Bug 模式，browseType=openedBy），含已解决、已关闭的，
+// 按页取到 recTotal 为止。这份列表不在指派基线里，调用方要拿它的结果另记
+// 一份基线，详情里的操作才复核得了状态。
+func (s *Service) FetchCreatedBugs(ctx context.Context) ([]domain.Item, error) {
+	parse := func(body []byte, pageURL string) ([]domain.Item, error) {
+		return ParseMyWorkBugs(body, pageURL)
+	}
+	if s.client.createdBugsBareOnly() {
+		return s.fetchCreatedBugFirstPage(ctx, parse)
+	}
+	items, err := s.collectPages(ctx, func(ctx context.Context, pageID, perPage int) (assignedPageResult, error) {
+		return s.fetchPageCandidates(ctx, createdBugStyleKey, pageID, createdBugLabel,
+			fmt.Sprintf("created-bug-p%d", pageID), s.client.createdBugPageCandidates(pageID, perPage), parse)
+	}, createdBugLabel, myWorkRecPerPage, true)
+	if err == nil || !pageShapeFailure(err) {
+		return items, err
+	}
+	// 与「我的」列表一样：带分页参数的路径换不来列表时退回不带参数的首页，
+	// 并记下来，之后直接走首页。
+	first, firstErr := s.fetchCreatedBugFirstPage(ctx, parse)
+	if firstErr != nil {
+		return nil, err
+	}
+	s.client.preferCreatedBugBarePage()
+	return first, nil
+}
+
+func (s *Service) fetchCreatedBugFirstPage(ctx context.Context, parse assignedPageParser) ([]domain.Item, error) {
+	body, err := s.client.FetchCreatedBugPage(ctx)
+	if err != nil {
+		return nil, serviceError(err)
+	}
+	return parseFirstPage(body, s.client.BaseURL+"my-contribute-bug.html", createdBugLabel, "created-bug", parse)
+}
+
 // parseMyWorkPage 按类别解析「我的」列表页。
 func parseMyWorkPage(body []byte, pageURL string, kind domain.ItemType) ([]domain.Item, error) {
 	switch kind {
@@ -172,14 +208,20 @@ func (s *Service) fetchMyWorkFirstPage(ctx context.Context, kind domain.ItemType
 	if err != nil {
 		return nil, serviceError(err)
 	}
-	items, err := parse(body, s.client.BaseURL+"my-work-"+string(kind)+".html")
+	return parseFirstPage(body, s.client.BaseURL+"my-work-"+string(kind)+".html", "my-work "+string(kind), "my-work-"+string(kind), parse)
+}
+
+// parseFirstPage 解析不带参数的首页：记录多到要翻页不是失败，已解析出的
+// 首页条目照常返回。label 进错误信息，dumpName 是落盘的页面名。
+func parseFirstPage(body []byte, pageURL, label, dumpName string, parse assignedPageParser) ([]domain.Item, error) {
+	items, err := parse(body, pageURL)
 	if err != nil {
 		if errors.Is(err, ErrPaginationRequired) {
 			return items, nil
 		}
 		// 与指派列表一致地带上 ErrParse：界面据此提示「解析失败」，而不是把
 		// 页面结构问题兜底成「网络连接异常」。
-		return nil, noteDumpedPage(parseContext(serviceError(err), "parse my-work %s", kind), "my-work-"+string(kind), body)
+		return nil, noteDumpedPage(parseContext(serviceError(err), "parse %s", label), dumpName, body)
 	}
 	return items, nil
 }
@@ -603,6 +645,7 @@ func serviceError(err error) error {
 }
 
 var (
-	_ application.ZentaoGateway = (*Service)(nil)
-	_ application.DetailGateway = (*Service)(nil)
+	_ application.ZentaoGateway      = (*Service)(nil)
+	_ application.DetailGateway      = (*Service)(nil)
+	_ application.CreatedBugsGateway = (*Service)(nil)
 )

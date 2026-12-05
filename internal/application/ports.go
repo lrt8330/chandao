@@ -88,6 +88,13 @@ type ReviewGateway interface {
 	FetchReviewItems(ctx context.Context) ([]domain.Item, error)
 }
 
+// CreatedBugsGateway loads the bugs opened by the current account (ZenTao
+// 「地盘 → 贡献 → Bug」, resolved and closed ones included). They sit outside
+// the assigned baseline.
+type CreatedBugsGateway interface {
+	FetchCreatedBugs(ctx context.Context) ([]domain.Item, error)
+}
+
 // CommentFilesGateway 支持随备注上传附件：禅道 22.7 的备注表单带 files[]，
 // 文字与附件在同一个表单里提交。
 type CommentFilesGateway interface {

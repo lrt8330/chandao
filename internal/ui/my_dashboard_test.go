@@ -28,7 +28,7 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 		done(domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}, "")
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadItems, loadDetail, nil, nil, nil, nil)
+		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadItems, loadDetail, nil, nil, nil, nil, myCreatedBugs{})
 	}, workbenchTestOptions()...)
 
 	app.Find("id:my-dashboard")
@@ -70,7 +70,7 @@ func TestMyDashboardIgnoresOlderResponses(t *testing.T) {
 			summaryDone = done
 		}, func(_ domain.ItemType, done func([]domain.Item, string)) {
 			requests = append(requests, done)
-		}, nil, nil, nil, nil, nil)
+		}, nil, nil, nil, nil, nil, myCreatedBugs{})
 	}, workbenchTestOptions()...)
 	app.Press("id:my-tab-task")
 	app.Press("id:my-tab-bug")
@@ -117,7 +117,7 @@ func TestMyDashboardRetriesAndPagesLocally(t *testing.T) {
 				items = append(items, domain.Item{ID: fmt.Sprint(i), Type: kind, Title: fmt.Sprintf("任务 %d", i)})
 			}
 			done(items, "")
-		}, nil, nil, nil, nil, nil)
+		}, nil, nil, nil, nil, nil, myCreatedBugs{})
 	}, workbenchTestOptions()...)
 	app.Find("id:my-summary-error")
 	// 概览读不到：数量卡不显示空数据，但列表照常读——整页不能只剩一条错误。
@@ -157,16 +157,16 @@ func TestMyDashboardDetailDialogShowsZentaoContent(t *testing.T) {
 	var open *core.Signal[bool]
 	var exported, dispatched int
 	exportItem := func(domain.Item, func(domain.ItemDetail, string)) { exported++ }
-	dispatch := func(domain.Item, func(string)) { dispatched++ }
+	dispatchItem := func(domain.Item) { dispatched++ }
 	loadImage := func(string, func([]byte, string)) {}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		open = core.NewSignal(cx, false)
 		return myDashboardDetailDialog(cx,
-			func() domain.Item { return item }, open,
+			func() domain.Item { return item }, open.Get, func() { open.Set(false) },
 			func() domain.ItemDetail {
 				return domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目", Images: []string{"http://zentao.example/biz/file-read-1.png"}}
 			},
-			func() bool { return false }, func() string { return "" }, exportItem, dispatch, nil, ui.NewToaster(cx), loadImage)
+			func() bool { return false }, func() string { return "" }, exportItem, dispatchItem, nil, ui.NewToaster(cx), loadImage)
 	}, workbenchTestOptions()...)
 	app.Post(func() { open.Set(true) })
 	app.Settle()

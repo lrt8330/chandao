@@ -126,12 +126,19 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 	}
 
 	// 「项目」只列用户标识过的，由用户决定导航栏里出现哪几个；没标识过时
-	// 这一组只有两个入口。
+	// 这一组只有两个入口。项目行的计数要覆盖全部未完成指派：全量快照模式
+	// 直接数已加载的事项；按页模式拿到全量集之前不显示，免得把不在当前页
+	// 的项目数成 0。
 	rows = append(rows, sidebarSection(cx, "项目", 16))
+	countable := m.props.OnLoadPage == nil || data.AllLoaded
 	for _, project := range sidebarProjectRows(data.Sidebar, allProjects(data)) {
 		project := project
-		count := project.tasks + project.stories + project.bugs
-		add(m.row(lucide.Tag, project.name, "nav-project-"+project.name, func() int { return count },
+		var count func() int
+		if countable {
+			total := project.tasks + project.stories + project.bugs
+			count = func() int { return total }
+		}
+		add(m.row(lucide.Tag, project.name, "nav-project-"+project.name, count,
 			func() bool { return m.browse.project.Get() == project.name }, func() { m.browse.project.Set(project.name) }))
 	}
 	add(m.row(lucide.ListChecks, "选择显示的项目", "open-project-picker", nil, m.pickerOpen.Get, func() { m.pickerOpen.Set(true) }))

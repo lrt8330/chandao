@@ -1046,6 +1046,83 @@ func TestSidebarProjectPickerLoadsAllProjectsInPagedMode(t *testing.T) {
 	}
 }
 
+// 按页模式下，导航栏里标识了项目就会按需拉全量：项目行的计数要覆盖全部未
+// 完成指派。全量集到位前不显示计数（不把不在当前页的项目数成 0），列表
+// 本身仍按服务器分页，不因为拉了全量而切换。
+func TestWorkbenchSidebarProjectCountsWaitForTheFullSet(t *testing.T) {
+	pageItem := domain.Item{ID: "1", Type: domain.ItemBug, Title: "本页缺陷", Project: "云平台", Status: "active"}
+	var data *core.Signal[WorkbenchData]
+	var loads int
+	var finishLoad func()
+	props := WorkbenchProps{
+		OnLoadPage: func(_ domain.ItemType, page, size int, done func([]domain.Item, int, string)) {
+			next := data.Get()
+			next.Items = []domain.Item{pageItem}
+			next.Page, next.PageSize = page, size
+			next.PageLoading = false
+			next.Total = 3
+			data.Set(next)
+			done([]domain.Item{pageItem}, 3, "")
+		},
+		OnLoadAll: func() {
+			loads++
+			next := data.Get()
+			next.AllLoading = true
+			data.Set(next)
+			// 云平台那 1 条在当前页，移动端的 2 条在后面的页里。
+			finishLoad = func() {
+				next := data.Get()
+				next.AllItems = []domain.Item{pageItem,
+					{ID: "2", Type: domain.ItemTask, Title: "移动端 1", Project: "移动端", Status: "wait"},
+					{ID: "3", Type: domain.ItemTask, Title: "移动端 2", Project: "移动端", Status: "wait"}}
+				next.AllLoading = false
+				next.AllLoaded = true
+				data.Set(next)
+			}
+		},
+	}
+	sidebar := application.SidebarSettings{Projects: []string{"云平台", "移动端"}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Total: 3, Sidebar: sidebar}, nil)
+		props.DataFunc = data.Get
+		return Workbench(cx, props)
+	}, workbenchTestOptions()...)
+	app.Settle()
+
+	// 行尾没有计数时，最后一个子节点就是项目名本身。
+	lastText := func(id string) string {
+		row := app.Find("id:" + id)
+		return row.Children[len(row.Children)-1].Text
+	}
+	if loads != 1 {
+		t.Fatalf("full load calls with marked projects = %d, want 1", loads)
+	}
+	for id, label := range map[string]string{"nav-project-云平台": "云平台", "nav-project-移动端": "移动端"} {
+		if got := lastText(id); got != label {
+			t.Errorf("%s shows %q before the full set arrives, want only the label %q", id, got, label)
+		}
+	}
+	// 列表仍是服务器那一页：全量集里别的页的记录不会混进来。
+	app.Find("label:本页缺陷")
+	if app.Exists("label:移动端 1") {
+		t.Fatal("a row from the full set leaked into the server page")
+	}
+
+	finishLoad()
+	app.Settle()
+	for id, want := range map[string]string{"nav-project-云平台": "1", "nav-project-移动端": "2"} {
+		if got := lastText(id); got != want {
+			t.Errorf("%s count = %q, want %q", id, got, want)
+		}
+	}
+	if loads != 1 {
+		t.Fatalf("full load calls after the set arrived = %d, want no reload", loads)
+	}
+	if app.Exists("label:移动端 1") {
+		t.Fatal("loading the full set for the sidebar switched the list away from the server page")
+	}
+}
+
 // 窄窗口放不下导航栏：默认收起，搜索行里给一个展开按钮；选完一行自动收起。
 func TestWorkbenchSidebarCollapsesOnNarrowWindows(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}}, nsgotest.Size(700, 800))

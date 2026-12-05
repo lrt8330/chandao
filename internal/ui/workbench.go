@@ -207,11 +207,13 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		}
 		wasFullSet = full
 	})
-	// 按页模式下，项目/搜索条件一出现就按需拉全量；失败后不自动重试，
-	// 交给用户手动刷新。
+	// 按页模式下，项目/搜索条件一出现、或导航栏里标识了要显示的项目，就按需
+	// 拉全量：项目行的计数要覆盖全部未完成指派，不能只数当前页。失败后不
+	// 自动重试，交给用户手动刷新。
 	if serverPaged && props.OnLoadAll != nil {
 		cx.Effect(func() {
-			if !filterActive() || props.data().NeedsLogin {
+			marked := len(props.data().Sidebar.Projects) > 0
+			if (!filterActive() && !marked) || props.data().NeedsLogin {
 				return
 			}
 			if props.data().AllLoaded || props.data().AllLoading || props.data().AllError != "" {

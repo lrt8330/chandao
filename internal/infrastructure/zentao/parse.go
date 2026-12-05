@@ -45,22 +45,27 @@ func (e *IncompletePageError) Error() string {
 func (e *IncompletePageError) Unwrap() error { return ErrIncompletePage }
 
 // ParseAssignedTasks extracts unfinished tasks from an assigned-to page.
+// 企业版「我的任务」列表不显示「最后编辑」列，更新时间缺失不能当成整页失败。
 func ParseAssignedTasks(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
-		tableID:      "tasktable",
-		objectType:   "task",
-		itemType:     domain.ItemTask,
-		titleClasses: []string{"c-name", "c-title"},
+		tableID:             "tasktable",
+		objectType:          "task",
+		itemType:            domain.ItemTask,
+		titleClasses:        []string{"c-name", "c-title"},
+		allowMissingUpdated: true,
 	})
 }
 
 // ParseAssignedBugs extracts active bugs from an assigned-to page.
+// 企业版「我的 Bug」列表不显示状态列，按行内操作推断状态而不是整页失败。
 func ParseAssignedBugs(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
-		tableID:      "bugList",
-		objectType:   "bug",
-		itemType:     domain.ItemBug,
-		titleClasses: []string{"c-title", "c-name"},
+		tableID:             "bugList",
+		objectType:          "bug",
+		itemType:            domain.ItemBug,
+		titleClasses:        []string{"c-title", "c-name"},
+		allowMissingUpdated: true,
+		allowMissingStatus:  true,
 	})
 }
 
@@ -69,11 +74,12 @@ func ParseAssignedBugs(body []byte, pageURL string) ([]domain.Item, error) {
 // remove them from its local index.
 func ParseAssignedTasksWithFinished(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
-		tableID:         "tasktable",
-		objectType:      "task",
-		itemType:        domain.ItemTask,
-		titleClasses:    []string{"c-name", "c-title"},
-		includeFinished: true,
+		tableID:             "tasktable",
+		objectType:          "task",
+		itemType:            domain.ItemTask,
+		titleClasses:        []string{"c-name", "c-title"},
+		includeFinished:     true,
+		allowMissingUpdated: true,
 	})
 }
 
@@ -81,11 +87,13 @@ func ParseAssignedTasksWithFinished(body []byte, pageURL string) ([]domain.Item,
 // assigned-to page.
 func ParseAssignedBugsWithFinished(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
-		tableID:         "bugList",
-		objectType:      "bug",
-		itemType:        domain.ItemBug,
-		titleClasses:    []string{"c-title", "c-name"},
-		includeFinished: true,
+		tableID:             "bugList",
+		objectType:          "bug",
+		itemType:            domain.ItemBug,
+		titleClasses:        []string{"c-title", "c-name"},
+		includeFinished:     true,
+		allowMissingUpdated: true,
+		allowMissingStatus:  true,
 	})
 }
 
@@ -127,14 +135,21 @@ func ParseMyWorkTasks(body []byte, pageURL string) ([]domain.Item, error) {
 	})
 }
 
-// ParseMyWorkBugs parses the dashboard's /my-work-bug list.
+// ParseMyWorkBugs parses the dashboard's /my-work-bug list. 已解决的 Bug 会被
+// 指回创建者验证，禅道把它们算进「待处理」并计入概览卡的数量，所以这里保留
+// 全部状态，列表条数才和卡片对得上。
+//
+// 该列表不显示状态列：行内带「关闭/激活」操作的是已解决待验证，其余按激活
+// 处理，否则整页会因为缺一列而解析失败、一条都拿不到。
 func ParseMyWorkBugs(body []byte, pageURL string) ([]domain.Item, error) {
 	return parseAssigned(body, pageURL, assignedSpec{
 		tableID:             "bugList",
 		objectType:          "bug",
 		itemType:            domain.ItemBug,
 		titleClasses:        []string{"c-title", "c-name"},
+		includeFinished:     true,
 		allowMissingUpdated: true,
+		allowMissingStatus:  true,
 	})
 }
 
@@ -156,6 +171,9 @@ type assignedSpec struct {
 	titleClasses        []string
 	includeFinished     bool
 	allowMissingUpdated bool
+	// allowMissingStatus 允许列表页不显示状态列（「我的 Bug」这类精简列表），
+	// 此时按行内线索推断状态，而不是整页解析失败。
+	allowMissingStatus bool
 }
 
 // AssignedPageTotal returns the server-reported number of assigned records.
@@ -368,8 +386,8 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 			table = legacyTable
 			columns = &mapped
 			rows = legacyRows(table)
-			if len(rows) == 0 && columns.status < 0 {
-				return nil, fmt.Errorf("legacy %s table has no status column", spec.objectType)
+			if len(rows) == 0 && columns.status < 0 && !spec.allowMissingStatus {
+				return nil, fmt.Errorf("%w: legacy %s table has no status column", ErrUnexpectedStructure, spec.objectType)
 			}
 		} else if table != nil && len(allRows(table)) == 0 {
 			rows = nil
@@ -392,7 +410,7 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 			item, err = parseModernItem(row, pageURL, spec)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%s row %d: %w", spec.objectType, index+1, err)
+			return nil, fmt.Errorf("%w: %s row %d: %w", ErrUnexpectedStructure, spec.objectType, index+1, err)
 		}
 		if _, exists := seen[item.ID]; exists {
 			return nil, fmt.Errorf("%s row %d: %w: %s", spec.objectType, index+1, ErrDuplicateItemID, item.ID)
@@ -496,6 +514,51 @@ type dtableRecord struct {
 	ResolvedDate   string      `json:"resolvedDate"`
 	ClosedDate     string      `json:"closedDate"`
 	LastEditedDate string      `json:"lastEditedDate"`
+
+	// 产品/项目/执行/计划在行里可能是编号、名称，或带名称的对象；行里没有
+	// 现成的名称字段时靠它们兜底。
+	Product   flexString `json:"product"`
+	Project   flexString `json:"project"`
+	Execution flexString `json:"execution"`
+	Plan      flexString `json:"plan"`
+}
+
+// flexString 接受列表行里同一字段的不同写法：数字、字符串或带名称的对象
+// （{"name": …} / {"account": …}）。其他形态按空值处理，不让整页解码失败。
+type flexString string
+
+func (v *flexString) UnmarshalJSON(data []byte) error {
+	*v = ""
+	var text string
+	if json.Unmarshal(data, &text) == nil {
+		*v = flexString(strings.TrimSpace(text))
+		return nil
+	}
+	var number json.Number
+	if json.Unmarshal(data, &number) == nil {
+		*v = flexString(number.String())
+		return nil
+	}
+	var object map[string]any
+	if json.Unmarshal(data, &object) == nil {
+		for _, key := range []string{"name", "title", "realname", "account"} {
+			if value, ok := object[key].(string); ok && strings.TrimSpace(value) != "" {
+				*v = flexString(strings.TrimSpace(value))
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// numericID 返回字段里的正整数编号；不是纯数字或编号为 0 都返回 false。
+func (v flexString) numericID() (string, bool) {
+	value := strings.TrimSpace(string(v))
+	if value == "" || strings.Trim(value, "0123456789") != "" {
+		return "", false
+	}
+	id := strings.TrimLeft(value, "0")
+	return id, id != ""
 }
 
 func (r dtableRecord) firstNonEmpty(values ...string) string {
@@ -524,16 +587,59 @@ func (r dtableRecord) project(itemType domain.ItemType) string {
 	}
 }
 
-func parseDtableAssigned(base *url.URL, config string, pagination paginationMetadata, spec assignedSpec) ([]domain.Item, error) {
-	location := dtableDataPattern.FindStringIndex(config)
-	if location == nil {
-		return nil, fmt.Errorf("%w: %s dtable data not found", ErrUnexpectedStructure, spec.objectType)
+// fallbackProject 在行里没有现成名称时按「产品 / 项目 / 执行 / 计划」字段兜底：
+// 字段是名称就直接用；是编号就写成「产品 #12」这样的占位，网关拿到目录后
+// 再换成真实名称。占位必须非空——列表按项目分组，缺了项目名整行都会被丢。
+func (r dtableRecord) fallbackProject(itemType domain.ItemType) string {
+	type link struct {
+		label string
+		value flexString
 	}
-	decoder := json.NewDecoder(strings.NewReader(config[location[1]-1:]))
-	decoder.UseNumber()
-	var records []dtableRecord
-	if err := decoder.Decode(&records); err != nil {
-		return nil, fmt.Errorf("%w: decode %s dtable data: %v", ErrUnexpectedStructure, spec.objectType, err)
+	links := []link{
+		{label: "产品", value: r.Product},
+		{label: "项目", value: r.Project},
+		{label: "执行", value: r.Execution},
+	}
+	if itemType != domain.ItemBug {
+		links = append(links, link{label: "计划", value: r.Plan})
+	}
+	for _, item := range links {
+		value := strings.TrimSpace(string(item.value))
+		if value == "" {
+			continue
+		}
+		if id, ok := item.value.numericID(); ok {
+			return projectPlaceholder(item.label, id)
+		}
+		// 纯数字但编号为 0（未关联）：看下一个字段。
+		if strings.Trim(value, "0123456789") == "" {
+			continue
+		}
+		return value
+	}
+	return "未知项目"
+}
+
+// 项目占位的形式：产品 #12、项目 #12、执行 #12。
+var projectPlaceholderPattern = regexp.MustCompile(`^(产品|项目|执行|计划) #([1-9]\d*)$`)
+
+func projectPlaceholder(label, id string) string {
+	return label + " #" + id
+}
+
+// parseProjectPlaceholder 识别解析器留下的项目占位；不是占位时返回 false。
+func parseProjectPlaceholder(value string) (label, id string, ok bool) {
+	match := projectPlaceholderPattern.FindStringSubmatch(value)
+	if match == nil {
+		return "", "", false
+	}
+	return match[1], match[2], true
+}
+
+func parseDtableAssigned(base *url.URL, config string, pagination paginationMetadata, spec assignedSpec) ([]domain.Item, error) {
+	records, err := decodeDtableRecords(config, spec.objectType)
+	if err != nil {
+		return nil, err
 	}
 	pageID, perPage, err := readPagePagination(base, pagination)
 	if err != nil {
@@ -545,10 +651,15 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 	for index, record := range records {
 		id := record.ID.String()
 		if id == "" || id == "0" {
-			return nil, fmt.Errorf("%s row %d: object ID must be a positive integer", spec.objectType, index+1)
+			return nil, fmt.Errorf("%w: %s row %d: object ID must be a positive integer", ErrUnexpectedStructure, spec.objectType, index+1)
 		}
 		title := record.title()
+		// 行里没有现成的项目名（部分版本只带产品/项目编号）时不能丢行：用
+		// 编号占位，交给网关按目录补全名称。
 		project := record.project(spec.itemType)
+		if project == "" {
+			project = record.fallbackProject(spec.itemType)
+		}
 		status := record.Status
 		if spec.itemType != domain.ItemBug && record.RawStatus != "" {
 			status = record.RawStatus
@@ -564,7 +675,7 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 			URL:       detailURL,
 		}
 		if err := validateItem(item, spec.allowMissingUpdated); err != nil {
-			return nil, fmt.Errorf("%s row %d: %w", spec.objectType, index+1, err)
+			return nil, fmt.Errorf("%w: %s row %d: %w", ErrUnexpectedStructure, spec.objectType, index+1, err)
 		}
 		if _, exists := seen[item.ID]; exists {
 			return nil, fmt.Errorf("%s row %d: %w: %s", spec.objectType, index+1, ErrDuplicateItemID, item.ID)
@@ -605,6 +716,58 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 		}
 	}
 	return items, nil
+}
+
+// decodeDtableRecords 定位并解码 dtable 配置里的行数组。
+//
+// 配置是 JS 对象字面量而不是严格 JSON（回调函数原样内嵌），所以只对行数组
+// 本身做 JSON 解码。列定义等处也可能出现 "data": [ ，第一个匹配不一定是行：
+// 依次尝试每个出现的位置，取第一个每行都带正整数编号的数组；找不到这样的
+// 数组时退回第一个能解码的数组（可能是空表），由调用方按原来的规则报错。
+func decodeDtableRecords(config, objectType string) ([]dtableRecord, error) {
+	var fallback []dtableRecord
+	found := false
+	var decodeErr error
+	for rest := config; ; {
+		location := dtableDataPattern.FindStringIndex(rest)
+		if location == nil {
+			break
+		}
+		var records []dtableRecord
+		decoder := json.NewDecoder(strings.NewReader(rest[location[1]-1:]))
+		decoder.UseNumber()
+		if err := decoder.Decode(&records); err != nil {
+			if decodeErr == nil {
+				decodeErr = err
+			}
+		} else if rowsHaveIDs(records) {
+			return records, nil
+		} else if !found {
+			fallback, found = records, true
+		}
+		rest = rest[location[1]:]
+	}
+	if found {
+		return fallback, nil
+	}
+	if decodeErr != nil {
+		return nil, fmt.Errorf("%w: decode %s dtable data: %v", ErrUnexpectedStructure, objectType, decodeErr)
+	}
+	return nil, fmt.Errorf("%w: %s dtable data not found", ErrUnexpectedStructure, objectType)
+}
+
+// rowsHaveIDs 判断数组非空且每行都带正整数编号——只有真正的数据行才满足。
+func rowsHaveIDs(records []dtableRecord) bool {
+	if len(records) == 0 {
+		return false
+	}
+	for _, record := range records {
+		id := record.ID.String()
+		if id == "" || id == "0" {
+			return false
+		}
+	}
+	return true
 }
 
 func (r dtableRecord) updatedAt() string {
@@ -687,7 +850,10 @@ func parseModernItem(row *html.Node, pageURL string, spec assignedSpec) (domain.
 	statusCell := cellByClass(row, "c-status")
 	status := statusValue(row, statusCell)
 	if status == "" {
-		return domain.Item{}, errors.New("status is missing or is not a raw status code")
+		if !spec.allowMissingStatus {
+			return domain.Item{}, errors.New("status is missing or is not a raw status code")
+		}
+		status = inferMissingStatus(row, spec.itemType)
 	}
 	item := domain.Item{
 		ID:        id,
@@ -897,7 +1063,7 @@ func legacyRows(table *html.Node) []*html.Node {
 }
 
 func parseLegacyItem(row *html.Node, pageURL string, spec assignedSpec, columns legacyColumns) (domain.Item, error) {
-	if columns.status < 0 {
+	if columns.status < 0 && !spec.allowMissingStatus {
 		return domain.Item{}, fmt.Errorf("legacy %s table has no status column", spec.objectType)
 	}
 	link, id, detailURL, err := detailLink(row, spec.objectType, pageURL)
@@ -909,13 +1075,15 @@ func parseLegacyItem(row *html.Node, pageURL string, spec assignedSpec, columns 
 	if title == "" && titleCell != nil {
 		title = normalizedText(titleCell)
 	}
-	statusCell := cellAt(row, columns.status)
-	if statusCell == nil {
-		return domain.Item{}, errors.New("status cell is missing")
+	status := ""
+	if statusCell := cellAt(row, columns.status); statusCell != nil {
+		status = statusValue(row, statusCell)
 	}
-	status := statusValue(row, statusCell)
 	if status == "" {
-		return domain.Item{}, errors.New("status is missing or is not a raw status code")
+		if !spec.allowMissingStatus {
+			return domain.Item{}, errors.New("status is missing or is not a raw status code")
+		}
+		status = inferMissingStatus(row, spec.itemType)
 	}
 	project := normalizedText(cellAt(row, columns.project))
 	if project == "" {
@@ -1039,6 +1207,32 @@ func statusClass(node *html.Node) string {
 		return value
 	}
 	return ""
+}
+
+// inferMissingStatus 在列表页没有状态列时按行内线索推断状态。「我的 Bug」
+// 只列待处理记录：已解决待验证的行带「关闭/激活」操作，其余按激活处理。
+func inferMissingStatus(row *html.Node, itemType domain.ItemType) string {
+	switch itemType {
+	case domain.ItemBug:
+		resolved := false
+		walkElements(row, func(node *html.Node) {
+			if resolved || node.Data != "a" {
+				return
+			}
+			href := strings.ToLower(attr(node, "href"))
+			if strings.Contains(href, "bug-close-") || strings.Contains(href, "bug-activate-") {
+				resolved = true
+			}
+		})
+		if resolved {
+			return "resolved"
+		}
+		return "active"
+	case domain.ItemTask:
+		return "wait"
+	default:
+		return "active"
+	}
 }
 
 func detailLink(row *html.Node, objectType, pageURL string) (*html.Node, string, string, error) {

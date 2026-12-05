@@ -13,6 +13,9 @@
 //	-submit                配合 -form 真正提交操作（会写禅道，谨慎使用）
 //	-out testdata/live     夹具输出目录（默认 testdata/live）
 //
+// 企业版伪静态路径有两种写法，工具会逐个抓取并分别存为 my-bug.html、
+// my-bug-2.html，同时抓取「我的」窗口用的 my-work-*.html。
+//
 // 解析失败时以非零码退出，并在输出里指明哪一页结构不符合假设。
 package main
 
@@ -105,50 +108,79 @@ func main() {
 		}
 	}
 
-	// 指派列表三件套：保存原始页并用真实解析器验证。
-	type listCase struct {
-		name  string
-		fetch func(context.Context) ([]byte, error)
-		parse func([]byte, string) ([]domain.Item, error)
-		kind  domain.ItemType
-	}
+	// 指派列表三件套：企业版伪静态路径有两种写法，逐个候选抓取，原始页都
+	// 存下来，以第一个能被真实解析器解析的写法为准。
 	baseURL := strings.TrimRight(*base, "/") + "/"
-	lists := []listCase{
-		{"my-task", func(ctx context.Context) ([]byte, error) { return client.FetchAssignedTasks(ctx) }, zentao.ParseAssignedTasks, domain.ItemTask},
-		{"my-bug", func(ctx context.Context) ([]byte, error) { return client.FetchAssignedBugs(ctx) }, zentao.ParseAssignedBugs, domain.ItemBug},
-		{"my-story", func(ctx context.Context) ([]byte, error) { return client.FetchAssignedStories(ctx) }, zentao.ParseAssignedStories, domain.ItemStory},
+	lists := []struct {
+		kind  domain.ItemType
+		parse func([]byte, string) ([]domain.Item, error)
+	}{
+		{domain.ItemTask, zentao.ParseAssignedTasks},
+		{domain.ItemBug, zentao.ParseAssignedBugs},
+		{domain.ItemStory, zentao.ParseAssignedStories},
 	}
 	for _, lc := range lists {
-		fmt.Printf("抓取 %s…\n", lc.name)
-		body, err := lc.fetch(ctx)
+		objectType := string(lc.kind)
+		for index, pagePath := range client.AssignedPageCandidates(objectType, "id_desc", 1, 100) {
+			name := "my-" + objectType
+			if index > 0 {
+				name = fmt.Sprintf("%s-%d", name, index+1)
+			}
+			fmt.Printf("抓取 %s（%s）…\n", name, pagePath)
+			body, err := client.FetchAssignedPagePath(ctx, pagePath)
+			if err != nil {
+				fail("%s 抓取失败: %v", name, err)
+				continue
+			}
+			path := filepath.Join(*out, name+".html")
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				fail("%s 写夹具失败: %v", name, err)
+				continue
+			}
+			items, err := lc.parse(body, baseURL+pagePath)
+			paging := errors.Is(err, zentao.ErrPaginationRequired)
+			if err != nil && !paging {
+				// 原始错误原样输出：应用界面只会显示归类后的固定文案。
+				fail("%s 解析失败: %v（页面已存 %s）", name, err, path)
+				continue
+			}
+			summary := "空"
+			if len(items) > 0 {
+				summary = fmt.Sprintf("首条 %s", items[0].Key())
+			}
+			note := ""
+			if paging {
+				note = "（首页解析成功；列表还有后续页，本工具只校验首页 ≤100 条）"
+			}
+			ok("%s 解析出 %d 条（%s），夹具 %s%s", name, len(items), summary, path, note)
+			break
+		}
+	}
+
+	// 「我的」窗口读的是 /my-work-* 列表：同样存原始页并用真实解析器验证。
+	for _, kind := range []domain.ItemType{domain.ItemTask, domain.ItemBug, domain.ItemStory} {
+		name := "my-work-" + string(kind)
+		fmt.Printf("抓取 %s…\n", name)
+		body, err := client.FetchMyWorkPage(ctx, kind)
 		if err != nil {
-			fail("%s 抓取失败: %v", lc.name, err)
+			fail("%s 抓取失败: %v", name, err)
 			continue
 		}
-		path := filepath.Join(*out, lc.name+".html")
+		path := filepath.Join(*out, name+".html")
 		if err := os.WriteFile(path, body, 0o600); err != nil {
-			fail("%s 写夹具失败: %v", lc.name, err)
+			fail("%s 写夹具失败: %v", name, err)
 			continue
 		}
-		items, err := lc.parse(body, baseURL+"index.php?m=my&f="+string(lc.kind)+"&browseType=assignedTo")
-		paging := errors.Is(err, zentao.ErrPaginationRequired)
-		if err != nil && !paging {
-			fail("%s 解析失败——页面结构与解析器假设不一致，把 %s 发给维护者调整解析器: %v", lc.name, path, err)
+		items, err := parseMyWork(kind, body, baseURL+name+".html")
+		if err != nil {
+			fail("%s 解析失败: %v（页面已存 %s）", name, err, path)
 			continue
 		}
 		summary := "空"
 		if len(items) > 0 {
 			summary = fmt.Sprintf("首条 %s", items[0].Key())
-			if lc.kind == domain.ItemStory && items[0].Project == "" {
-				fail("%s 首条需求项目名为空（计划/产品列名与假设不符）", lc.name)
-				continue
-			}
 		}
-		note := ""
-		if paging {
-			note = "（首页解析成功；列表还有后续页，本工具只校验首页 ≤100 条）"
-		}
-		ok("%s 解析出 %d 条（%s），夹具 %s%s", lc.name, len(items), summary, path, note)
+		ok("%s 解析出 %d 条（%s），夹具 %s", name, len(items), summary, path)
 	}
 
 	// 操作表单页：默认只抓取并解析出字段，不提交。
@@ -187,4 +219,17 @@ func main() {
 		os.Exit(1)
 	}
 	fmt.Println("\n全部通过：列表与操作页的结构假设成立。")
+}
+
+// parseMyWork 用仓库里「我的」窗口的解析器解析一页 /my-work-* 列表。
+func parseMyWork(kind domain.ItemType, body []byte, pageURL string) ([]domain.Item, error) {
+	switch kind {
+	case domain.ItemTask:
+		return zentao.ParseMyWorkTasks(body, pageURL)
+	case domain.ItemBug:
+		return zentao.ParseMyWorkBugs(body, pageURL)
+	case domain.ItemStory:
+		return zentao.ParseMyWorkStories(body, pageURL)
+	}
+	return nil, fmt.Errorf("invalid my-work item type %q", kind)
 }

@@ -15,11 +15,22 @@ GET api.php/v1/tasks?search=1&assignedTo=<账号>&page=N&limit=M&order=id_desc
 ```
 
 在该 22.7 实例中，Bug/需求分页使用网页指派列表，因为对应的 API 必须按产品查询，且
-`assignedTo` 参数不会过滤产品内数据。企业版必须走**伪静态路径**：
+`assignedTo` 参数不会过滤产品内数据。企业版必须走**伪静态路径**，参数按**位置**
+传递（顺序与 `my::{task|bug|story}` 的形参一致，路径里不认 `key=value`）：
 
 ```
-GET my-{task|bug|story}-type=assignedTo-{id_desc|lastEditedDate_desc}-{recTotal}-{recPerPage}-{pageID}.html
+GET my-{task|bug|story}-assignedTo-0-{id_desc|lastEditedDate_desc}-{recTotal}-{recPerPage}-{pageID}.html
+GET my-{task|bug|story}-assignedTo-{id_desc|lastEditedDate_desc}-{recTotal}-{recPerPage}-{pageID}.html   # 没有 $param 形参的服务端
 ```
+
+- 两种写法客户端都会试（`client.go` 的 `assignedPathStyle`）：对不上的那种会把 `0`
+  送进排序字段，服务端出错后输出空页或残页，解析报结构错误后换另一种；哪种能用
+  按类别记住。只有「结构错误」才换写法，行数不足、分页未完是正常页面的信号
+- **不要**写成 `my-bug-type=assignedTo-…`：禅道会把整个 `type=assignedTo` 当成
+  browseType，Bug/任务接口遇到无效的浏览类型直接返回空列表（界面显示 0 条且不
+  报错），需求接口则不加指派人过滤（等于列出全部需求）。2026-12-05 实机复现并
+  修正：修正前工作台「指派 Bug 0」（禅道里指派给本人的有 16 个）、「指派需求
+  2280」（实际指派给本人的只有 1 条，与概览卡「我的研发需求 1」对不上）
 
 开源版/标准版走 query 形式（参数含义相同）：
 
@@ -27,7 +38,7 @@ GET my-{task|bug|story}-type=assignedTo-{id_desc|lastEditedDate_desc}-{recTotal}
 GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_desc|lastEditedDate_desc}&recTotal=0&recPerPage=M&pageID=N
 ```
 
-- 企业版**不能**用 query 形式（`my-story-type=assignedTo.html?orderBy=…&recPerPage=100`）：
+- 企业版**不能**用 query 形式（`index.php?m=my&f=story&…&recPerPage=100`）：
   服务端会丢掉 `recPerPage` 退回自己的 20 行/页，而页面 metadata 写的也是 20，
   解析层按请求的 100 判定整页就会报 `expected 100 rows, got 20`，整轮全量抓取失败
   （2026-12-01 实机复现并修正：需求列表 2273 条、100 行/页 → 23 页）。伪静态路径里的
@@ -89,6 +100,11 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 - 全量和增量扫描可使用没有分页总数的已验证列表。仅提供按产品查询的 Bug 或需求 API 时，在扫描预算内分产品读取并过滤指派人，日常轮询和翻页仍走网页。
 - 同一类两条读取通道都失败时，本轮返回错误，控制器保留上次成功基线。后续读取仍会使用已验证的 API。
 - 「我的工作」、概览统计和完整详情采用各自的网页口径。写操作继续独立判断路由。
+- 「我的」窗口的 Bug 列表保留已解决的 Bug：它们被指回创建者验证，禅道把它们计入
+  「待处理」数量，列表条数才和概览卡对得上。列表行里没有现成项目名（只有产品/
+  项目编号）时先写「产品 #12」占位，网关再用 API 的产品/项目目录换成真实名称。
+- API 说某类首页为空、网页复核又失败时，通道仍按 API 的空结果继续轮询，复核失败的
+  原因写入应用日志（`API 报告 bug 首页为空，网页复核失败: …`）。
 - API 动作路由不存在或不是 POST-only → 只有该动作改用网页表单；明确拒绝
   （`result=fail` 或 4xx）不会二次提交
 - token 过期（401/403）自动续期一次并重放；网络中断的写操作标记为
@@ -205,8 +221,11 @@ go run ./cmd/zentaoctl -base http://192.168.2.225/biz/ \
     -account 账号 -password 密码
 ```
 
-工具会：登录 → 抓取任务/Bug/需求三个指派列表首页 → 用仓库解析器即时
-解析 → 存原始页面到 `testdata/live/` → 逐项报告 ✓/✗。
+工具会：登录 → 抓取任务/Bug/需求三个指派列表首页（企业版两种伪静态写法逐个抓，
+分别存为 `my-bug.html`、`my-bug-2.html`）与「我的」窗口用的
+`my-work-{task|bug|story}.html` → 用仓库解析器即时解析 → 存原始页面到
+`testdata/live/` → 逐项报告 ✓/✗（解析失败时输出原始错误，应用界面只会显示
+归类后的固定文案）。
 
 可选校验操作表单（默认只抓不提交）：
 
@@ -246,6 +265,13 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 - **写回备注失败（评论表单未找到）**：详情页没有评论表单（权限不足、
   对象不支持或页面结构变化）；先确认该事项在网页端可以评论，再对照
   `zentao/comment.go` 的选择器调整。
+- **某一类一直是 0 条（或数量明显偏多）而界面不报错**：先在禅道网页端打开
+  `/biz/my-work-{task|bug|story}.html`（「我的」窗口读的就是它）核对数量。两者对
+  不上，多半是指派列表的伪静态路径写法与服务端的形参表对不上：看应用日志里有没有
+  `网页复核失败` / `刷新失败`，再跑 `zentaoctl` 确认两种写法各自返回了什么。
+- **「我的」窗口列表提示「网络连接异常或禅道暂时不可用」**：界面文案是按错误
+  类别给的固定文案，禅道网页能打开时更可能是列表页解析失败，真实原因在应用
+  日志的 `我的列表读取失败` 一行里。
 - **附件下载失败**：仅支持详情页里的同源 URL，单文件上限 20 MiB；单个失败
   不中断，run 目录 `events.jsonl` 会记录 `attachment-error`。
 - **UI 自动化测试/截图时窗口「表面」频繁失效**：加载动画期间界面逐帧

@@ -82,7 +82,9 @@ func TestAssignedPagePathsByEdition(t *testing.T) {
 		}{
 			{edition: EditionAuto, want: "index.php?m=my&f=" + objectType + "&browseType=assignedTo&param=0&orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
 			{edition: EditionStandard, want: "index.php?m=my&f=" + objectType + "&browseType=assignedTo&param=0&orderBy=lastEditedDate_desc&recTotal=0&recPerPage=25&pageID=3"},
-			{edition: EditionEnterprise, want: "my-" + objectType + "-type=assignedTo-lastEditedDate_desc-0-25-3.html"},
+			// 企业版伪静态路径按位置传参：browseType、param、orderBy、recTotal、
+			// recPerPage、pageID，不带 key= 前缀。
+			{edition: EditionEnterprise, want: "my-" + objectType + "-assignedTo-0-lastEditedDate_desc-0-25-3.html"},
 		} {
 			t.Run(objectType+"/"+tt.edition, func(t *testing.T) {
 				client.Edition = tt.edition
@@ -98,18 +100,59 @@ func TestAssignedPagePathsByEdition(t *testing.T) {
 	}
 }
 
+// 企业版先试上次成功的写法，没记录时从带 $param 位的那种开始；路径里不能
+// 再出现 key= 前缀（服务端按位置取参，带了会让 browseType 失效）。
+func TestAssignedPageCandidatesRememberWorkingStyle(t *testing.T) {
+	client, err := New("http://example.com/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	candidates := client.assignedPageCandidates("bug", "id_desc", 1, 10)
+	want := []string{"my-bug-assignedTo-0-id_desc-0-10-1.html", "my-bug-assignedTo-id_desc-0-10-1.html"}
+	if len(candidates) != len(want) {
+		t.Fatalf("candidates = %#v, want %v", candidates, want)
+	}
+	for index, candidate := range candidates {
+		if candidate.path != want[index] || candidate.style != assignedPathStyle(index) {
+			t.Fatalf("candidate %d = %#v, want path %q style %d", index, candidate, want[index], index)
+		}
+		if strings.Contains(candidate.path, "=") {
+			t.Fatalf("path %q carries a key= segment that ZenTao parses positionally", candidate.path)
+		}
+	}
+
+	client.preferAssignedPathStyle("bug", assignedPathWithoutParam)
+	candidates = client.assignedPageCandidates("bug", "lastEditedDate_desc", 2, 10)
+	want = []string{"my-bug-assignedTo-lastEditedDate_desc-0-10-2.html", "my-bug-assignedTo-0-lastEditedDate_desc-0-10-2.html"}
+	for index, candidate := range candidates {
+		if candidate.path != want[index] {
+			t.Fatalf("candidate %d after preference = %q, want %q", index, candidate.path, want[index])
+		}
+	}
+	// 别的类别各记各的。
+	if got := client.assignedPagePathOrdered("task", "id_desc", 1, 10); got != "my-task-assignedTo-0-id_desc-0-10-1.html" {
+		t.Fatalf("task path = %q, want the default style", got)
+	}
+
+	client.Edition = EditionStandard
+	if candidates := client.assignedPageCandidates("bug", "id_desc", 1, 10); len(candidates) != 1 || !strings.HasPrefix(candidates[0].path, "index.php?m=my&f=bug") {
+		t.Fatalf("standard candidates = %#v, want the single query form", candidates)
+	}
+}
+
 func TestFetchAssignedPagesUseEnterpriseRoutes(t *testing.T) {
 	tests := []struct {
 		name     string
 		fetch    func(context.Context, *Client) ([]byte, error)
 		wantPath string
 	}{
-		{name: "tasks", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedTasks(ctx) }, wantPath: "/biz/my-task-type=assignedTo-id_desc-0-100-1.html"},
-		{name: "bugs", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedBugs(ctx) }, wantPath: "/biz/my-bug-type=assignedTo-id_desc-0-100-1.html"},
-		{name: "stories", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedStories(ctx) }, wantPath: "/biz/my-story-type=assignedTo-id_desc-0-100-1.html"},
+		{name: "tasks", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedTasks(ctx) }, wantPath: "/biz/my-task-assignedTo-0-id_desc-0-100-1.html"},
+		{name: "bugs", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedBugs(ctx) }, wantPath: "/biz/my-bug-assignedTo-0-id_desc-0-100-1.html"},
+		{name: "stories", fetch: func(ctx context.Context, c *Client) ([]byte, error) { return c.FetchAssignedStories(ctx) }, wantPath: "/biz/my-story-assignedTo-0-id_desc-0-100-1.html"},
 		{name: "ordered page", fetch: func(ctx context.Context, c *Client) ([]byte, error) {
 			return c.FetchAssignedPage(ctx, "task", 2, 20, "openedDate_desc")
-		}, wantPath: "/biz/my-task-type=assignedTo-openedDate_desc-0-20-2.html"},
+		}, wantPath: "/biz/my-task-assignedTo-0-openedDate_desc-0-20-2.html"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,24 +181,31 @@ func TestFetchAssignedPagesUseEnterpriseRoutes(t *testing.T) {
 func TestDetectEdition(t *testing.T) {
 	emptyTasks := readAssignedFixture(t, "assigned_tasks_empty_enterprise.html")
 	loginPage := readAssignedFixture(t, "login.html")
-	enterprisePath := "/biz/my-task-type=assignedTo-id_desc-0-100-1.html"
+	// 企业版两种写法：带 $param 位（禅道 18–22 的签名）与不带（旧版签名）。
+	enterprisePath := "/biz/my-task-assignedTo-0-id_desc-0-100-1.html"
+	enterpriseAltPath := "/biz/my-task-assignedTo-id_desc-0-100-1.html"
 	standardPath := "/biz/index.php?m=my&f=task&browseType=assignedTo&param=0&orderBy=id_desc&recTotal=0&recPerPage=100&pageID=1"
 	tests := []struct {
-		name             string
-		enterpriseBody   string
-		standardBody     string
-		enterpriseStatus int
-		standardStatus   int
-		wantEdition      string
-		wantRequests     []string
-		wantErr          error
+		name              string
+		enterpriseBody    string
+		enterpriseAltBody string
+		standardBody      string
+		enterpriseStatus  int
+		standardStatus    int
+		wantEdition       string
+		wantRequests      []string
+		wantErr           error
 	}{
 		{name: "enterprise empty task page", enterpriseBody: string(emptyTasks), wantEdition: EditionEnterprise, wantRequests: []string{enterprisePath}},
-		{name: "standard fallback", enterpriseBody: enterpriseHomepageShell, standardBody: `<table id="tasktable"><tbody></tbody></table>`, wantEdition: EditionStandard, wantRequests: []string{enterprisePath, standardPath}},
-		{name: "homepage shell is not a task page", enterpriseBody: enterpriseHomepageShell, standardBody: enterpriseHomepageShell, wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
-		{name: "login pages are rejected", enterpriseBody: string(loginPage), standardBody: string(loginPage), wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
-		{name: "malformed pages are rejected", enterpriseBody: `<div zui-create-dtable="not json"></div>`, standardBody: `<html>sensitive-response-marker</html>`, wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
-		{name: "HTTP failures are rejected", enterpriseStatus: http.StatusInternalServerError, standardStatus: http.StatusNotFound, wantRequests: []string{enterprisePath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{
+			name: "enterprise second path style", enterpriseBody: "", enterpriseAltBody: string(emptyTasks),
+			wantEdition: EditionEnterprise, wantRequests: []string{enterprisePath, enterpriseAltPath},
+		},
+		{name: "standard fallback", enterpriseBody: enterpriseHomepageShell, standardBody: `<table id="tasktable"><tbody></tbody></table>`, wantEdition: EditionStandard, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}},
+		{name: "homepage shell is not a task page", enterpriseBody: enterpriseHomepageShell, standardBody: enterpriseHomepageShell, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "login pages are rejected", enterpriseBody: string(loginPage), standardBody: string(loginPage), wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "malformed pages are rejected", enterpriseBody: `<div zui-create-dtable="not json"></div>`, standardBody: `<html>sensitive-response-marker</html>`, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "HTTP failures are rejected", enterpriseStatus: http.StatusInternalServerError, standardStatus: http.StatusNotFound, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -165,21 +215,23 @@ func TestDetectEdition(t *testing.T) {
 				mu.Lock()
 				requests = append(requests, r.URL.RequestURI())
 				mu.Unlock()
+				body, status := "", 0
 				switch r.URL.RequestURI() {
 				case enterprisePath:
-					if tt.enterpriseStatus != 0 {
-						w.WriteHeader(tt.enterpriseStatus)
-					}
-					fmt.Fprint(w, tt.enterpriseBody)
+					body, status = tt.enterpriseBody, tt.enterpriseStatus
+				case enterpriseAltPath:
+					body, status = tt.enterpriseAltBody, tt.enterpriseStatus
 				case standardPath:
-					if tt.standardStatus != 0 {
-						w.WriteHeader(tt.standardStatus)
-					}
-					fmt.Fprint(w, tt.standardBody)
+					body, status = tt.standardBody, tt.standardStatus
 				default:
 					t.Errorf("unexpected request: %s", r.URL.RequestURI())
 					http.NotFound(w, r)
+					return
 				}
+				if status != 0 {
+					w.WriteHeader(status)
+				}
+				fmt.Fprint(w, body)
 			}))
 			defer server.Close()
 			client, err := New(server.URL+"/biz/", "test-user", "test-password")

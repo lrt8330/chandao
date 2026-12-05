@@ -71,6 +71,11 @@ type workbenchRuntime struct {
 	generation   uint64
 	pageRequest  atomic.Uint64
 	myWorkCancel context.CancelFunc
+
+	// lastLogged 让周期性的失败只在内容变化时记一条，否则每轮轮询都会把
+	// 同一条错误写进日志。
+	logOnceMu  sync.Mutex
+	lastLogged map[string]string
 }
 
 func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], selectedKey *core.Signal[string], showWindow func()) *workbenchRuntime {
@@ -160,6 +165,10 @@ func (r *workbenchRuntime) loadDashboardItems(kind domain.ItemType, done func([]
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		items, err := gateway.FetchMyWorkItems(ctx, kind)
 		cancel()
+		if err != nil {
+			// 界面只显示归类后的文案，具体是哪一步解析失败记在这里。
+			r.log.Errorf("我的列表读取失败 类别=%s: %v", kind, err)
+		}
 		r.cx.Post(func() {
 			if r.viewSession.Get() != session {
 				return
@@ -742,6 +751,11 @@ func (r *workbenchRuntime) newSession(account, password string) (*accountSession
 	client.Edition = r.edition
 	var session *accountSession
 	gateway := zentao.OpenGateway(client)
+	// API 说某类首页为空而网页复核又失败时，通道会降级成「该类 0 条」继续
+	// 轮询；原因只在这里留痕，否则界面上看不出任何异常。
+	gateway.SetWebCheckFailureHandler(func(kind domain.ItemType, err error) {
+		r.logChanged("web-check:"+string(kind), "API 报告 %s 首页为空，网页复核失败: %v", kind, err)
+	})
 	var notify messagePopupNotifier = func(changes []domain.Change) {
 		r.cx.Post(func() {
 			// 迟到的变化只属于产生它的会话；账号切换或退出登录后丢弃。
@@ -1361,7 +1375,26 @@ func (r *workbenchRuntime) postError(message string, needsLogin bool) {
 	})
 }
 
+// logChanged 按键记一条日志，内容与上次相同则跳过：轮询类失败每轮都会重复，
+// 日志只需要知道它什么时候开始、什么时候变了。
+func (r *workbenchRuntime) logChanged(key, format string, args ...any) {
+	message := fmt.Sprintf(format, args...)
+	r.logOnceMu.Lock()
+	defer r.logOnceMu.Unlock()
+	if r.lastLogged == nil {
+		r.lastLogged = make(map[string]string)
+	}
+	if r.lastLogged[key] == message {
+		return
+	}
+	r.lastLogged[key] = message
+	r.log.Errorf("%s", message)
+}
+
 func (r *workbenchRuntime) postControllerError(generation uint64, account string, err error) {
+	// 界面只显示归类后的固定文案，具体原因（哪一类、哪一页、什么结构）记进
+	// 应用日志，排障时不必靠猜。
+	r.logChanged("refresh", "刷新失败: %v", err)
 	r.cx.Post(func() {
 		if !r.isCurrent(generation) {
 			return
@@ -1438,6 +1471,7 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 				items, err := gateway.FetchMyWorkItems(fetchCtx, kind)
 				cancel()
 				if err != nil {
+					r.logChanged("my-work:"+string(kind), "我的工作列表读取失败 类别=%s: %v", kind, err)
 					ok = false
 					break
 				}

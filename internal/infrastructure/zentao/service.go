@@ -106,16 +106,28 @@ func (s *Service) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([
 	if err != nil {
 		return nil, serviceError(err)
 	}
+	var items []domain.Item
 	switch kind {
 	case domain.ItemTask:
-		return ParseMyWorkTasks(body, s.client.BaseURL+"my-work-task.html")
+		items, err = ParseMyWorkTasks(body, s.client.BaseURL+"my-work-task.html")
 	case domain.ItemBug:
-		return ParseMyWorkBugs(body, s.client.BaseURL+"my-work-bug.html")
+		items, err = ParseMyWorkBugs(body, s.client.BaseURL+"my-work-bug.html")
 	case domain.ItemStory:
-		return ParseMyWorkStories(body, s.client.BaseURL+"my-work-story.html")
+		items, err = ParseMyWorkStories(body, s.client.BaseURL+"my-work-story.html")
 	default:
 		return nil, fmt.Errorf("invalid my-work item type %q", kind)
 	}
+	if err != nil {
+		// 「我的」窗口只展示首页（服务端默认 20 行）：记录多到要翻页不是失败，
+		// 已解析出的首页条目照常返回。
+		if errors.Is(err, ErrPaginationRequired) {
+			return items, nil
+		}
+		// 与指派列表一致地带上 ErrParse：界面据此提示「解析失败」，而不是把
+		// 页面结构问题兜底成「网络连接异常」。
+		return nil, noteDumpedPage(parseContext(serviceError(err), "parse my-work %s", kind), "my-work-"+string(kind), body)
+	}
+	return items, nil
 }
 
 // FetchMyDashboard loads the native summary blocks from /my.
@@ -140,20 +152,73 @@ func (s *Service) Login(ctx context.Context) error {
 }
 
 func (s *Service) fetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int, orderBy string) ([]domain.Item, int, error) {
-	body, err := s.client.FetchAssignedPage(ctx, string(kind), page, pageSize, orderBy)
+	parse := func(body []byte, pageURL string) ([]domain.Item, error) {
+		return parseUpdatedPage(body, pageURL, string(kind))
+	}
+	result, err := s.fetchAssignedCandidates(ctx, kind, page, pageSize, orderBy, parse)
 	if err != nil {
-		return nil, 0, fmt.Errorf("fetch assigned %s page %d: %w", kind, page, serviceError(err))
+		return nil, 0, err
 	}
-	pageURL := s.client.BaseURL + s.client.assignedPagePathOrdered(string(kind), orderBy, page, pageSize)
-	items, err := parseUpdatedPage(body, pageURL, string(kind))
-	if err != nil && !errors.Is(err, ErrPaginationRequired) {
-		return nil, 0, parseContext(serviceError(err), "parse assigned %s page %d", kind, page)
+	if result.parseErr != nil && !errors.Is(result.parseErr, ErrPaginationRequired) {
+		return nil, 0, parseContext(serviceError(result.parseErr), "parse assigned %s page %d", kind, page)
 	}
-	total, err := AssignedPageTotal(body)
+	total, err := AssignedPageTotal(result.body)
 	if err != nil {
 		return nil, 0, parseContext(serviceError(err), "parse assigned %s total", kind)
 	}
-	return items, total, nil
+	return result.items, total, nil
+}
+
+// assignedPageResult 是一张已选定的列表页及其解析结论。
+type assignedPageResult struct {
+	body    []byte
+	pageURL string
+	items   []domain.Item
+	// parseErr 是解析器对这张页面的结论：nil、ErrPaginationRequired 或「行数
+	// 不足」等正常页面才会给出的信号，由调用方按各自规则处理。
+	parseErr error
+}
+
+// fetchAssignedCandidates 依次请求列表页的候选路径，返回第一张结构正确的
+// 页面及解析结论。
+//
+// 企业版的两种伪静态写法只有一种与服务端的形参表对得上。对不上的那种会把
+// "0" 送进排序字段，服务端出错后输出残缺页甚至空页，解析报的是结构错误，
+// 于是换下一种；所以这里绝不能把「解析失败」当成「该类没有事项」。行数不足、
+// 分页未完是正常页面的信号，不触发换写法。某种写法一旦成功就记住，之后该
+// 类别直接用它，不再多发请求。
+func (s *Service) fetchAssignedCandidates(ctx context.Context, kind domain.ItemType, page, pageSize int, orderBy string, parse assignedPageParser) (assignedPageResult, error) {
+	var firstErr error
+	for _, candidate := range s.client.assignedPageCandidates(string(kind), orderBy, page, pageSize) {
+		body, err := s.client.fetchAssignedPage(ctx, candidate.path)
+		if err != nil {
+			if ctx.Err() != nil {
+				return assignedPageResult{}, ctx.Err()
+			}
+			failure := fmt.Errorf("fetch assigned %s page %d: %w", kind, page, serviceError(err))
+			// 会话失效与响应超限和路径写法无关，换一种也救不回来。
+			if errors.Is(err, ErrSessionExpired) || errors.Is(err, ErrResponseTooLarge) {
+				return assignedPageResult{}, failure
+			}
+			if firstErr == nil {
+				firstErr = failure
+			}
+			continue
+		}
+		s.client.cacheRecTotal(string(kind), body)
+		pageURL := s.client.BaseURL + candidate.path
+		items, parseErr := parse(body, pageURL)
+		if parseErr != nil && errors.Is(parseErr, ErrUnexpectedStructure) {
+			failure := parseContext(serviceError(parseErr), "parse assigned %s page %d", kind, page)
+			if firstErr == nil {
+				firstErr = noteDumpedPage(failure, fmt.Sprintf("assigned-%s-p%d-%s", kind, page, orderBy), body)
+			}
+			continue
+		}
+		s.client.preferAssignedPathStyle(string(kind), candidate.style)
+		return assignedPageResult{body: body, pageURL: pageURL, items: items, parseErr: parseErr}, nil
+	}
+	return assignedPageResult{}, firstErr
 }
 
 // FetchAssignedItemsUpdatedSince 增量抓取 lastEditedDate 晚于 since 的指派
@@ -166,17 +231,19 @@ func (s *Service) FetchAssignedItemsUpdatedSince(ctx context.Context, since time
 	return collectAssigned(ctx, &since, s.fetchAssignedKind)
 }
 
-func (s *Service) fetchPagesSince(ctx context.Context, objectType string, since time.Time) ([]domain.Item, error) {
+func (s *Service) fetchPagesSince(ctx context.Context, kind domain.ItemType, since time.Time) ([]domain.Item, error) {
+	parse := func(body []byte, pageURL string) ([]domain.Item, error) {
+		return parseUpdatedPage(body, pageURL, string(kind))
+	}
 	var all []domain.Item
 	for pageID := 1; pageID <= incrementalPageBudget; pageID++ {
-		body, err := s.client.FetchAssignedPage(ctx, objectType, pageID, serviceRecPerPage, "lastEditedDate_desc")
+		result, err := s.fetchAssignedCandidates(ctx, kind, pageID, serviceRecPerPage, "lastEditedDate_desc", parse)
 		if err != nil {
-			return nil, fmt.Errorf("fetch updated %s page %d: %w", objectType, pageID, serviceError(err))
+			return nil, err
 		}
-		pageURL := s.client.BaseURL + s.client.assignedPagePathOrdered(objectType, "lastEditedDate_desc", pageID, serviceRecPerPage)
-		items, err := parseUpdatedPage(body, pageURL, objectType)
+		items, err := result.items, result.parseErr
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
-			return nil, fmt.Errorf("parse updated %s page %d: %w", objectType, pageID, serviceError(err))
+			return nil, parseContext(serviceError(err), "parse updated %s page %d", kind, pageID)
 		}
 		all = append(all, items...)
 		if len(items) < serviceRecPerPage {
@@ -242,17 +309,20 @@ var assignedKinds = [...]domain.ItemType{domain.ItemTask, domain.ItemBug, domain
 
 func (s *Service) fetchAssignedKind(ctx context.Context, kind domain.ItemType, since *time.Time) ([]domain.Item, error) {
 	if since != nil {
-		return s.fetchPagesSince(ctx, string(kind), *since)
+		return s.fetchPagesSince(ctx, kind, *since)
 	}
+	var parse assignedPageParser
 	switch kind {
 	case domain.ItemTask:
-		return s.fetchPages(ctx, "task", s.client.FetchAssignedTasksPage, ParseAssignedTasks)
+		parse = ParseAssignedTasks
 	case domain.ItemBug:
-		return s.fetchPages(ctx, "bug", s.client.FetchAssignedBugsPage, ParseAssignedBugs)
+		parse = ParseAssignedBugs
 	case domain.ItemStory:
-		return s.fetchPages(ctx, "story", s.client.FetchAssignedStoriesPage, ParseAssignedStories)
+		parse = ParseAssignedStories
+	default:
+		return nil, fmt.Errorf("invalid item type %q", kind)
 	}
-	return nil, fmt.Errorf("invalid item type %q", kind)
+	return s.fetchPages(ctx, kind, parse)
 }
 
 func collectAssigned(ctx context.Context, since *time.Time, fetch func(context.Context, domain.ItemType, *time.Time) ([]domain.Item, error)) ([]domain.Item, error) {
@@ -285,13 +355,8 @@ func collectAssigned(ctx context.Context, since *time.Time, fetch func(context.C
 
 type assignedPageParser func([]byte, string) ([]domain.Item, error)
 
-func (s *Service) fetchPages(
-	ctx context.Context,
-	objectType string,
-	fetch func(context.Context, int, int) ([]byte, error),
-	parse assignedPageParser,
-) ([]domain.Item, error) {
-	return s.fetchPagesSized(ctx, objectType, fetch, parse, serviceRecPerPage, true)
+func (s *Service) fetchPages(ctx context.Context, kind domain.ItemType, parse assignedPageParser) ([]domain.Item, error) {
+	return s.fetchPagesSized(ctx, kind, parse, serviceRecPerPage, true)
 }
 
 // fetchPagesSized 按 perPage 翻页。服务端不一定按请求的 recPerPage 渲染整页：
@@ -303,25 +368,23 @@ func (s *Service) fetchPages(
 // 避免 100→20→15→12 这样一路试探。
 func (s *Service) fetchPagesSized(
 	ctx context.Context,
-	objectType string,
-	fetch func(context.Context, int, int) ([]byte, error),
+	kind domain.ItemType,
 	parse assignedPageParser,
 	perPage int,
 	allowAdapt bool,
 ) ([]domain.Item, error) {
 	var all []domain.Item
 	for pageID := 1; pageID <= maxServicePages; pageID++ {
-		body, err := fetch(ctx, pageID, perPage)
+		result, err := s.fetchAssignedCandidates(ctx, kind, pageID, perPage, "id_desc", parse)
 		if err != nil {
-			return nil, fmt.Errorf("fetch assigned %s page %d: %w", objectType, pageID, serviceError(err))
+			return nil, err
 		}
-		pageURL := s.client.BaseURL + s.client.assignedPagePath(objectType, pageID, perPage)
-		items, err := parse(body, pageURL)
+		items, err := result.items, result.parseErr
 		if retry, ok := adaptivePageSize(err, perPage, allowAdapt); ok {
-			return s.fetchPagesSized(ctx, objectType, fetch, parse, retry, false)
+			return s.fetchPagesSized(ctx, kind, parse, retry, false)
 		}
 		if err != nil && !errors.Is(err, ErrPaginationRequired) {
-			return nil, parseContext(serviceError(err), "parse assigned %s page %d", objectType, pageID)
+			return nil, parseContext(serviceError(err), "parse assigned %s page %d", kind, pageID)
 		}
 		all = append(all, items...)
 		if len(all) > maxServiceItems {
@@ -331,10 +394,10 @@ func (s *Service) fetchPagesSized(
 			return all, nil
 		}
 		if pageID == maxServicePages {
-			return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, objectType)
+			return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, kind)
 		}
 	}
-	return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, objectType)
+	return nil, fmt.Errorf("%w: assigned %s", ErrPageLimitExceeded, kind)
 }
 
 // adaptivePageSize 判断「整页没渲染满」是不是服务端换了页大小：只有请求的

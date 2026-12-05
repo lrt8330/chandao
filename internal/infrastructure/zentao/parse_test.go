@@ -811,23 +811,27 @@ func TestParseAssignedRejectsUnknownStructure(t *testing.T) {
 	}
 }
 
-func TestParseAssignedBugsLegacyWithoutStatusReturnsClearError(t *testing.T) {
+// 企业版「我的 Bug」列表不显示状态列：有行时按行内线索推断，空表就是空列表。
+func TestParseAssignedBugsLegacyWithoutStatusInfersStatus(t *testing.T) {
 	body := []byte(`<table><thead><tr><th>Bug ID</th><th>Bug 标题</th><th>项目</th></tr></thead>
 <tbody><tr><td>801</td><td><a href="/biz/bug-view-801.html">缺少状态的示例 Bug</a></td><td>示例项目</td></tr></tbody></table>`)
 	items, err := ParseAssignedBugs(body, assignedBugsPageURL)
-	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "status") {
-		t.Fatalf("items = %#v, error = %v, want a clear missing-status error", items, err)
+	if err != nil {
+		t.Fatalf("ParseAssignedBugs: %v", err)
 	}
-	if items != nil {
-		t.Fatalf("items = %#v, want nil", items)
+	if len(items) != 1 || items[0].Status != "active" {
+		t.Fatalf("items = %#v, want one active bug", items)
 	}
 }
 
-func TestParseAssignedBugsEmptyLegacyTableWithoutStatusReturnsClearError(t *testing.T) {
+func TestParseAssignedBugsEmptyLegacyTableWithoutStatusIsEmpty(t *testing.T) {
 	body := []byte(`<table><thead><tr><th>Bug ID</th><th>Bug 标题</th><th>项目</th></tr></thead><tbody></tbody></table>`)
 	items, err := ParseAssignedBugs(body, assignedBugsPageURL)
-	if err == nil || !strings.Contains(strings.ToLower(err.Error()), "status") {
-		t.Fatalf("items = %#v, error = %v, want a clear missing-status error", items, err)
+	if err != nil {
+		t.Fatalf("ParseAssignedBugs: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("items = %#v, want empty", items)
 	}
 }
 
@@ -883,7 +887,6 @@ func TestParseAssignedTasksRejectsMissingFields(t *testing.T) {
 		{name: "title", remove: `<td class="c-name"><a href="/biz/task-view-601.html">示例任务</a></td>`},
 		{name: "project", remove: `<td class="c-project">示例项目</td>`},
 		{name: "status", remove: `<td class="c-status">wait</td>`},
-		{name: "updated date", remove: `<td class="c-lastEditedDate">2026-11-27</td>`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -896,6 +899,21 @@ func TestParseAssignedTasksRejectsMissingFields(t *testing.T) {
 				t.Fatalf("items = %#v, want nil for missing %s", items, tt.name)
 			}
 		})
+	}
+}
+
+// 企业版「我的任务」列表没有「最后编辑」列：缺更新时间只留空，不能整页失败。
+func TestParseAssignedTasksAllowsMissingUpdated(t *testing.T) {
+	const body = `<table id="tasktable"><tbody>
+<tr data-id="601"><td class="c-name"><a href="/biz/task-view-601.html">示例任务</a></td>
+<td class="c-status">wait</td><td class="c-project">示例项目</td></tr>
+</tbody></table>`
+	items, err := ParseAssignedTasks([]byte(body), assignedTasksPageURL)
+	if err != nil {
+		t.Fatalf("ParseAssignedTasks: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "601" || items[0].UpdatedAt != "" {
+		t.Fatalf("items = %#v, want one row with empty updated time", items)
 	}
 }
 
@@ -1000,5 +1018,137 @@ func TestParseMyWorkTasksWithoutUpdatedColumn(t *testing.T) {
 	item := items[0]
 	if item.ID != "13236" || item.Title != "示例待处理任务" || item.Project != "示例项目" || item.Status != "wait" || item.UpdatedAt != "" {
 		t.Fatalf("item = %#v", item)
+	}
+}
+
+// 企业版「我的 Bug」列表没有状态列：不能整页失败，已解决待验证的行靠
+// 「关闭/激活」操作识别，其余按激活处理。
+func TestParseMyWorkBugsWithoutStatusColumn(t *testing.T) {
+	const body = `<table class="table has-sort-head table-fixed" id='bugList'>
+<thead><tr>
+<th class="c-id">ID</th><th class='c-severity'>级别</th><th class='c-pri'>P</th><th class='c-confirm'>确认</th>
+<th>Bug标题</th><th class='c-product'>所属产品</th><th class='c-type'>类型</th>
+<th class='c-user'>创建</th><th class='c-date text-center'>截止</th><th class='c-user'>解决</th>
+<th class='c-resolution'>方案</th><th class='c-actions-5'>操作</th>
+</tr></thead><tbody>
+<tr>
+<td class="c-id">74101</td><td><span class='label-severity' data-severity='3'></span></td>
+<td><span class='label-pri label-pri-3'>3</span></td><td class="text-center"><span class='unconfirmed'>否</span></td>
+<td class='text-left nobr'><a href='/biz/bug-view-74101.html'>待解决的 Bug</a></td>
+<td class='text-left nobr'><a href='/biz/product-browse-35.html'>智慧停车云平台</a></td>
+<td title="代码错误">代码错误</td><td>刘梦迪</td><td class="text-center"></td><td></td><td></td>
+<td class='c-actions'><a href='/biz/bug-confirmBug-74101.html?onlybody=yes'>确认</a><a href='/biz/bug-resolve-74101.html?onlybody=yes'>解决</a></td>
+</tr>
+<tr>
+<td class="c-id">74102</td><td><span class='label-severity' data-severity='3'></span></td>
+<td><span class='label-pri label-pri-3'>3</span></td><td class="text-center"><span class='confirmed' title='是'>是</span></td>
+<td class='text-left nobr'><a href='/biz/bug-view-74102.html'>待我验证的 Bug</a></td>
+<td class='text-left nobr'><a href='/biz/product-browse-35.html'>智慧停车云平台</a></td>
+<td title="代码错误">代码错误</td><td>刘梦迪</td><td class="text-center"></td><td>张三</td><td>已解决</td>
+<td class='c-actions'><a href='/biz/bug-close-74102.html?onlybody=yes'>关闭</a><a href='/biz/bug-activate-74102.html?onlybody=yes'>激活</a></td>
+</tr>
+</tbody></table>`
+	items, err := ParseMyWorkBugs([]byte(body), "http://zentao.example/biz/my-work-bug.html")
+	if err != nil {
+		t.Fatalf("ParseMyWorkBugs: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("items = %d, want 2", len(items))
+	}
+	if items[0].Status != "active" || items[0].Project != "智慧停车云平台" || items[0].UpdatedAt != "" {
+		t.Fatalf("active row = %#v", items[0])
+	}
+	if items[1].Status != "resolved" {
+		t.Fatalf("resolved row = %#v, want resolved status", items[1])
+	}
+}
+
+// 部分版本的 Bug 列表行只带产品/项目编号、没有名称字段：不能因此丢行，
+// 先用行里的名称，再用编号占位，最后记为未知项目。
+func TestParseDtableFallsBackToProductAndProjectIDs(t *testing.T) {
+	body := []byte(dtableAssignedPage(6, 20,
+		`{"id":1,"title":"带名称","status":"active","productName":"示例产品","product":9}`,
+		`{"id":2,"title":"只有产品编号","status":"active","product":12}`,
+		`{"id":3,"title":"只有项目编号","status":"resolved","project":"7"}`,
+		`{"id":4,"title":"什么都没有","status":"active","product":0}`,
+		`{"id":5,"title":"字段本身就是名称","status":"active","product":"智慧停车"}`,
+		`{"id":6,"title":"字段是带名称的对象","status":"active","execution":{"id":5,"name":"执行一"}}`,
+	))
+	got, err := ParseMyWorkBugs(body, "https://zentao.example.invalid/biz/my-work-bug.html")
+	if err != nil {
+		t.Fatalf("ParseMyWorkBugs: %v", err)
+	}
+	want := []string{"示例产品", "产品 #12", "项目 #7", "未知项目", "智慧停车", "执行一"}
+	projects := make([]string, 0, len(got))
+	for _, item := range got {
+		projects = append(projects, item.Project)
+	}
+	if !reflect.DeepEqual(projects, want) {
+		t.Fatalf("projects = %v, want %v", projects, want)
+	}
+}
+
+// dtable 配置是 JS 对象字面量，列定义等处也可能出现 "data": [：第一个匹配
+// 不一定是数据行，要找每行都带编号的那个数组。
+func TestParseDtableSkipsDecoyDataArray(t *testing.T) {
+	config := `{"cols":[{"name":"actions","data":[{"text":"编辑"}]},{"name":"id"}],` +
+		`"data":[{"id":7,"title":"真正的行","status":"active","productName":"示例产品"}],` +
+		`"recTotal":1,"recPerPage":20}`
+	body := []byte(`<div zui-create-dtable="` + html.EscapeString(config) + `"></div>`)
+	got, err := ParseMyWorkBugs(body, "https://zentao.example.invalid/biz/my-work-bug.html")
+	if err != nil {
+		t.Fatalf("ParseMyWorkBugs: %v", err)
+	}
+	if len(got) != 1 || got[0].ID != "7" {
+		t.Fatalf("items = %#v, want only bug:7", got)
+	}
+}
+
+// 行缺编号、缺标题、缺项目都是页面结构与预期不符：要带解析标记，界面才会
+// 提示「解析失败」而不是「网络连接异常」。
+func TestParseRowErrorsAreClassifiedAsParseFailures(t *testing.T) {
+	pageURL := "https://zentao.example.invalid/biz/my-work-bug.html"
+	tests := []struct {
+		name string
+		body string
+	}{
+		{name: "dtable row without id", body: dtableAssignedPage(1, 20, `{"title":"没有编号的行","status":"active"}`)},
+		{name: "dtable row without title", body: dtableAssignedPage(1, 20, `{"id":5,"status":"active","productName":"示例产品"}`)},
+		{
+			name: "html row without project",
+			body: `<input id="recTotal" value="1"><input id="recPerPage" value="20"><table id="bugList"><tbody>` +
+				`<tr data-id="9"><td class="c-title"><a href="/biz/bug-view-9.html">缺少项目的 Bug</a></td><td class="c-status">active</td></tr>` +
+				`</tbody></table>`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, parse := range []assignedPageParser{ParseAssignedBugs, ParseMyWorkBugs} {
+				items, err := parse([]byte(tt.body), pageURL)
+				if err == nil || !errors.Is(err, ErrUnexpectedStructure) {
+					t.Fatalf("parse %s = %#v, %v, want a structure error", tt.name, items, err)
+				}
+			}
+		})
+	}
+}
+
+// 「我的 Bug」保留已解决的 Bug：它们被指回创建者验证，禅道把它们计入
+// 「待处理」数量；指派列表仍只留未完结的。
+func TestParseMyWorkBugsKeepsResolvedBugs(t *testing.T) {
+	body := []byte(dtableAssignedPage(2, 20,
+		`{"id":1,"title":"活跃 Bug","status":"active","productName":"示例产品","lastEditedDate":"2026-12-04 17:27:11"}`,
+		`{"id":2,"title":"待我验证","status":"resolved","productName":"示例产品","lastEditedDate":"2026-12-04 18:00:00"}`,
+	))
+	pageURL := "https://zentao.example.invalid/biz/my-work-bug.html"
+	got, err := ParseMyWorkBugs(body, pageURL)
+	if err != nil {
+		t.Fatalf("ParseMyWorkBugs: %v", err)
+	}
+	if len(got) != 2 || got[0].Status != "active" || got[1].Status != "resolved" {
+		t.Fatalf("my-work bugs = %#v, want both statuses", got)
+	}
+	if assigned, err := ParseAssignedBugs(body, pageURL); err != nil || len(assigned) != 1 || assigned[0].ID != "1" {
+		t.Fatalf("assigned bugs = %#v, %v, want only the active one", assigned, err)
 	}
 }

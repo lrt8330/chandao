@@ -34,11 +34,21 @@ type Gateway struct {
 	mu         sync.Mutex
 	endpoints  map[domain.ItemType]apiEndpoint
 	apiActions map[string]bool
+
+	// onWebCheckFailure 收集「API 说首页为空、网页复核又失败」这类被降级
+	// 吞掉的错误：不记下来，界面只会看到该类别一直是 0 条。
+	onWebCheckFailure func(domain.ItemType, error)
 }
 
 // OpenGateway 构造通道。调用 Login 前尚未探测通道。
 func OpenGateway(client *Client) *Gateway {
 	return &Gateway{web: NewService(client), api: newAPIClient(client)}
+}
+
+// SetWebCheckFailureHandler 设置网页复核失败的记录回调（运行时接到应用日志），
+// 须在 Login 之前调用。
+func (g *Gateway) SetWebCheckFailureHandler(handler func(domain.ItemType, error)) {
+	g.onWebCheckFailure = handler
 }
 
 // Mode 返回本次会话探测到的指派分页通道；探测完成前为空串。
@@ -91,12 +101,20 @@ func (g *Gateway) endpoint(kind domain.ItemType) apiEndpoint {
 
 func (g *Gateway) FetchAssignedItems(ctx context.Context) ([]domain.Item, error) {
 	items, err := collectAssigned(ctx, nil, g.fetchAssignedKind)
-	return items, serviceError(err)
+	if err != nil {
+		return nil, serviceError(err)
+	}
+	g.resolvePlaceholderProjects(ctx, items)
+	return items, nil
 }
 
 func (g *Gateway) FetchAssignedItemsUpdatedSince(ctx context.Context, since time.Time) ([]domain.Item, error) {
 	items, err := collectAssigned(ctx, &since, g.fetchAssignedKind)
-	return items, serviceError(err)
+	if err != nil {
+		return nil, serviceError(err)
+	}
+	g.resolvePlaceholderProjects(ctx, items)
+	return items, nil
 }
 
 func (g *Gateway) fetchAssignedKind(ctx context.Context, kind domain.ItemType, since *time.Time) ([]domain.Item, error) {
@@ -109,6 +127,12 @@ func (g *Gateway) fetchAssignedKind(ctx context.Context, kind domain.ItemType, s
 		if err == nil {
 			if since == nil {
 				rows = slices.DeleteFunc(rows, func(item domain.Item) bool { return domain.Finished(item.Status) })
+				// 全量结果为空时用网页复核一次：按产品扫描的接口可能一条都匹配
+				// 不上当前账号，而网页列表里是有的——不复核就会出现「按类型筛选
+				// 看得见、全部列表和搜索里没有」。
+				if len(rows) == 0 && g.webHasAssigned(ctx, kind) {
+					return g.web.fetchAssignedKind(ctx, kind, nil)
+				}
 			}
 			return rows, nil
 		}
@@ -125,6 +149,19 @@ func (g *Gateway) fetchAssignedKind(ctx context.Context, kind domain.ItemType, s
 	return g.web.fetchAssignedKind(ctx, kind, since)
 }
 
+// webHasAssigned 用网页指派列表的第一页判断当前账号在该类别下是否有记录。
+// 复核失败不影响调用方已有的结论，但原因要留痕。
+func (g *Gateway) webHasAssigned(ctx context.Context, kind domain.ItemType) bool {
+	_, total, err := g.web.fetchAssignedPage(ctx, kind, 1, 1, "id_desc")
+	if err != nil {
+		if g.onWebCheckFailure != nil && !errors.Is(err, ErrSessionExpired) {
+			g.onWebCheckFailure(kind, err)
+		}
+		return false
+	}
+	return total > 0
+}
+
 // FetchRecentItems keeps polling bounded to the newest records per type.
 func (g *Gateway) FetchRecentItems(ctx context.Context, limit int) (application.RecentItems, error) {
 	result := application.RecentItems{Totals: make(map[domain.ItemType]int)}
@@ -136,6 +173,7 @@ func (g *Gateway) FetchRecentItems(ctx context.Context, limit int) (application.
 		result.Items = append(result.Items, page.Items...)
 		result.Totals[kind] = page.Total
 	}
+	g.resolvePlaceholderProjects(ctx, result.Items)
 	return result, nil
 }
 
@@ -145,6 +183,14 @@ func (g *Gateway) FetchAssignedPage(ctx context.Context, kind domain.ItemType, p
 	if page <= 0 || pageSize <= 0 || pageSize > 100 {
 		return application.ItemPage{}, fmt.Errorf("invalid page request: page=%d size=%d", page, pageSize)
 	}
+	result, err := g.fetchAssignedPage(ctx, kind, page, pageSize)
+	if err == nil {
+		g.resolvePlaceholderProjects(ctx, result.Items)
+	}
+	return result, err
+}
+
+func (g *Gateway) fetchAssignedPage(ctx context.Context, kind domain.ItemType, page, pageSize int) (application.ItemPage, error) {
 	if kind != "" {
 		return g.readPage(ctx, kind, page, pageSize, "id_desc")
 	}
@@ -194,7 +240,10 @@ func pageAcrossTypes(totals map[domain.ItemType]int, page, pageSize int, fetch f
 }
 
 func (g *Gateway) readPage(ctx context.Context, kind domain.ItemType, page, pageSize int, order string) (application.ItemPage, error) {
-	if endpoint := g.endpoint(kind); endpoint.paged {
+	// 按产品扫描的端点只认单个产品：单页读取会把 total 和条目都限死在第一个
+	// 产品上（需求会出现「总数 1 条」）。这种端点只用于全量扫描，单页改走网页
+	// 的指派列表，语义和总数才对得上。
+	if endpoint := g.endpoint(kind); endpoint.paged && !endpoint.byProduct {
 		items, total, err := g.api.fetchPage(ctx, kind, endpoint, page, pageSize, order)
 		if err == nil {
 			if total > 0 || page > 1 {
@@ -205,6 +254,11 @@ func (g *Gateway) readPage(ctx context.Context, kind domain.ItemType, page, page
 			webItems, webTotal, webErr := g.web.fetchAssignedPage(ctx, kind, page, pageSize, order)
 			if webErr == nil && webTotal > 0 {
 				return application.ItemPage{Items: webItems, Total: webTotal, Page: page, PageSize: pageSize}, nil
+			}
+			// 复核失败时仍以 API 为准（否则网页的结构问题会拖垮整轮轮询），
+			// 但必须留痕：这里一吞，界面上就只剩「该类别 0 条」。
+			if webErr != nil && g.onWebCheckFailure != nil {
+				g.onWebCheckFailure(kind, webErr)
 			}
 			return application.ItemPage{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 		}
@@ -238,7 +292,39 @@ func (g *Gateway) FetchMyDashboard(ctx context.Context) (domain.MyDashboard, err
 
 // FetchMyWorkItems reads one clickable /my-work list.
 func (g *Gateway) FetchMyWorkItems(ctx context.Context, kind domain.ItemType) ([]domain.Item, error) {
-	return g.web.FetchMyWorkItems(ctx, kind)
+	items, err := g.web.FetchMyWorkItems(ctx, kind)
+	if err != nil {
+		return nil, err
+	}
+	g.resolvePlaceholderProjects(ctx, items)
+	return items, nil
+}
+
+// resolvePlaceholderProjects 把网页列表解析器留下的「产品 #12」这类占位换成
+// 目录里的真实名称。目录拿不到就保留占位，事项照常展示，不影响本轮结果。
+func (g *Gateway) resolvePlaceholderProjects(ctx context.Context, items []domain.Item) {
+	need := make(map[string]bool)
+	for _, item := range items {
+		if label, _, ok := parseProjectPlaceholder(item.Project); ok {
+			need[label] = true
+		}
+	}
+	if len(need) == 0 {
+		return
+	}
+	names, err := g.api.directoryNames(ctx, need["产品"], need["项目"])
+	if err != nil {
+		return
+	}
+	for index := range items {
+		label, id, ok := parseProjectPlaceholder(items[index].Project)
+		if !ok {
+			continue
+		}
+		if name := names[label][id]; name != "" {
+			items[index].Project = name
+		}
+	}
 }
 
 // FetchItemDetail always uses the authenticated web detail page.

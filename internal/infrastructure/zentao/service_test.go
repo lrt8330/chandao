@@ -21,16 +21,20 @@ import (
 func TestServiceLoginDetectsEditionOnce(t *testing.T) {
 	emptyTasks := readAssignedFixture(t, "assigned_tasks_empty_enterprise.html")
 	tests := []struct {
-		name           string
-		edition        string
-		enterpriseBody string
-		standardBody   string
-		wantEdition    string
-		wantEnterprise int32
-		wantStandard   int32
+		name              string
+		edition           string
+		enterpriseBody    string
+		enterpriseAltBody string
+		standardBody      string
+		wantEdition       string
+		wantEnterprise    int32
+		wantStandard      int32
 	}{
 		{name: "auto enterprise", edition: EditionAuto, enterpriseBody: string(emptyTasks), wantEdition: EditionEnterprise, wantEnterprise: 1},
-		{name: "auto standard fallback", edition: EditionAuto, enterpriseBody: enterpriseHomepageShell, standardBody: serviceAssignedPage("task", 0), wantEdition: EditionStandard, wantEnterprise: 1, wantStandard: 1},
+		// 第一种写法只返回首页壳、第二种能解析出任务页：仍判为企业版。
+		{name: "auto enterprise via second path style", edition: EditionAuto, enterpriseBody: enterpriseHomepageShell, enterpriseAltBody: string(emptyTasks), wantEdition: EditionEnterprise, wantEnterprise: 2},
+		// 两种写法都认不出任务列表，才轮到普通版的 query 形态。
+		{name: "auto standard fallback", edition: EditionAuto, enterpriseBody: enterpriseHomepageShell, standardBody: serviceAssignedPage("task", 0), wantEdition: EditionStandard, wantEnterprise: 2, wantStandard: 1},
 		{name: "manual enterprise skips detection", edition: EditionEnterprise, wantEdition: EditionEnterprise},
 		{name: "manual standard skips detection", edition: EditionStandard, wantEdition: EditionStandard},
 	}
@@ -52,6 +56,10 @@ func TestServiceLoginDetectsEditionOnce(t *testing.T) {
 					}
 					if cookie, err := r.Cookie("zentaosid"); err != nil || cookie.Value != "test-session" {
 						t.Errorf("detection cookie = %v, %v", cookie, err)
+					}
+					if isEnterpriseAltAssignedRequest(r, "task") {
+						fmt.Fprint(w, tt.enterpriseAltBody)
+						return
 					}
 					fmt.Fprint(w, tt.enterpriseBody)
 				case isServiceAssignedRequest(r, "task"):
@@ -88,7 +96,7 @@ func TestServiceLoginDetectsEditionOnce(t *testing.T) {
 
 func TestServiceFetchAssignedPageUsesEnterpriseURL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		want := "/biz/my-task-type=assignedTo-id_desc-0-10-1.html"
+		want := "/biz/my-task-assignedTo-0-id_desc-0-10-1.html"
 		if r.URL.RequestURI() != want {
 			t.Errorf("request = %q, want %q", r.URL.RequestURI(), want)
 		}
@@ -393,16 +401,19 @@ func TestServiceStopsAfterMaximumPageCount(t *testing.T) {
 }
 
 func TestFetchPagesRejectsOversizedSnapshot(t *testing.T) {
-	client, err := New("https://zentao.example.invalid/biz/", "tester", "secret")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "page")
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "tester", "secret")
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 	service := NewService(client)
-	fetch := func(context.Context, int, int) ([]byte, error) { return []byte("page"), nil }
 	parse := func([]byte, string) ([]domain.Item, error) {
 		return make([]domain.Item, maxServiceItems+1), nil
 	}
-	if _, err := service.fetchPages(context.Background(), "task", fetch, parse); !errors.Is(err, ErrSnapshotTooLarge) {
+	if _, err := service.fetchPages(context.Background(), domain.ItemTask, parse); !errors.Is(err, ErrSnapshotTooLarge) {
 		t.Fatalf("fetchPages() error = %v, want ErrSnapshotTooLarge", err)
 	}
 }
@@ -600,12 +611,18 @@ func TestRefreshFallsBackWhenStoryIncrementExceedsBudget(t *testing.T) {
 	}
 }
 
-// isEnterpriseAssignedRequest 匹配企业版伪静态指派列表路径
-// （/biz/my-task-type=assignedTo-id_desc-0-100-1.html）。企业版必须走这个
-// 形态：query 形态会让服务端丢掉 recPerPage。
+// isEnterpriseAssignedRequest 匹配企业版伪静态指派列表路径。禅道按位置读取
+// 路径参数（/biz/my-task-assignedTo-0-id_desc-0-100-1.html），不能带 key= 前缀；
+// 企业版必须走伪静态形态：query 形态会让服务端丢掉 recPerPage。
 func isEnterpriseAssignedRequest(r *http.Request, method string) bool {
-	return strings.HasPrefix(r.URL.Path, "/biz/my-"+method+"-type=assignedTo-") &&
+	return strings.HasPrefix(r.URL.Path, "/biz/my-"+method+"-assignedTo-") &&
 		strings.HasSuffix(r.URL.Path, ".html")
+}
+
+// isEnterpriseAltAssignedRequest 匹配不带 $param 位的另一种企业版写法
+// （/biz/my-task-assignedTo-id_desc-0-100-1.html）。
+func isEnterpriseAltAssignedRequest(r *http.Request, method string) bool {
+	return strings.HasPrefix(r.URL.Path, "/biz/my-"+method+"-assignedTo-id_desc-")
 }
 
 func isServiceAssignedRequest(r *http.Request, method string) bool {
@@ -669,5 +686,161 @@ func TestServiceMapsActionSessionExpiryForController(t *testing.T) {
 	err = NewService(client).RunItemAction(context.Background(), domain.ItemTask, "108", "start")
 	if !errors.Is(err, application.ErrSessionExpired) {
 		t.Fatalf("RunItemAction error = %v, want application session expiry", err)
+	}
+}
+
+// 企业版伪静态路径有两种写法：第一种只拿到服务端出错后的空页（参数错位时
+// 服务端把 "0" 当排序字段）就换第二种；成功后记住，之后该类别直接用第二种。
+func TestServiceEnterpriseFallsBackToSecondPathStyle(t *testing.T) {
+	var mu sync.Mutex
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests = append(requests, r.URL.Path)
+		mu.Unlock()
+		if isEnterpriseAltAssignedRequest(r, "bug") {
+			fmt.Fprint(w, serviceAssignedPage("bug", 1, serviceTestItem{"312124", "登录超时", "active"}))
+			return
+		}
+		if !isEnterpriseAssignedRequest(r, "bug") {
+			t.Errorf("unexpected request: %s", r.URL.String())
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	service := NewService(client)
+	for round := 0; round < 2; round++ {
+		items, total, err := service.fetchAssignedPage(context.Background(), domain.ItemBug, 1, 10, "id_desc")
+		if err != nil || total != 1 || len(items) != 1 || items[0].ID != "312124" {
+			t.Fatalf("round %d: fetchAssignedPage = %#v, %d, %v", round, items, total, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{
+		"/biz/my-bug-assignedTo-0-id_desc-0-10-1.html",
+		"/biz/my-bug-assignedTo-id_desc-0-10-1.html",
+		"/biz/my-bug-assignedTo-id_desc-0-10-1.html",
+	}
+	if !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requests = %v, want %v", requests, want)
+	}
+}
+
+// 两种写法都给不出结构正确的页面时如实报错，不能当成「该类没有事项」。
+func TestServiceEnterpriseReportsWhenNoPathStyleWorks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "")
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	items, total, err := NewService(client).fetchAssignedPage(context.Background(), domain.ItemBug, 1, 10, "id_desc")
+	if items != nil || total != 0 || !errors.Is(err, ErrUnexpectedStructure) {
+		t.Fatalf("fetchAssignedPage = %#v, %d, %v, want a structure error", items, total, err)
+	}
+}
+
+// 行数不足是正常页面（服务端页大小不同）的信号，不是写法不匹配：不能因此
+// 去换另一种写法，交给调用方按页大小重翻。
+func TestServiceEnterpriseKeepsIncompletePageOffStyleFallback(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if !isEnterpriseAssignedRequest(r, "story") || isEnterpriseAltAssignedRequest(r, "story") {
+			t.Errorf("unexpected request: %s", r.URL.String())
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, serviceAssignedPage("story", 100, serviceTestItems(1, 20, "active")...))
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	_, _, err = NewService(client).fetchAssignedPage(context.Background(), domain.ItemStory, 1, 100, "id_desc")
+	if !errors.Is(err, ErrIncompletePage) {
+		t.Fatalf("fetchAssignedPage error = %v, want ErrIncompletePage", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests = %d, want 1 (no second path style)", requests.Load())
+	}
+}
+
+// 会话失效与写法无关：不能靠换写法重试，直接报会话过期让上层重新登录。
+func TestServiceEnterpriseSessionExpirySkipsOtherPathStyle(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		fmt.Fprint(w, legacyLoginRedirect)
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	_, _, err = NewService(client).fetchAssignedPage(context.Background(), domain.ItemBug, 1, 10, "id_desc")
+	if !errors.Is(err, application.ErrSessionExpired) {
+		t.Fatalf("fetchAssignedPage error = %v, want ErrSessionExpired", err)
+	}
+	if requests.Load() != 1 {
+		t.Fatalf("requests = %d, want 1 (no retry on session expiry)", requests.Load())
+	}
+}
+
+// 「我的」列表解析失败要带上解析标记：界面才会提示「解析失败」，而不是把它
+// 兜底成「网络连接异常」。
+func TestServiceMyWorkParseFailureIsClassifiedAsParseFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `<div zui-create-dtable="{&quot;data&quot;:[{&quot;title&quot;:&quot;没有编号的行&quot;}],&quot;recTotal&quot;:1,&quot;recPerPage&quot;:20}"></div>`)
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := NewService(client).FetchMyWorkItems(context.Background(), domain.ItemBug)
+	if err == nil || !errors.Is(err, ErrParse) || !errors.Is(err, ErrUnexpectedStructure) {
+		t.Fatalf("FetchMyWorkItems = %#v, %v, want a parse failure", items, err)
+	}
+}
+
+// 「我的」列表只展示首页：记录超过一页时返回首页条目，而不是把分页信号当失败。
+// 同时覆盖企业版 Bug 列表没有状态列的真实结构。
+func TestServiceMyWorkItemsReturnFirstPageWhenPaged(t *testing.T) {
+	var rows strings.Builder
+	for i := 1; i <= 20; i++ {
+		fmt.Fprintf(&rows, `<tr><td class="c-id">%d</td><td><a href="/biz/bug-view-%d.html">Bug %d</a></td><td class="c-product">示例产品</td></tr>`, i, i, i)
+	}
+	page := `<table id="bugList"><thead><tr><th class="c-id">ID</th><th>Bug标题</th><th class="c-product">所属产品</th></tr></thead><tbody>` +
+		rows.String() + `</tbody></table><input id="recTotal" value="21"><input id="recPerPage" value="20">`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, page)
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "test-user", "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := NewService(client).FetchMyWorkItems(context.Background(), domain.ItemBug)
+	if err != nil {
+		t.Fatalf("FetchMyWorkItems: %v", err)
+	}
+	if len(items) != 20 {
+		t.Fatalf("items = %d, want the first page of 20", len(items))
+	}
+	if items[0].Status != "active" {
+		t.Fatalf("status = %q, want inferred active", items[0].Status)
 	}
 }

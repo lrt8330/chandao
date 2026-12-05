@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -557,5 +558,138 @@ func TestGatewayFallsBackToWebWhenTaskAPIIsEmpty(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("task:9 missing from recent items: %#v", result.Items)
+	}
+}
+
+// 任务 API 是可分页端点但报首页为空、网页复核又失败时，通道仍按 API 的空
+// 结果继续（不让网页的结构问题拖垮轮询），但复核失败的原因必须交出来——
+// 否则界面上只剩「该类别 0 条」，查不出所以然。
+func TestGatewayReportsSwallowedWebCheckFailure(t *testing.T) {
+	var mu sync.Mutex
+	var reported []error
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case isRefreshRandomRequest(r):
+			fmt.Fprint(w, "123456")
+		case isLoginRequest(r):
+			fmt.Fprint(w, `{"result":"success"}`)
+		case r.URL.Path == "/biz/api.php/v1/tokens":
+			fmt.Fprint(w, `{"token":"test-token"}`)
+		case r.URL.Path == "/biz/api.php/v1/tasks" && r.URL.Query().Get("search") == "1":
+			fmt.Fprint(w, `{"total":0,"tasks":[]}`)
+		default:
+			// 其余 API 路由不存在；网页任务列表是服务端出错后的空页。
+			if strings.HasPrefix(r.URL.Path, "/biz/api.php/") {
+				http.NotFound(w, r)
+			}
+		}
+	}))
+	defer server.Close()
+	// 手动指定企业版，登录时不再做版本探测（这里只关心任务通道）。
+	client, err := New(server.URL+"/biz/", "alice", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Edition = EditionEnterprise
+	gateway := OpenGateway(client)
+	gateway.SetWebCheckFailureHandler(func(kind domain.ItemType, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if kind != domain.ItemTask {
+			t.Errorf("reported kind = %q, want task", kind)
+		}
+		reported = append(reported, err)
+	})
+	if err := gateway.Login(context.Background()); err != nil {
+		t.Fatalf("Login: %v", err)
+	}
+	page, err := gateway.FetchAssignedPage(context.Background(), domain.ItemTask, 1, 10)
+	if err != nil || page.Total != 0 || len(page.Items) != 0 {
+		t.Fatalf("FetchAssignedPage = %#v, %v, want the empty API result", page, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reported) != 1 || !errors.Is(reported[0], ErrUnexpectedStructure) {
+		t.Fatalf("reported = %v, want one structure error", reported)
+	}
+}
+
+// 网页列表只带产品/项目编号时，解析器先写「产品 #2」这样的占位，网关再用
+// API 目录换成真实名称；执行与目录里没有的保留占位，没有编号的记为未知项目。
+func TestGatewayResolvesPlaceholderProjectsWithAPICatalog(t *testing.T) {
+	myWorkBugs := `<div zui-create-dtable="` + html.EscapeString(
+		`{"data":[{"id":312124,"title":"支付失败","status":"active","product":2},`+
+			`{"id":312125,"title":"对账异常","status":"resolved","project":1},`+
+			`{"id":312126,"title":"登录超时","status":"active","execution":5},`+
+			`{"id":312127,"title":"缺少项目","status":"active"}],"recTotal":4,"recPerPage":20}`) + `"></div>`
+	tests := []struct {
+		name string
+		fake *fakeZentao
+		want []string
+	}{
+		{name: "catalog available", fake: &fakeZentao{forceV22API: true}, want: []string{"Mobile", "Web", "执行 #5", "未知项目"}},
+		{name: "api unavailable keeps placeholders", fake: &fakeZentao{disableToken: true}, want: []string{"产品 #2", "项目 #1", "执行 #5", "未知项目"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			api := tt.fake.handler(t)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/biz/my-work-bug.html" {
+					fmt.Fprint(w, myWorkBugs)
+					return
+				}
+				api.ServeHTTP(w, r)
+			}))
+			defer server.Close()
+			client, err := New(server.URL+"/biz/", "alice", "secret")
+			if err != nil {
+				t.Fatal(err)
+			}
+			gateway := OpenGateway(client)
+			if err := gateway.Login(context.Background()); err != nil {
+				t.Fatalf("Login: %v", err)
+			}
+			items, err := gateway.FetchMyWorkItems(context.Background(), domain.ItemBug)
+			if err != nil {
+				t.Fatalf("FetchMyWorkItems: %v", err)
+			}
+			got := make([]string, 0, len(items))
+			for _, item := range items {
+				got = append(got, item.Project)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("projects = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// 按产品扫描的端点只用于全量扫描：单页读取走网页，否则总数和条目都会被
+// 限死在第一个产品上（需求列表会变成「共 1 条」）。
+func TestGatewayReadPageUsesWebForProductScopedEndpoint(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/biz/api.php/v1/stories") {
+			fmt.Fprint(w, `{"total":2,"stories":[`+
+				`{"id":31,"product":1,"title":"API 需求一","status":"active","lastEditedDate":"2026-11-28 10:00:00","assignedTo":"alice"},`+
+				`{"id":32,"product":1,"title":"API 需求二","status":"active","lastEditedDate":"2026-11-28 09:00:00","assignedTo":"alice"}]}`)
+			return
+		}
+		fmt.Fprint(w, serviceAssignedPage("story", 1, serviceTestItem{"9", "网页需求", "active"}))
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "alice", "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway := OpenGateway(client)
+	gateway.endpoints = map[domain.ItemType]apiEndpoint{
+		domain.ItemStory: {path: "api.php/v1/stories", order: apiOrderKey, byProduct: true, productIDs: []string{"1"}, paged: true},
+	}
+	page, err := gateway.readPage(context.Background(), domain.ItemStory, 1, 10, "id_desc")
+	if err != nil {
+		t.Fatalf("readPage: %v", err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].ID != "9" {
+		t.Fatalf("page = %+v, want the web story:9", page)
 	}
 }

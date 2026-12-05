@@ -268,6 +268,12 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
    `zentao_report_result` 只登记运行记录，写回禅道仍需人工在应用内操作。
 7. 写操作语义：只有明确成功才报成功；「结果未知」提示刷新核实，绝不自动重试。
 8. `tmp-seed/` 为本机诊断脚本（已 gitignore），不入库。
+9. 企业版指派列表的伪静态路径按位置传参，有两种写法（带/不带 `$param` 位），
+   客户端按类别自动选用能解析出列表的那一种（`client.go` 的 `assignedPathStyle`）。
+   不能写成 `my-bug-type=assignedTo-…`：服务端把 `type=assignedTo` 整个当成
+   browseType，Bug/任务列表为空、需求列表不过滤指派人。
+10. 「我的」窗口的列表只读 `/my-work-{task|bug|story}.html` 的首页（服务端默认
+    20 条/页），超过 20 条只显示前 20 条；其中 Bug 列表含已解决（待验证）的 Bug。
 
 ### 3.12 CLI 自动处理（实验，`autoflow` + `agentcli`）
 

@@ -63,6 +63,34 @@ type Client struct {
 
 	totalsMu sync.Mutex
 	totals   map[domain.ItemType]int
+
+	styleMu sync.Mutex
+	styles  map[domain.ItemType]assignedPathStyle
+}
+
+// assignedPathStyle 是企业版指派列表页伪静态路径的一种写法。
+//
+// 禅道按「位置」读取伪静态路径里的参数，顺序与 my::{task|bug|story} 的形参表
+// 一致，路径里不认 key=value。历史写法 my-bug-type=assignedTo-id_desc-… 会把
+// 整个 "type=assignedTo" 当成 browseType：Bug/任务接口遇到无效的浏览类型直接
+// 返回空列表，需求接口则不加指派人过滤（等于列出全部需求）。各版本形参表
+// 略有出入（有的没有 $param），所以准备两种写法，运行时选用服务端认的那一种。
+type assignedPathStyle int
+
+const (
+	// assignedPathWithParam 形如 my-bug-assignedTo-0-id_desc-0-100-1.html，
+	// 对应 bug($browseType, $param, $orderBy, $recTotal, $recPerPage, $pageID)。
+	assignedPathWithParam assignedPathStyle = iota
+	// assignedPathWithoutParam 形如 my-bug-assignedTo-id_desc-0-100-1.html，
+	// 对应没有 $param 形参的旧版签名。
+	assignedPathWithoutParam
+	assignedPathStyleCount
+)
+
+// assignedPathCandidate 是一条待尝试的列表页路径及其写法。
+type assignedPathCandidate struct {
+	path  string
+	style assignedPathStyle
 }
 
 // New creates a Zentao client with an isolated cookie jar.
@@ -90,6 +118,7 @@ func New(baseURL, account, password string) (*Client, error) {
 		RequestTimeout:   defaultRequestTimeout,
 		Edition:          EditionAuto,
 		totals:           make(map[domain.ItemType]int),
+		styles:           make(map[domain.ItemType]assignedPathStyle),
 	}, nil
 }
 
@@ -146,13 +175,21 @@ func (c *Client) DetectEdition(ctx context.Context) error {
 	if c.Edition != EditionAuto {
 		return nil
 	}
-	for _, candidate := range []struct {
-		edition string
-		path    string
-	}{
-		{edition: EditionEnterprise, path: c.assignedPagePathForEdition(EditionEnterprise, "task", "id_desc", 1, defaultRecPerPage)},
-		{edition: EditionStandard, path: c.assignedPagePathForEdition(EditionStandard, "task", "id_desc", 1, defaultRecPerPage)},
-	} {
+	// 企业版两种写法都试：参数错位的路径会让服务端拿 "0" 当排序字段而出错，
+	// 页面残缺或为空，解析不过；能解析出任务列表的那种写法即被记住。
+	var candidates []assignedPathCandidate
+	for style := assignedPathStyle(0); style < assignedPathStyleCount; style++ {
+		candidates = append(candidates, assignedPathCandidate{
+			path:  c.assignedPagePathStyled(style, "task", "id_desc", 1, defaultRecPerPage),
+			style: style,
+		})
+	}
+	candidates = append(candidates, assignedPathCandidate{
+		path:  c.assignedPagePathForEdition(EditionStandard, "task", "id_desc", 1, defaultRecPerPage),
+		style: -1,
+	})
+	var dumped []string
+	for index, candidate := range candidates {
 		body, err := c.request(ctx, http.MethodGet, candidate.path, nil, "")
 		if err != nil {
 			if ctx.Err() != nil {
@@ -165,9 +202,20 @@ func (c *Client) DetectEdition(ctx context.Context) error {
 		}
 		_, err = ParseAssignedTasks(body, c.BaseURL+candidate.path)
 		if err == nil || errors.Is(err, ErrPaginationRequired) {
-			c.Edition = candidate.edition
+			if candidate.style >= 0 {
+				c.Edition = EditionEnterprise
+				c.preferAssignedPathStyle("task", candidate.style)
+			} else {
+				c.Edition = EditionStandard
+			}
 			return nil
 		}
+		if path := dumpUnparsedPage(fmt.Sprintf("edition-task-candidate%d-%s", index+1, candidate.path), body); path != "" {
+			dumped = append(dumped, path)
+		}
+	}
+	if len(dumped) > 0 {
+		return fmt.Errorf("%w（各种写法拿到的任务页已转存：%s）", ErrEditionDetectionFailed, strings.Join(dumped, "，"))
 	}
 	return ErrEditionDetectionFailed
 }
@@ -205,6 +253,22 @@ func (c *Client) FetchMyDashboard(ctx context.Context) ([]byte, error) {
 		return nil, ErrSessionExpired
 	}
 	return body, nil
+}
+
+// AssignedPageCandidates 按尝试顺序返回列表页路径（相对 BaseURL），供实机校验
+// 工具逐个抓取；应用内取数走 Service 的自动选择，不直接用它。
+func (c *Client) AssignedPageCandidates(objectType, orderBy string, pageID, recPerPage int) []string {
+	candidates := c.assignedPageCandidates(objectType, orderBy, pageID, recPerPage)
+	paths := make([]string, 0, len(candidates))
+	for _, candidate := range candidates {
+		paths = append(paths, candidate.path)
+	}
+	return paths
+}
+
+// FetchAssignedPagePath 抓取一条指定的列表页路径（不带写法选择）。
+func (c *Client) FetchAssignedPagePath(ctx context.Context, path string) ([]byte, error) {
+	return c.fetchAssignedPage(ctx, path)
 }
 
 // FetchMyWorkPage returns one of the /my-work-* list pages.
@@ -371,7 +435,10 @@ func (c *Client) cachedRecTotal(objectType string) int {
 }
 
 func (c *Client) assignedPagePathOrdered(objectType, orderBy string, pageID, recPerPage int) string {
-	return c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)
+	if c.Edition != EditionEnterprise {
+		return c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)
+	}
+	return c.assignedPagePathStyled(c.preferredPathStyle(objectType), objectType, orderBy, pageID, recPerPage)
 }
 
 func (c *Client) assignedPagePath(objectType string, pageID, recPerPage int) string {
@@ -380,15 +447,55 @@ func (c *Client) assignedPagePath(objectType string, pageID, recPerPage int) str
 
 func (c *Client) assignedPagePathForEdition(edition, objectType, orderBy string, pageID, recPerPage int) string {
 	if edition == EditionEnterprise {
-		// 企业版必须走伪静态路径。换成 query 形态
-		// （my-task-type=assignedTo.html?orderBy=…&recPerPage=100）时，服务端会
-		// 丢掉 recPerPage 退回自己的 20 行/页（实测：需求列表 2273 条、
-		// recPerPage=100 只渲染 20 行、页面 metadata 写的是 20），解析层再按
-		// 100 判定整页就会报「expected 100 rows, got 20」。伪静态路径里的
-		// recTotal 用缓存值即可，未知时填 0 与填真实总数返回的行完全一致。
-		return fmt.Sprintf("my-%s-type=assignedTo-%s-%d-%d-%d.html", objectType, orderBy, c.cachedRecTotal(objectType), recPerPage, pageID)
+		return c.assignedPagePathStyled(assignedPathWithParam, objectType, orderBy, pageID, recPerPage)
 	}
 	return fmt.Sprintf("index.php?m=my&f=%s&browseType=assignedTo&param=0&orderBy=%s&recTotal=0&recPerPage=%d&pageID=%d", objectType, url.QueryEscape(orderBy), recPerPage, pageID)
+}
+
+// assignedPagePathStyled 按指定写法生成企业版伪静态路径。企业版必须走伪静态
+// 路径：换成 query 形态时服务端会丢掉 recPerPage、退回自己的 20 行/页。
+// recTotal 用缓存值即可：未知时填 0 与填真实总数返回的行完全一致（服务端
+// 总会重新计数）。
+func (c *Client) assignedPagePathStyled(style assignedPathStyle, objectType, orderBy string, pageID, recPerPage int) string {
+	recTotal := c.cachedRecTotal(objectType)
+	if style == assignedPathWithoutParam {
+		return fmt.Sprintf("my-%s-assignedTo-%s-%d-%d-%d.html", objectType, orderBy, recTotal, recPerPage, pageID)
+	}
+	return fmt.Sprintf("my-%s-assignedTo-0-%s-%d-%d-%d.html", objectType, orderBy, recTotal, recPerPage, pageID)
+}
+
+// assignedPageCandidates 按尝试顺序返回列表页路径：普通版只有 query 形态；
+// 企业版先试上次成功的那种写法，再试另一种。
+func (c *Client) assignedPageCandidates(objectType, orderBy string, pageID, recPerPage int) []assignedPathCandidate {
+	if c.Edition != EditionEnterprise {
+		return []assignedPathCandidate{{path: c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)}}
+	}
+	preferred := c.preferredPathStyle(objectType)
+	candidates := make([]assignedPathCandidate, 0, int(assignedPathStyleCount))
+	for offset := 0; offset < int(assignedPathStyleCount); offset++ {
+		style := assignedPathStyle((int(preferred) + offset) % int(assignedPathStyleCount))
+		candidates = append(candidates, assignedPathCandidate{
+			path:  c.assignedPagePathStyled(style, objectType, orderBy, pageID, recPerPage),
+			style: style,
+		})
+	}
+	return candidates
+}
+
+func (c *Client) preferredPathStyle(objectType string) assignedPathStyle {
+	c.styleMu.Lock()
+	defer c.styleMu.Unlock()
+	return c.styles[domain.ItemType(objectType)]
+}
+
+// preferAssignedPathStyle 记住某类别的列表页该用哪种写法。
+func (c *Client) preferAssignedPathStyle(objectType string, style assignedPathStyle) {
+	c.styleMu.Lock()
+	if c.styles == nil {
+		c.styles = make(map[domain.ItemType]assignedPathStyle)
+	}
+	c.styles[domain.ItemType(objectType)] = style
+	c.styleMu.Unlock()
 }
 
 func (c *Client) fetchAssignedPage(ctx context.Context, path string) ([]byte, error) {

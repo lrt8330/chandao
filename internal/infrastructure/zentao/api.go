@@ -50,10 +50,12 @@ type APIClient struct {
 	client     *Client
 	httpClient *http.Client
 
-	mu           sync.Mutex
-	token        string
-	productNames map[string]string
-	projectNames map[string]string
+	mu             sync.Mutex
+	token          string
+	productNames   map[string]string
+	projectNames   map[string]string
+	productsLoaded bool
+	projectsLoaded bool
 }
 
 func newAPIClient(client *Client) *APIClient {
@@ -299,6 +301,7 @@ func (a *APIClient) fetchProductIDs(ctx context.Context) ([]string, map[domain.I
 		if len(document.Products) < apiPageLimit {
 			a.mu.Lock()
 			a.productNames = names
+			a.productsLoaded = true
 			a.mu.Unlock()
 			return ids, sizes, true
 		}
@@ -328,10 +331,47 @@ func (a *APIClient) fetchProjectNames(ctx context.Context) {
 		if len(document.Projects) < apiPageLimit {
 			a.mu.Lock()
 			a.projectNames = names
+			a.projectsLoaded = true
 			a.mu.Unlock()
 			return
 		}
 	}
+}
+
+// directoryNames 返回「占位标签 → 编号 → 名称」的产品/项目目录。登录探测时
+// 拉过的直接复用，没拉过的按需加载一次；任何一份拿不到都返回错误，调用方
+// 保留占位即可。
+func (a *APIClient) directoryNames(ctx context.Context, products, projects bool) (map[string]map[string]string, error) {
+	if products && !a.catalogLoaded(false) {
+		if _, _, ok := a.fetchProductIDs(ctx); !ok {
+			return nil, fmt.Errorf("%w: api products catalog", ErrUnexpectedStructure)
+		}
+	}
+	if projects && !a.catalogLoaded(true) {
+		a.fetchProjectNames(ctx)
+		if !a.catalogLoaded(true) {
+			return nil, fmt.Errorf("%w: api projects catalog", ErrUnexpectedStructure)
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	names := make(map[string]map[string]string, 2)
+	if products {
+		names["产品"] = a.productNames
+	}
+	if projects {
+		names["项目"] = a.projectNames
+	}
+	return names, nil
+}
+
+func (a *APIClient) catalogLoaded(projects bool) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if projects {
+		return a.projectsLoaded
+	}
+	return a.productsLoaded
 }
 
 func apiItemCount(value string) int {

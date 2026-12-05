@@ -31,7 +31,7 @@ func TestEnterprisePaginationUsesPathInfoWithCachedTotal(t *testing.T) {
 	client.Edition = EditionEnterprise
 	client.totals[domain.ItemStory] = 2273
 	got := client.assignedPagePathOrdered("story", "id_desc", 2, 10)
-	want := "my-story-type=assignedTo-id_desc-2273-10-2.html"
+	want := "my-story-assignedTo-0-id_desc-2273-10-2.html"
 	if got != want {
 		t.Fatalf("enterprise page path = %q, want %q", got, want)
 	}

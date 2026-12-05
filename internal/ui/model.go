@@ -21,11 +21,16 @@ type WorkbenchData struct {
 	LastSuccess  time.Time
 	ErrorMessage string
 	Items        []domain.Item
-	Totals       map[domain.ItemType]int
-	Total        int
-	Page         int
-	PageSize     int
-	PageLoading  bool
+	// LocalItems 是本机基线里留存的全部事项（列表顺序）。按页模式下 Items 只是
+	// 服务器当前页；基线里已不在当前指派中的记录归「其它」分类，从这里取。
+	LocalItems  []domain.Item
+	Totals      map[domain.ItemType]int
+	Total       int
+	Page        int
+	PageSize    int
+	PageLoading bool
+	// PageReload 在手动刷新成功后加一，提醒按页列表重新取当前这一页。
+	PageReload int
 	// AllItems/AllLoaded/AllLoading/AllError 承载按页模式下的全量筛选集：
 	// 项目概览与搜索必须覆盖全部未完成指派，而不是只覆盖当前已加载页。
 	AllItems             []domain.Item

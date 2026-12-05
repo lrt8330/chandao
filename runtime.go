@@ -871,6 +871,12 @@ func (r *workbenchRuntime) refresh() {
 				return
 			}
 			r.applyResult(account, result)
+			// 手动刷新是「重新取数」：刷新结果只更新状态与本轮变化，按页列表
+			// 要跟着重新取当前这一页。
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.PageReload++
+				return data
+			})
 		})
 	}()
 }
@@ -1733,29 +1739,44 @@ func (r *workbenchRuntime) sessionMode() string {
 	return session.syncMode()
 }
 
-func mergeRecentItems(current []domain.Item, recent map[string]domain.Item) []domain.Item {
-	if len(current) == 0 {
-		return snapshotItems(recent)
+// mergeChangedItems 把一轮变化并入按页列表：已在列表里的事项换成最新状态，
+// 新出现的（例如刚指派过来的 Bug）按列表顺序接到当前页后面，保证马上能
+// 看到。本地基线里其余的记录不进这个列表，归「其它」分类。
+func mergeChangedItems(current []domain.Item, changes []domain.Change) []domain.Item {
+	if len(changes) == 0 {
+		return current
 	}
-	merged := make([]domain.Item, 0, len(current)+len(recent))
-	seen := make(map[string]struct{}, len(recent))
+	latest := make(map[string]domain.Item, len(changes))
+	for _, change := range changes {
+		latest[change.Item.Key()] = change.Item
+	}
+	merged := make([]domain.Item, 0, len(current)+len(latest))
 	for _, item := range current {
-		if latest, ok := recent[item.Key()]; ok {
-			merged = append(merged, latest)
-		} else {
-			merged = append(merged, item)
+		if next, ok := latest[item.Key()]; ok {
+			item = next
+			delete(latest, item.Key())
 		}
-		seen[item.Key()] = struct{}{}
+		merged = append(merged, item)
 	}
-	// 新出现的事项（例如刚指派过来的 Bug）必须并入列表，否则工作台看不到，
-	// 自动 CLI 扫描也永远发现不了它。
-	for key, item := range recent {
-		if _, ok := seen[key]; !ok {
-			merged = append(merged, item)
-		}
+	if len(latest) == 0 {
+		return merged
 	}
-	sort.Slice(merged, func(i, j int) bool { return merged[i].Key() < merged[j].Key() })
-	return merged
+	added := make([]domain.Item, 0, len(latest))
+	for _, item := range latest {
+		added = append(added, item)
+	}
+	ui.SortItemsForList(added)
+	return append(merged, added...)
+}
+
+// localSnapshotItems 返回本机基线的事项列表，排成列表顺序（类型 + 编号
+// 倒序）；基线没变时沿用旧切片，不每次轮询都重新分配。
+func localSnapshotItems(current []domain.Item, byKey map[string]domain.Item) []domain.Item {
+	items := snapshotItemsIfChanged(current, byKey)
+	if len(items) > 0 && (len(current) == 0 || &items[0] != &current[0]) {
+		ui.SortItemsForList(items)
+	}
+	return items
 }
 
 func cloneTotals(totals map[domain.ItemType]int) map[domain.ItemType]int {
@@ -1797,7 +1818,11 @@ func applyRefresh(current ui.WorkbenchData, account string, result application.R
 	current.Connected = true
 	current.Loading = false
 	current.ErrorMessage = ""
-	current.Items = mergeRecentItems(current.Items, result.Snapshot.Items)
+	// 按页模式下 Items 是服务器当前页：只并入本轮变化里的事项，新指派过来的
+	// 要马上看得到。本地基线整体记在 LocalItems，其中已不在当前指派中的记录
+	// 归「其它」分类，不再并进分页列表（否则列表条数和分页对不上）。
+	current.Items = mergeChangedItems(current.Items, result.Changes)
+	current.LocalItems = localSnapshotItems(current.LocalItems, result.Snapshot.Items)
 	current.Totals = cloneTotals(result.Snapshot.Totals)
 	if current.Total == 0 {
 		current.Total = current.Totals[domain.ItemTask] + current.Totals[domain.ItemBug] + current.Totals[domain.ItemStory]

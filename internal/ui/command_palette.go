@@ -9,7 +9,7 @@ import (
 
 // commandDialog 是 Ctrl+K 命令面板：把工作台的全部动作收进一个可搜索
 // 的快速入口。条目分组展示，选中即执行并关闭。
-func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, changesOnly, open *core.Signal[bool]) core.Node {
+func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHistoryOpen, changesOnly, othersOnly, open *core.Signal[bool]) core.Node {
 	items := func() []base.CommandItem {
 		refresh := base.CommandItem{
 			ID: "refresh", Label: "立即刷新", Group: "操作",
@@ -34,6 +34,13 @@ func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHis
 		if props.NotifyHistory == nil {
 			list = append(list[:2], list[3:]...) // 无历史库时隐藏通知历史
 		}
+		// 「其它」只在按页模式下存在：那时当前页之外才有「不在当前指派里」的
+		// 记录，而且要能拉全量集才分得出来。
+		if props.OnLoadPage != nil && props.OnLoadAll != nil {
+			list = append(list, base.CommandItem{ID: "others", Label: "查看其它记录", Group: "筛选",
+				Description: "本机留存的、已不在当前指派里的记录", Icon: lucide.Archive(),
+				Checked: othersOnly.Get()})
+		}
 		return list
 	}
 	onSelect := func(id string) {
@@ -52,7 +59,16 @@ func commandDialog(cx *core.Scope, props WorkbenchProps, settingsOpen, notifyHis
 		case "settings":
 			settingsOpen.Set(true)
 		case "changes-only":
+			othersOnly.Set(false)
 			changesOnly.Set(!changesOnly.Get())
+		case "others":
+			// 「其它」与「本轮变化」互斥，进去时项目筛选由工作台清掉。
+			if othersOnly.Get() {
+				othersOnly.Set(false)
+			} else {
+				changesOnly.Set(false)
+				othersOnly.Set(true)
+			}
 		}
 	}
 	return ui.CommandDialog{

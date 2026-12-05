@@ -1123,6 +1123,310 @@ func TestWorkbenchSidebarProjectCountsWaitForTheFullSet(t *testing.T) {
 	}
 }
 
+// othersFixture 造一份按页模式的数据：服务器当前页是 10 条仍在指派里的 Bug，
+// 本机基线里另有 25 条早已不指派给用户的需求（旧项目丙 3 条、乙 10 条、
+// 甲 12 条）。
+func othersFixture() (page, local []domain.Item) {
+	for index := 0; index < 10; index++ {
+		id := strconv.Itoa(700 + index)
+		page = append(page, domain.Item{ID: id, Type: domain.ItemBug, Title: "当前缺陷 " + id, Project: "云平台", Status: "active"})
+	}
+	local = append(local, page...)
+	// 故意按编号升序给，验证界面会排成列表顺序（编号倒序）。
+	for index := 1; index <= 25; index++ {
+		project := "旧项目甲"
+		switch {
+		case index >= 23:
+			project = "旧项目丙"
+		case index >= 13:
+			project = "旧项目乙"
+		}
+		local = append(local, domain.Item{ID: strconv.Itoa(index), Type: domain.ItemStory, Title: "旧需求 " + strconv.Itoa(index), Project: project, Status: "active"})
+	}
+	return page, local
+}
+
+// sidebarRowText 是导航行行尾的文字：有计数时是计数，没有时就是名称本身。
+func sidebarRowText(app *nsgotest.App, id string) string {
+	row := app.Find("id:" + id)
+	return row.Children[len(row.Children)-1].Text
+}
+
+// 「其它」列出本机基线里已不在当前指派中的记录，走本地分页：每页条数实在、
+// 能翻页、按项目成组，不夹带当前指派的记录；打开时按需拉一次全量集，用来
+// 判断哪些记录还在指派里。
+func TestWorkbenchOthersListsLocalRecordsWithLocalPaging(t *testing.T) {
+	page, local := othersFixture()
+	var data *core.Signal[WorkbenchData]
+	var pageCalls, allLoads int
+	props := WorkbenchProps{
+		OnLoadPage: func(_ domain.ItemType, pageNumber, size int, done func([]domain.Item, int, string)) {
+			pageCalls++
+			next := data.Get()
+			next.Items, next.Page, next.PageSize, next.Total = page, pageNumber, size, len(page)
+			next.PageLoading = false
+			data.Set(next)
+			done(page, len(page), "")
+		},
+		OnLoadAll: func() {
+			allLoads++
+			next := data.Get()
+			// 全量未完成指派就是当前页这 10 条。
+			next.AllItems, next.AllLoaded = page, true
+			data.Set(next)
+		},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Totals: map[domain.ItemType]int{domain.ItemBug: 10}, LocalItems: local}, nil)
+		props.DataFunc = data.Get
+		return Workbench(cx, props)
+	}, workbenchTestOptions()...)
+	app.Settle()
+
+	if pageCalls != 1 || allLoads != 0 {
+		t.Fatalf("initial loads: page calls = %d, full loads = %d; want one page request and no full load", pageCalls, allLoads)
+	}
+	app.Find("text:第 1–10 条 / 共 10 条")
+	app.Find("label:当前缺陷 700")
+	// 全量集还没拉过，分不出哪些记录还在指派里：导航栏先只给名称。
+	if got := sidebarRowText(app, "nav-others"); got != "其它" {
+		t.Fatalf("others row shows %q before the full set arrives, want only the label", got)
+	}
+
+	app.Press("id:nav-others")
+	app.Settle()
+	if allLoads != 1 || pageCalls != 1 {
+		t.Fatalf("after opening others: full loads = %d, page calls = %d; want one full load and no page request", allLoads, pageCalls)
+	}
+	if got := app.Find("id:workbench-title").Text; got != "其它" {
+		t.Fatalf("title after opening others = %q, want 其它", got)
+	}
+	if subtitle := app.Find("id:workbench-subtitle").Text; !strings.Contains(subtitle, "25 条记录") || !strings.Contains(subtitle, "已排除当前指派的 10 条") {
+		t.Fatalf("subtitle after opening others = %q", subtitle)
+	}
+	if !app.Find("id:nav-others").Props.Selected || app.Find("id:nav-assigned").Props.Selected {
+		t.Fatal("others is not the selected scope")
+	}
+	if got := sidebarRowText(app, "nav-others"); got != "25" {
+		t.Fatalf("others row count = %q, want 25", got)
+	}
+	// 每页条数实在：第一页是编号 25–16，同一项目的记录收在同一个分组头下。
+	app.Find("text:第 1–10 条 / 共 25 条")
+	app.Find("id:project-group-旧项目丙")
+	app.Find("label:旧需求 25")
+	app.Find("id:project-group-旧项目乙")
+	app.Find("label:旧需求 16")
+	for _, gone := range []string{"label:旧需求 15", "id:project-group-旧项目甲", "label:当前缺陷 700"} {
+		if app.Exists(gone) {
+			t.Fatalf("%s is on the first page of others", gone)
+		}
+	}
+	// 类型胶囊数的是「其它」里的记录。
+	for id, want := range map[string]string{"filter-all-count": "25", "filter-story-count": "25", "filter-bug-count": "0"} {
+		if got := app.Find("id:" + id).Text; got != want {
+			t.Errorf("%s = %q, want %q", id, got, want)
+		}
+	}
+
+	// 翻页走本地，不再打服务器。
+	app.Press("label:下一页")
+	app.Settle()
+	app.Find("text:第 11–20 条 / 共 25 条")
+	app.Find("label:旧需求 15")
+	app.Find("id:project-group-旧项目甲")
+	app.Find("label:旧需求 6")
+	if app.Exists("label:旧需求 5") {
+		t.Fatal("a row from the third page leaked into the second")
+	}
+	app.Press("label:下一页")
+	app.Settle()
+	app.Find("text:第 21–25 条 / 共 25 条")
+	app.Find("label:旧需求 1")
+	if pageCalls != 1 {
+		t.Fatalf("paging inside others requested server pages: %d page calls", pageCalls)
+	}
+
+	// 「其它」里没有 Bug：给出本范围的空状态，并能一键回到指派记录。
+	app.Press("id:filter-bug")
+	app.Settle()
+	app.Find("text:本机快照里没有其它记录")
+	app.Press("id:clear-all-filters")
+	app.Settle()
+	if got := app.Find("id:workbench-title").Text; got != "指派记录" {
+		t.Fatalf("title after clearing = %q, want 指派记录", got)
+	}
+	app.Find("label:当前缺陷 700")
+	app.Find("text:第 1–10 条 / 共 10 条")
+	if !app.Find("id:nav-assigned").Props.Selected || app.Find("id:nav-others").Props.Selected {
+		t.Fatal("clearing filters did not return to the assigned scope")
+	}
+	if pageCalls != 2 {
+		t.Fatalf("page calls after leaving others = %d, want the server page requested again", pageCalls)
+	}
+}
+
+// 全量集加载失败时「其它」分不清哪些记录还在指派里：退回列出本机全部记录，
+// 用错误行说明口径并给出重试；重试成功后回到真正的「其它」。
+func TestWorkbenchOthersFallsBackWhenTheFullSetFails(t *testing.T) {
+	page, local := othersFixture()
+	var data *core.Signal[WorkbenchData]
+	var attempts int
+	props := WorkbenchProps{
+		OnLoadPage: func(_ domain.ItemType, pageNumber, size int, done func([]domain.Item, int, string)) {
+			next := data.Get()
+			next.Items, next.Page, next.PageSize, next.Total = page, pageNumber, size, len(page)
+			next.PageLoading = false
+			data.Set(next)
+			done(page, len(page), "")
+		},
+		OnLoadAll: func() {
+			attempts++
+			next := data.Get()
+			if attempts == 1 {
+				next.AllError = "网络连接异常或禅道暂时不可用，请稍后重试。"
+				data.Set(next)
+				return
+			}
+			next.AllError, next.AllItems, next.AllLoaded = "", page, true
+			data.Set(next)
+		},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Totals: map[domain.ItemType]int{domain.ItemBug: 10}, LocalItems: local}, nil)
+		props.DataFunc = data.Get
+		return Workbench(cx, props)
+	}, workbenchTestOptions()...)
+	app.Settle()
+
+	app.Press("id:nav-others")
+	app.Settle()
+	app.Find("id:full-filter-error")
+	// 回退时当前指派的记录也在列表里：本机 35 条全列出来。
+	app.Find("text:第 1–10 条 / 共 35 条")
+	app.Find("label:当前缺陷 709")
+	if subtitle := app.Find("id:workbench-subtitle").Text; !strings.Contains(subtitle, "暂时列出本机全部记录") {
+		t.Fatalf("subtitle after the full set failed = %q, want the fallback spelled out", subtitle)
+	}
+
+	app.Press("id:retry-full-filter")
+	app.Settle()
+	if attempts != 2 {
+		t.Fatalf("full load attempts after retry = %d, want 2", attempts)
+	}
+	if app.Exists("id:full-filter-error") || app.Exists("label:当前缺陷 709") {
+		t.Fatal("the retry succeeded but the list still shows the fallback")
+	}
+	app.Find("text:第 1–10 条 / 共 25 条")
+	app.Find("label:旧需求 25")
+}
+
+// 手动刷新成功后（PageReload 加一）按页列表重新取当前这一页，页码不变；
+// 轮询带来的普通数据更新不取页、也不把页码弹回第一页，只有总数跟着变。
+func TestWorkbenchManualRefreshReloadsTheCurrentPage(t *testing.T) {
+	var data *core.Signal[WorkbenchData]
+	var calls []string
+	props := WorkbenchProps{OnLoadPage: func(_ domain.ItemType, page, size int, done func([]domain.Item, int, string)) {
+		calls = append(calls, strconv.Itoa(page)+":"+strconv.Itoa(size))
+		start := (page - 1) * size
+		end := min(start+size, 30)
+		items := make([]domain.Item, 0, end-start)
+		for index := start; index < end; index++ {
+			id := strconv.Itoa(index + 1)
+			items = append(items, domain.Item{ID: id, Type: domain.ItemTask, Title: "按页记录 " + id, Project: "云平台", Status: "wait"})
+		}
+		next := data.Get()
+		next.Items, next.Page, next.PageSize, next.Total = items, page, size, 30
+		next.PageLoading = false
+		data.Set(next)
+		done(items, 30, "")
+	}}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Totals: map[domain.ItemType]int{domain.ItemTask: 30}}, nil)
+		props.DataFunc = data.Get
+		return Workbench(cx, props)
+	}, workbenchTestOptions()...)
+	app.Settle()
+	if want := []string{"1:10"}; !slices.Equal(calls, want) {
+		t.Fatalf("initial page calls = %v, want %v", calls, want)
+	}
+	app.Press("label:下一页")
+	app.Settle()
+	if want := []string{"1:10", "2:10"}; !slices.Equal(calls, want) {
+		t.Fatalf("page calls after next page = %v, want %v", calls, want)
+	}
+	app.Find("text:第 11–20 条 / 共 30 条")
+
+	// 轮询式更新：总数变了、上次刷新时间变了，列表不该动。
+	next := data.Get()
+	next.Totals = map[domain.ItemType]int{domain.ItemTask: 31}
+	next.LastSuccess = time.Now()
+	data.Set(next)
+	app.Settle()
+	if len(calls) != 2 {
+		t.Fatalf("a polling update requested a server page: %v", calls)
+	}
+	app.Find("text:第 11–20 条 / 共 31 条")
+	app.Find("label:按页记录 11")
+
+	next = data.Get()
+	next.PageReload++
+	data.Set(next)
+	app.Settle()
+	if want := []string{"1:10", "2:10", "2:10"}; !slices.Equal(calls, want) {
+		t.Fatalf("page calls after a manual refresh = %v, want the current page fetched again", calls)
+	}
+	app.Find("text:第 11–20 条 / 共 31 条")
+	app.Find("label:按页记录 11")
+}
+
+// otherRecords 只挑出已不在当前指派（全量集）里的记录；全量集没到位时先
+// 给空，加载失败时退回整份本机记录。
+func TestOtherRecordsExcludeCurrentAssignments(t *testing.T) {
+	assigned := []domain.Item{{ID: "7", Type: domain.ItemBug}, {ID: "8", Type: domain.ItemBug}}
+	local := []domain.Item{
+		{ID: "7", Type: domain.ItemBug, Title: "仍在指派"},
+		{ID: "17", Type: domain.ItemStory, Title: "早已不指派"},
+		{ID: "8", Type: domain.ItemBug, Title: "仍在指派"},
+		{ID: "18", Type: domain.ItemStory, Title: "已关闭"},
+	}
+	keys := func(items []domain.Item) []string {
+		out := make([]string, 0, len(items))
+		for _, item := range items {
+			out = append(out, item.Key())
+		}
+		return out
+	}
+	if got := otherRecords(WorkbenchData{LocalItems: local}); len(got) != 0 {
+		t.Fatalf("without the full set = %v, want nothing until it arrives", keys(got))
+	}
+	if got := otherRecords(WorkbenchData{LocalItems: local, AllLoading: true, AllError: "x"}); len(got) != 0 {
+		t.Fatalf("while retrying = %v, want nothing", keys(got))
+	}
+	got := otherRecords(WorkbenchData{LocalItems: local, AllLoaded: true, AllItems: assigned})
+	if want := []string{"story:17", "story:18"}; !slices.Equal(keys(got), want) {
+		t.Fatalf("others = %v, want %v", keys(got), want)
+	}
+	if got := otherRecords(WorkbenchData{LocalItems: local, AllError: "网络异常"}); len(got) != len(local) {
+		t.Fatalf("after the full set failed = %v, want the whole local baseline", keys(got))
+	}
+	if got := otherRecords(WorkbenchData{AllLoaded: true, AllItems: assigned}); len(got) != 0 {
+		t.Fatalf("without a local baseline = %v, want nothing", keys(got))
+	}
+	if counts := countOthers(local); counts != (othersKpis{total: 4, bugs: 2, stories: 2}) {
+		t.Fatalf("others counts = %+v", counts)
+	}
+}
+
+// 没有服务器分页时列表本来就是全部记录，不存在「其它」，导航栏不给这一行。
+func TestWorkbenchHidesOthersWithoutServerPaging(t *testing.T) {
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: []domain.Item{
+		{ID: "1", Type: domain.ItemTask, Title: "任务", Project: "云平台", Status: "wait"},
+	}}})
+	if app.Exists("id:nav-others") {
+		t.Fatal("the others row is shown without server paging")
+	}
+}
+
 // 窄窗口放不下导航栏：默认收起，搜索行里给一个展开按钮；选完一行自动收起。
 func TestWorkbenchSidebarCollapsesOnNarrowWindows(t *testing.T) {
 	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, Items: testItems()}}, nsgotest.Size(700, 800))

@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/ui"
 
 	"chandao/zentaotray/internal/application"
+	"chandao/zentaotray/internal/domain"
 )
 
 // sidebarWidth 是左侧导航栏的宽度，与参考应用一致。
@@ -32,10 +33,13 @@ type sidebarRow struct {
 
 // sidebarModel 汇集导航栏要读的状态与要触发的动作，由工作台装配。
 type sidebarModel struct {
-	props           WorkbenchProps
-	kpis            func() kpiCounts
-	browse          *localBrowse
-	changesOnly     *core.Signal[bool]
+	props       WorkbenchProps
+	kpis        func() kpiCounts
+	browse      *localBrowse
+	changesOnly *core.Signal[bool]
+	// othersOnly 是「其它」范围；others 是它的记录（计数用）。按页模式下才有。
+	othersOnly      *core.Signal[bool]
+	others          func() []domain.Item
 	settingsOpen    *core.Signal[bool]
 	notifyHistory   *core.Signal[bool]
 	agentRuns       *core.Signal[bool]
@@ -99,17 +103,32 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 	base.SetScrollbarTheme(cx, bars)
 
 	data := m.props.data()
-	allScope := func() bool { return !m.changesOnly.Get() && m.browse.project.Get() == "" }
+	allScope := func() bool { return !m.changesOnly.Get() && !m.othersOnly.Get() && m.browse.project.Get() == "" }
 	// add 把一行导航项追加进滚动区。
 	rows := []core.Node{sidebarSection(cx, "工作台", 0)}
 	add := func(row sidebarRow) { rows = append(rows, sidebarNavRow(cx, row)) }
 	add(m.row(lucide.ListTodo, "全部指派", "nav-assigned", func() int { return m.kpis().total }, allScope, func() {
 		m.changesOnly.Set(false)
+		m.othersOnly.Set(false)
 		m.browse.project.Set("")
 	}))
 	add(m.row(lucide.Clock, "本轮变化", "nav-changes", func() int { return len(m.props.data().Changes) }, m.changesOnly.Get, func() {
+		m.othersOnly.Set(false)
 		m.changesOnly.Set(!m.changesOnly.Get())
 	}))
+	// 「其它」是本机留存、已不在当前指派里的记录，只有按页模式才分得出来
+	// （要靠全量集判断哪些还在指派里）。计数要等全量集到位，到位前只显示名称。
+	if m.props.OnLoadPage != nil && m.props.OnLoadAll != nil {
+		var count func() int
+		if data.AllLoaded {
+			count = func() int { return len(m.others()) }
+		}
+		add(m.row(lucide.Archive, "其它", "nav-others", count, m.othersOnly.Get, func() {
+			m.changesOnly.Set(false)
+			m.browse.project.Set("")
+			m.othersOnly.Set(true)
+		}))
+	}
 	if !data.NeedsLogin {
 		add(m.row(lucide.LayoutDashboard, "我的", "open-my", nil, nil, func() {
 			if m.openMyDashboard != nil {

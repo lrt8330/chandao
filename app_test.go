@@ -393,6 +393,55 @@ func TestApplyRefreshUpdatesWorkbenchData(t *testing.T) {
 	if !reflect.DeepEqual(got.Items, []domain.Item{item}) || !reflect.DeepEqual(got.Changes, changes) {
 		t.Fatalf("items/changes were not applied: %+v", got)
 	}
+	if !reflect.DeepEqual(got.LocalItems, []domain.Item{item}) {
+		t.Fatalf("local baseline was not applied: %+v", got.LocalItems)
+	}
+}
+
+// 按页模式下刷新结果不改当前页的组成：只更新页里事项的状态、补上新出现的；
+// 本机基线整体进 LocalItems（归「其它」分类），不再并进分页列表。
+func TestApplyRefreshKeepsTheServerPageAndTracksTheBaseline(t *testing.T) {
+	page := []domain.Item{
+		{ID: "7", Type: domain.ItemBug, Title: "页里的缺陷", Status: "active"},
+		{ID: "8", Type: domain.ItemBug, Title: "另一条", Status: "active"},
+	}
+	baseline := map[string]domain.Item{
+		"bug:7":    {ID: "7", Type: domain.ItemBug, Title: "页里的缺陷", Status: "resolved"},
+		"bug:8":    {ID: "8", Type: domain.ItemBug, Title: "另一条", Status: "active"},
+		"bug:9":    {ID: "9", Type: domain.ItemBug, Title: "新指派的缺陷", Status: "active"},
+		"story:17": {ID: "17", Type: domain.ItemStory, Title: "早已不指派给我的需求", Status: "active"},
+	}
+	changes := []domain.Change{
+		{Kind: domain.ChangeStatus, Item: baseline["bug:7"], Old: "active", New: "resolved"},
+		{Kind: domain.ChangeNew, Item: baseline["bug:9"]},
+	}
+	got := applyRefresh(ui.WorkbenchData{Items: page}, "test.account", application.RefreshResult{
+		Snapshot: application.Snapshot{Items: baseline},
+		Changes:  changes,
+	})
+
+	// 分页列表 = 当前页 + 新指派的那条；基线里的旧需求不进来。
+	if keys := itemKeys(got.Items); !reflect.DeepEqual(keys, []string{"bug:7", "bug:8", "bug:9"}) {
+		t.Fatalf("page items = %v, want the server page plus the new assignment", keys)
+	}
+	if got.Items[0].Status != "resolved" {
+		t.Fatalf("changed item on the page was not refreshed: %+v", got.Items[0])
+	}
+	if page[0].Status != "active" {
+		t.Fatalf("the caller's page slice was modified in place: %+v", page)
+	}
+	// 本机基线整体保留，排成列表顺序。
+	if keys := itemKeys(got.LocalItems); !reflect.DeepEqual(keys, []string{"bug:9", "bug:8", "bug:7", "story:17"}) {
+		t.Fatalf("local baseline = %v, want every baseline item in list order", keys)
+	}
+}
+
+func itemKeys(items []domain.Item) []string {
+	keys := make([]string, 0, len(items))
+	for _, item := range items {
+		keys = append(keys, item.Key())
+	}
+	return keys
 }
 
 func TestUserMessageSanitizesFailures(t *testing.T) {

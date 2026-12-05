@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"chandao/zentaotray/internal/domain"
 )
 
 const legacyLoginRedirect = "<html><meta charset='utf-8'/><style>body{background:white}</style><script>self.location='/biz/user-login.html';</script>     </html>"
@@ -1211,5 +1213,35 @@ func TestLoginFallsBackToLegacyChallengeRoute(t *testing.T) {
 	}
 	if err := client.Login(context.Background()); err != nil {
 		t.Fatalf("Login: %v", err)
+	}
+}
+
+// 普通版/开源版没有 my-work-<type>.html 伪静态路由，必须走 my&f=work&mode。
+func TestFetchMyWorkPageUsesStandardRoute(t *testing.T) {
+	var path string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path = r.URL.RequestURI()
+		fmt.Fprint(w, `<div zui-create-dtable="{}"></div>`)
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/biz/", "tester", "secret")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	client.Edition = EditionStandard
+	for _, tc := range []struct {
+		kind domain.ItemType
+		want string
+	}{
+		{domain.ItemTask, "/biz/index.php?m=my&f=work&mode=task"},
+		{domain.ItemBug, "/biz/index.php?m=my&f=work&mode=bug"},
+		{domain.ItemStory, "/biz/index.php?m=my&f=work&mode=story"},
+	} {
+		if _, err := client.FetchMyWorkPage(context.Background(), tc.kind); err != nil {
+			t.Fatalf("FetchMyWorkPage(%s): %v", tc.kind, err)
+		}
+		if path != tc.want {
+			t.Fatalf("FetchMyWorkPage(%s) path = %q, want %q", tc.kind, path, tc.want)
+		}
 	}
 }

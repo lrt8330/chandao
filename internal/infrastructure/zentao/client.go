@@ -278,15 +278,41 @@ func (c *Client) FetchMyWorkPage(ctx context.Context, kind domain.ItemType) ([]b
 	default:
 		return nil, fmt.Errorf("invalid my-work item type %q", kind)
 	}
-	path := "my-work-" + string(kind) + ".html"
-	body, err := c.request(ctx, http.MethodGet, path, nil, "")
-	if err != nil {
-		return nil, fmt.Errorf("fetch my-work %s: %w", kind, err)
+	pretty := "my-work-" + string(kind) + ".html"
+	paths := []string{pretty}
+	if c.Edition == EditionStandard {
+		// 普通版/开源版没有 my-work-<type>.html 伪静态路由，会落到首页；
+		// 我的任务/Bug/需求分别是 my&f=work&mode=<type>。仍保留伪静态作为
+		// 回退，兼容个别普通版实例开启了 URL 重写的情况。
+		paths = []string{fmt.Sprintf("index.php?m=my&f=work&mode=%s", kind), pretty}
 	}
-	if isLoginPage(body) {
-		return nil, ErrSessionExpired
+	var lastBody []byte
+	var lastErr error
+	for _, path := range paths {
+		body, err := c.request(ctx, http.MethodGet, path, nil, "")
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if isLoginPage(body) {
+			return nil, ErrSessionExpired
+		}
+		if looksLikeMyWorkPage(body) {
+			return body, nil
+		}
+		lastBody = body
 	}
-	return body, nil
+	if lastBody != nil {
+		return lastBody, nil
+	}
+	return nil, fmt.Errorf("fetch my-work %s: %w", kind, lastErr)
+}
+
+// looksLikeMyWorkPage 判断页面是否真的包含列表（ZUI dtable 或旧表格），
+// 避免把「路由不存在时返回的首页」当成列表页。
+func looksLikeMyWorkPage(body []byte) bool {
+	text := string(body)
+	return strings.Contains(text, "zui-create-dtable") || strings.Contains(text, "<table")
 }
 
 // Download 校验 rawURL 仍是当前实例同源 /biz 路径后，带会话 Cookie 下载

@@ -634,7 +634,9 @@ func TestGatewayResolvesPlaceholderProjectsWithAPICatalog(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			api := tt.fake.handler(t)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/biz/my-work-bug.html" {
+				// 普通版走 my&f=work&mode=bug，企业版走 my-work-bug.html；两条都喂同一份列表。
+				isModeRoute := r.URL.Path == "/biz/index.php" && r.URL.Query().Get("m") == "my" && r.URL.Query().Get("mode") == "bug"
+				if r.URL.Path == "/biz/my-work-bug.html" || isModeRoute {
 					fmt.Fprint(w, myWorkBugs)
 					return
 				}

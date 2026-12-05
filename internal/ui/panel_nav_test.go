@@ -163,3 +163,88 @@ func TestSelectingAnItemReturnsToTheListPage(t *testing.T) {
 		t.Fatalf("detail title = %q", got)
 	}
 }
+
+// 「处理」「系统」两组里的四页——智能体、CLI 流程、通知、日志——同样在右侧
+// 内容区里切换：选中态跟着走，没有关闭按钮；轮询带来的数据更新不重建当前
+// 页；回「全部指派」时列表回来。
+func TestSidebarSwitchesToolPages(t *testing.T) {
+	store, err := notifyhistory.Open(filepath.Join(t.TempDir(), "notify.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+	logLoads := 0
+	snapshot := WorkbenchData{
+		Connected: true, Items: testItems(), LastSuccess: time.Now(),
+		CLIFlows: []CLIFlowView{{ItemKey: "bug:2339", Title: "登录白屏", Project: "p", Stage: "plan_review", StageLabel: "待审方案"}},
+	}
+	var state *core.Signal[WorkbenchData]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		state = core.NewSignalFunc(cx, snapshot, nil)
+		return Workbench(cx, WorkbenchProps{
+			DataFunc:       state.Get,
+			OnStartCLIFlow: func(domain.Item) {},
+			OnLoadLogs:     func(func([]LogEntryView, string)) { logLoads++ },
+			NotifyHistory:  store,
+		})
+	}, workbenchTestOptions()...)
+
+	pages := []struct{ nav, page string }{
+		{"nav-agents", "agent-runs"},
+		{"nav-cli-flows", "cli-flows"},
+		{"nav-notify", "notify-history"},
+		{"nav-logs", "logs"},
+	}
+	for _, p := range pages {
+		app.Press("id:" + p.nav)
+		app.Settle()
+		app.Find("id:" + p.page)
+		if !app.Find("id:"+p.nav).Props.Selected || app.Find("id:nav-assigned").Props.Selected {
+			t.Fatalf("selection did not follow the page: %s should be selected, assigned not", p.nav)
+		}
+		if app.Exists("id:workbench-list") {
+			t.Fatalf("the assigned list is still shown under %s", p.nav)
+		}
+	}
+	// 换页后只有当前这一页留着。
+	for _, p := range pages[:3] {
+		if app.Exists("id:" + p.page) {
+			t.Fatalf("%s is still shown under the logs page", p.page)
+		}
+	}
+	if logLoads != 1 {
+		t.Fatalf("log loads after entering the page = %d, want 1", logLoads)
+	}
+
+	// 轮询更新数据：当前页不该被重建，日志不会被重读。
+	app.Post(func() {
+		next := snapshot
+		next.LastSuccess = time.Now().Add(time.Second)
+		state.Set(next)
+	})
+	app.Settle()
+	app.Find("id:logs")
+	if logLoads != 1 {
+		t.Fatalf("logs were reloaded by a data update: %d loads", logLoads)
+	}
+
+	// 离开再进来才重读。
+	app.Press("id:nav-agents")
+	app.Settle()
+	app.Find("id:agent-runs")
+	app.Press("id:nav-logs")
+	app.Settle()
+	app.Find("id:logs")
+	if logLoads != 2 {
+		t.Fatalf("log loads after re-entering = %d, want 2", logLoads)
+	}
+
+	app.Press("id:nav-assigned")
+	app.Settle()
+	app.Find("id:workbench-list")
+	for _, p := range pages {
+		if app.Exists("id:" + p.page) {
+			t.Fatalf("%s is still shown after returning to the list", p.page)
+		}
+	}
+}

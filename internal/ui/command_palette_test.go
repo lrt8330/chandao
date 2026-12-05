@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
+
+	"chandao/zentaotray/internal/infrastructure/notifyhistory"
 )
 
 // 命令面板：Ctrl+K 开、Return 执行首项（立即刷新）、Ctrl+R 直达刷新、
@@ -46,4 +49,24 @@ func TestCommandPaletteOpensAndRunsCommands(t *testing.T) {
 	app.Key("escape")
 	app.Settle()
 	app.WaitForGone("id:command-palette", time.Second)
+}
+
+// 命令面板的「通知历史」是导航：右侧内容区换成通知页，面板自己关上。
+func TestCommandPaletteOpensNotifyHistoryPage(t *testing.T) {
+	store, err := notifyhistory.Open(filepath.Join(t.TempDir(), "notify.db"))
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer store.Close()
+	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true}, NotifyHistory: store})
+
+	app.Key("mod+k")
+	app.Settle()
+	app.Press(`id:command-palette >> text:"通知历史"`)
+	app.Settle()
+	app.WaitForGone("id:command-palette", time.Second)
+	app.Find("id:notify-history")
+	if !app.Find("id:nav-notify").Props.Selected {
+		t.Fatal("「通知」is not marked selected after the palette command")
+	}
 }

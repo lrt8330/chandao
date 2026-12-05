@@ -241,7 +241,7 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 4. 返回登录页视为会话失效（Controller 自动重登录并重试一次）；其他错误
    按写操作错误分类
 
-入口：工作台头部「智能体」→ 运行记录 →「写回禅道备注」，以及详情里的
+入口：导航栏「智能体」页标题行的「写回禅道备注」，以及详情里的
 「备注」（可带附件）。当前实现写回**最近一次调度**的 result.md；评论不校验
 事项状态，完结事项也可备注；文字与附件都为空拒绝提交。评论始终走网页
 表单，API 模式下网页会话在登录时已同时建立。
@@ -431,6 +431,7 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
 | 待我评审页 | `internal/ui/review_panel.go`、`runtime.go`（loadReviewItems） |
+| 智能体 / CLI 流程 / 通知 / 日志页 | `internal/ui/agent_runs_page.go`、`cli_flows_page.go`、`history_page.go`、`logs_page.go`、`runtime.go`（writeBackComment / loadLogs） |
 | 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
 | MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
 | 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |

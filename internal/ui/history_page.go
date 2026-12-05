@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"chandao/zentaotray/internal/infrastructure/notifyhistory"
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
 
@@ -16,9 +16,17 @@ const notificationHistoryLimit = 100
 
 func sameHistoryEntries(a, b []notifyhistory.Entry) bool { return slices.Equal(a, b) }
 
-// notificationHistoryDialog 通知历史对话框：列出最近已通知的变化，支持
-// 一键全部标为已读。数据来自本地 SQLite 通知历史。
-func notificationHistoryDialog(cx *core.Scope, store *notifyhistory.Store, open *core.Signal[bool]) core.Node {
+// notifyHistoryPage 是「通知」页：最近已通知的变化，支持一键全部标为已读。
+// 数据来自本地 SQLite 通知历史；内边距与背景由右侧内容区提供，每次进入
+// 这一页都重新读一遍，挂在这一页时新到的通知按「刷新」查看。
+type notifyHistoryPage struct{ props WorkbenchProps }
+
+func (p notifyHistoryPage) Render(cx *core.Scope) core.Node {
+	return notifyHistoryBody(cx, p.props.NotifyHistory)
+}
+
+func notifyHistoryBody(cx *core.Scope, store *notifyhistory.Store) core.Node {
+	useWorkbenchTheme(cx)
 	entries := core.NewSignalFunc(cx, []notifyhistory.Entry(nil), sameHistoryEntries)
 	unread := core.NewSignal(cx, 0)
 	load := func() {
@@ -34,11 +42,6 @@ func notificationHistoryDialog(cx *core.Scope, store *notifyhistory.Store, open 
 			unread.Set(count)
 		}
 	}
-	loadOnOpen := func() {
-		if open.Get() {
-			load()
-		}
-	}
 	markRead := func() {
 		if store == nil {
 			return
@@ -50,53 +53,39 @@ func notificationHistoryDialog(cx *core.Scope, store *notifyhistory.Store, open 
 			load()
 		}
 	}
-	close := func() { open.Set(false) }
 
 	description := "最近已通知的变化记录（本地保留，最多 100 条）。"
-	dialog := func() core.Node {
-		return ui.Dialog{
-			TestID: "notify-history", Title: "通知历史",
-			DescriptionFunc: func() string {
+	// 每次进入这一页都构建一次：无条件读，保证看到的数据是最新的。
+	load()
+	return core.View{
+		TestID: "notify-history",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 14},
+		Children: []core.Node{
+			pageHeader(cx, "通知历史", func() string {
 				if count := unread.Get(); count > 0 {
 					return fmt.Sprintf("未读 %d 条。%s", count, description)
 				}
 				return description
 			},
-			Open: open.Get,
-			OnOpenChange: func(shown bool, _ base.Reason) {
-				if shown {
-					loadOnOpen()
-					return
-				}
-				close()
-			},
-			Style: dialogChrome(cx),
-			Children: []core.Node{
-				ui.ScrollView{
-					Style:        ui.FillRest,
-					ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}},
-					Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-						return historyList(cx, entries.Get)
-					})},
-				},
-			},
-			Footer: []core.Node{
 				ui.Button{
 					Text: "全部标为已读", TestID: "mark-notifications-read", Variant: ui.ButtonOutline,
 					Disabled: func() bool { return unread.Get() == 0 },
 					OnPress:  markRead,
 				},
-				ui.Button{Text: "关闭", TestID: "close-notify-history", Variant: ui.ButtonSecondary, OnPress: close},
+				ui.Button{
+					Text: "刷新", TestID: "notify-refresh", Variant: ui.ButtonOutline,
+					Icon: lucide.RefreshCw, OnPress: load,
+				},
+			),
+			ui.ScrollView{
+				Style:        ui.FillRest,
+				ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}},
+				Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+					return historyList(cx, entries.Get)
+				})},
 			},
-		}
+		},
 	}
-	// 打开时重读：挂载后新到的通知也能看到；关闭时不查询。
-	return core.Dynamic(func(*core.Scope) core.Node {
-		if open.Get() {
-			load()
-		}
-		return dialog()
-	})
 }
 
 func historyList(cx *core.Scope, entries func() []notifyhistory.Entry) core.Node {

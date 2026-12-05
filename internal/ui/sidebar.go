@@ -38,14 +38,10 @@ type sidebarModel struct {
 	browse      *localBrowse
 	changesOnly *core.Signal[bool]
 	// othersOnly 是「其它」范围；others 是它的记录（计数用）。按页模式下才有。
-	othersOnly    *core.Signal[bool]
-	others        func() []domain.Item
-	settingsOpen  *core.Signal[bool]
-	notifyHistory *core.Signal[bool]
-	agentRuns     *core.Signal[bool]
-	cliFlows      *core.Signal[bool]
-	logs          *core.Signal[bool]
-	pickerOpen    *core.Signal[bool]
+	othersOnly   *core.Signal[bool]
+	others       func() []domain.Item
+	settingsOpen *core.Signal[bool]
+	pickerOpen   *core.Signal[bool]
 	// panel 是右侧内容区当前显示的那一页：导航行改它，选中态也按它判断。
 	panel *core.Signal[workbenchPanel]
 	// afterPress 在任意一行按下后调用，窄窗口用它收起临时展开的导航栏。
@@ -94,8 +90,9 @@ func (m sidebarModel) row(icon func() *core.SVG, label, testID string, count fun
 
 // workbenchSidebar 是与「工作助手」同款的左侧导航栏：白底、右侧一条细线，
 // 分组标题下是「图标 + 文字 + 计数」的导航行，选中行铺一层强调色并在左侧
-// 压一条竖线；「设置」固定在底部。分组依次是 工作台 → 项目 → 处理 → 系统。
-// 调用方放在 Dynamic 里，数据变化时重建。
+// 压一条竖线；「设置」固定在底部。分组依次是 工作台 → 项目 → 处理 → 系统，
+// 除「选择显示的项目」「项目概览」「设置」开面板外，每一行都是右侧内容区
+// 的一页。调用方放在 Dynamic 里，数据变化时重建。
 func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 	colors := ui.ColorsOf(cx)
 	// 导航栏里的滚动条只在滚动时出现，不像详情那样常显。
@@ -177,10 +174,13 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 	add(m.row(lucide.ListChecks, "选择显示的项目", "open-project-picker", nil, m.pickerOpen.Get, func() { m.pickerOpen.Set(true) }))
 	add(m.row(lucide.FolderSearch, "项目概览", "open-projects", nil, m.browse.projectsOpen.Get, func() { m.browse.projectsOpen.Set(true) }))
 
+	// 「处理」「系统」两组的每一行也是右侧内容区的一页；「CLI 流程」带着待批准的方案数。
 	rows = append(rows, sidebarSection(cx, "处理", 16))
-	add(m.row(lucide.Bot, "智能体", "open-agent-runs", nil, m.agentRuns.Get, func() { m.agentRuns.Set(true) }))
+	add(m.row(lucide.Bot, "智能体", "nav-agents", nil, func() bool { return m.panel.Get() == panelAgents }, func() {
+		m.panel.Set(panelAgents)
+	}))
 	if m.props.OnStartCLIFlow != nil {
-		add(m.row(lucide.Activity, "CLI 流程", "open-cli-flows", func() int {
+		add(m.row(lucide.Activity, "CLI 流程", "nav-cli-flows", func() int {
 			pending := 0
 			for _, flow := range m.props.data().CLIFlows {
 				if flow.AwaitingApproval() {
@@ -188,16 +188,22 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 				}
 			}
 			return pending
-		}, m.cliFlows.Get, func() { m.cliFlows.Set(true) }))
+		}, func() bool { return m.panel.Get() == panelCLIFlows }, func() {
+			m.panel.Set(panelCLIFlows)
+		}))
 	}
 
 	if m.props.NotifyHistory != nil || m.props.OnLoadLogs != nil {
 		rows = append(rows, sidebarSection(cx, "系统", 16))
 		if m.props.NotifyHistory != nil {
-			add(m.row(lucide.Bell, "通知", "open-notify-history", nil, m.notifyHistory.Get, func() { m.notifyHistory.Set(true) }))
+			add(m.row(lucide.Bell, "通知", "nav-notify", nil, func() bool { return m.panel.Get() == panelNotify }, func() {
+				m.panel.Set(panelNotify)
+			}))
 		}
 		if m.props.OnLoadLogs != nil {
-			add(m.row(lucide.ScrollText, "日志", "open-logs", nil, m.logs.Get, func() { m.logs.Set(true) }))
+			add(m.row(lucide.ScrollText, "日志", "nav-logs", nil, func() bool { return m.panel.Get() == panelLogs }, func() {
+				m.panel.Set(panelLogs)
+			}))
 		}
 	}
 

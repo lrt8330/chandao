@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/base/datatable"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -20,7 +19,21 @@ const (
 	logFilterCrash    logFilter = "crash"
 )
 
-func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEntryView, string)), toaster *ui.Toaster) core.Node {
+// logsPage 是「日志」页：本机运行日志，按来源、级别与关键字筛选，点一行
+// 复制这条日志。内边距与背景由右侧内容区提供。
+type logsPage struct {
+	props   WorkbenchProps
+	toaster *ui.Toaster
+}
+
+func (p logsPage) Render(cx *core.Scope) core.Node {
+	return logsBody(cx, p.props.OnLoadLogs, p.toaster)
+}
+
+// logsBody 是「日志」页的正文。每次进入这一页都构建一次：进来就读一遍，
+// 之后按「刷新」重读。
+func logsBody(cx *core.Scope, load func(func([]LogEntryView, string)), toaster *ui.Toaster) core.Node {
+	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	entries := core.NewSignal(cx, &[]LogEntryView{})
 	loading := core.NewSignal(cx, false)
@@ -59,6 +72,10 @@ func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEnt
 		loading.Set(true)
 		errMessage.Set("")
 		load(func(list []LogEntryView, message string) {
+			// 离开这一页之后才读到的结果不再写回来。
+			if cx.Disposed() {
+				return
+			}
 			loading.Set(false)
 			if message != "" {
 				errMessage.Set(message)
@@ -67,16 +84,7 @@ func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEnt
 			entries.Set(&list)
 		})
 	}
-	loaded := false
-	cx.Effect(func() {
-		if open.Get() && !loaded {
-			loaded = true
-			refresh()
-		}
-		if !open.Get() {
-			loaded = false
-		}
-	})
+	refresh()
 	columns := func() []datatable.Column {
 		return []datatable.Column{
 			{Key: "time", Title: "时间", Width: 160, Fixed: true},
@@ -85,22 +93,17 @@ func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEnt
 			{Key: "message", Title: "内容", Width: 560, MinWidth: 240},
 		}
 	}
-	return ui.Dialog{
-		TestID: "logs-dialog", Title: "运行日志", Label: "运行日志",
-		Open: open.Get,
-		OnOpenChange: func(shown bool, _ base.Reason) {
-			if !shown {
-				open.Set(false)
-			}
-		},
-		StyleFunc: func() core.Style {
-			window := cx.Env().Window()
-			width := min(core.Points(1000), max(core.Points(360), window.Width-80))
-			height := min(core.Points(660), max(core.Points(360), window.Height-80))
-			return dialogChrome(cx).Merge(core.Style{Width: core.Pt(width), Height: core.Pt(height)})
-		},
+	return core.View{
+		TestID: "logs",
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 12},
 		Children: []core.Node{
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
+			pageHeader(cx, "运行日志", func() string {
+				return "应用、看护与崩溃三类来源的本机日志；点一行复制这条日志"
+			},
+				core.Text{TestID: "logs-count", ContentFunc: func() string { return fmt.Sprintf("%d 条", len(filtered())) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				ui.Button{Text: "刷新", TestID: "logs-refresh", Variant: ui.ButtonOutline, Icon: lucide.RefreshCw, OnPress: refresh},
+			),
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 				ui.Tabs[logFilter]{
 					Label: "日志来源", Value: filter.Get, OnChange: filter.Set,
 					Options: []ui.Option[logFilter]{
@@ -110,12 +113,6 @@ func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEnt
 						{Value: logFilterCrash, Label: "崩溃", TestID: "logs-filter-crash"},
 					},
 				},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-					core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 条", len(filtered())) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-					ui.Button{Text: "刷新", TestID: "logs-refresh", Variant: ui.ButtonOutline, Icon: lucide.RefreshCw, OnPress: refresh},
-				}},
-			}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
 				ui.Tabs[string]{
 					Label: "日志级别", Value: level.Get, OnChange: level.Set,
 					Options: []ui.Option[string]{
@@ -126,13 +123,13 @@ func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEnt
 						{Value: "PANIC", Label: "PANIC", TestID: "logs-level-panic"},
 					},
 				},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-					ui.Input{TestID: "logs-query", Placeholder: "筛选关键字：事项、错误、时间", Value: query.Get, OnChange: query.Set,
-						ReturnKeyType: core.ReturnKeySearch, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-					ui.Button{Text: "清除筛选", TestID: "logs-query-clear", Variant: ui.ButtonGhost,
-						Disabled: func() bool { return strings.TrimSpace(query.Get()) == "" },
-						OnPress:  func() { query.Set("") }},
-				}},
+			}},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
+				ui.Input{TestID: "logs-query", Placeholder: "筛选关键字：事项、错误、时间", Value: query.Get, OnChange: query.Set,
+					ReturnKeyType: core.ReturnKeySearch, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+				ui.Button{Text: "清除筛选", TestID: "logs-query-clear", Variant: ui.ButtonGhost,
+					Disabled: func() bool { return strings.TrimSpace(query.Get()) == "" },
+					OnPress:  func() { query.Set("") }},
 			}},
 			core.Show{When: loading.Get, Then: func(*core.Scope) core.Node {
 				return core.Text{Content: "正在读取日志…", TestID: "logs-loading", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}
@@ -190,9 +187,6 @@ func logsDialog(cx *core.Scope, open *core.Signal[bool], load func(func([]LogEnt
 					showFeedback(toaster, ui.ToastSuccess, "已复制日志", "可粘贴给开发排查")
 				},
 			},
-		},
-		Footer: []core.Node{
-			ui.Button{Text: "关闭", TestID: "close-logs", Variant: ui.ButtonOutline, OnPress: func() { open.Set(false) }},
 		},
 	}
 }

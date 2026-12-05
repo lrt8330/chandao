@@ -5,30 +5,41 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/nsgo-dev/nsgo/ui"
 )
 
-// 待审方案要能在对话框里看到方案正文，并直接批准。
-func TestCLIFlowsDialogShowsPlanAndApproves(t *testing.T) {
+// startPage 在工作台同款的窗口里单独渲染一页正文，页面靠 FlexGrow 填满。
+func startPage(t *testing.T, render func(cx *core.Scope) core.Node) *nsgotest.App {
+	t.Helper()
+	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}, Children: []core.Node{render(cx)}}
+	}, workbenchTestOptions()...)
+}
+
+// 待审方案要能在页面上看到方案正文，并直接批准。
+func TestCLIFlowsPageShowsPlanAndApproves(t *testing.T) {
 	flows := []CLIFlowView{{
 		ItemKey: "bug:2339", Title: "登录白屏", Project: "智慧停车云平台",
 		Stage: "plan_review", StageLabel: "待审方案", Complexity: "complex",
 		Plan: "1. 改 login.go 的空值判断 2. 补单测",
 	}}
 	var approved, rejected string
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		open := core.NewSignal(cx, true)
-		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
+	app := startPage(t, func(cx *core.Scope) core.Node {
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows },
 			func(key string) { approved = key },
 			func(key string) { rejected = key },
 			nil,
-			nil,
-			ui.NewToaster(cx))
-	}, workbenchTestOptions()...)
+			nil)
+	})
 
 	app.Find("id:cli-flows")
 	app.Find("text:待审方案")
 	app.Find("text:方案：1. 改 login.go 的空值判断 2. 补单测")
+	// 标题行带着条数与待批数。
+	app.Find("text:自动处理的记录；共 1 条记录，1 条方案待批准")
+	// 页面没有关闭按钮：离开走左侧导航。
+	if app.Exists("id:close-cli-flows") {
+		t.Fatal("the CLI flows page has a close button: pages are left through the sidebar")
+	}
 
 	app.Press("id:approve-bug:2339")
 	if approved != "bug:2339" {
@@ -41,27 +52,26 @@ func TestCLIFlowsDialogShowsPlanAndApproves(t *testing.T) {
 }
 
 // 没有记录时给出说明，不渲染空列表。
-func TestCLIFlowsDialogEmptyState(t *testing.T) {
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		open := core.NewSignal(cx, true)
-		return cliFlowsDialog(cx, func() []CLIFlowView { return nil }, open, nil, nil, nil, nil, ui.NewToaster(cx))
-	}, workbenchTestOptions()...)
+func TestCLIFlowsPageEmptyState(t *testing.T) {
+	app := startPage(t, func(cx *core.Scope) core.Node {
+		return cliFlowsBody(cx, func() []CLIFlowView { return nil }, nil, nil, nil, nil)
+	})
 
+	app.Find("id:cli-flows-empty")
 	app.Find("text:还没有自动处理记录。在设置里启用 CLI 自动处理后，分诊结果与方案会出现在这里。")
 }
 
 // 失败记录显示重试按钮，点击后重新跑这条事项。
-func TestCLIFlowsDialogRetriesFailedFlow(t *testing.T) {
+func TestCLIFlowsPageRetriesFailedFlow(t *testing.T) {
 	flows := []CLIFlowView{{
 		ItemKey: "bug:312130", Title: "复杂 Bug", Project: "p",
 		Stage: "failed", StageLabel: "失败", Error: "审核失败：CLI 超时",
 	}}
 	var retried string
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		open := core.NewSignal(cx, true)
-		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
-			nil, nil, func(key string) { retried = key }, nil, ui.NewToaster(cx))
-	}, workbenchTestOptions()...)
+	app := startPage(t, func(cx *core.Scope) core.Node {
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, nil, nil,
+			func(key string) { retried = key }, nil)
+	})
 
 	app.Find("id:retry-bug:312130")
 	app.Find("text:审核失败：CLI 超时")
@@ -72,16 +82,14 @@ func TestCLIFlowsDialogRetriesFailedFlow(t *testing.T) {
 }
 
 // 点「命令与输出」展开该条记录最近一次运行的每步命令与输出。
-func TestCLIFlowsDialogShowsCommandsAndOutput(t *testing.T) {
+func TestCLIFlowsPageShowsCommandsAndOutput(t *testing.T) {
 	flows := []CLIFlowView{{
 		ItemKey: "bug:312130", Title: "复杂 Bug", Project: "p",
 		Stage: "failed", StageLabel: "失败", Error: "审核失败：CLI 超时",
 	}}
 	var requested string
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		open := core.NewSignal(cx, true)
-		return cliFlowsDialog(cx, func() []CLIFlowView { return flows }, open,
-			nil, nil, nil,
+	app := startPage(t, func(cx *core.Scope) core.Node {
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, nil, nil, nil,
 			func(key string, done func(CLIFlowDetailView, string)) {
 				requested = key
 				done(CLIFlowDetailView{
@@ -91,9 +99,8 @@ func TestCLIFlowsDialogShowsCommandsAndOutput(t *testing.T) {
 						{Label: "执行", Command: "zcode -p <prompt>", Output: "已修复并补单测", Truncated: true},
 					},
 				}, "")
-			},
-			ui.NewToaster(cx))
-	}, workbenchTestOptions()...)
+			})
+	})
 
 	app.Press("id:detail-bug:312130")
 	app.Settle()

@@ -10,7 +10,7 @@ import (
 // commandDialog 是 Ctrl+K 命令面板：把工作台的全部动作收进一个可搜索
 // 的快速入口。条目分组展示，选中即执行并关闭。导航类的条目改的是右侧
 // 内容区的当前页（panel）。
-func commandDialog(cx *core.Scope, props WorkbenchProps, panel *core.Signal[workbenchPanel], settingsOpen, notifyHistoryOpen, changesOnly, othersOnly, open *core.Signal[bool]) core.Node {
+func commandDialog(cx *core.Scope, props WorkbenchProps, panel *core.Signal[workbenchPanel], settingsOpen, changesOnly, othersOnly, open *core.Signal[bool]) core.Node {
 	items := func() []base.CommandItem {
 		refresh := base.CommandItem{
 			ID: "refresh", Label: "立即刷新", Group: "操作",
@@ -57,7 +57,7 @@ func commandDialog(cx *core.Scope, props WorkbenchProps, panel *core.Signal[work
 				panel.Set(panelReport)
 			}
 		case "history":
-			notifyHistoryOpen.Set(true)
+			panel.Set(panelNotify)
 		case "settings":
 			settingsOpen.Set(true)
 		case "changes-only":

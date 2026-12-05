@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -17,10 +16,19 @@ type cliFlowDetailState struct {
 	errText string
 }
 
-// cliFlowsDialog 展示 CLI 自动处理的记录：分诊结论、待审方案、执行结果与
+// cliFlowsPage 是「CLI 流程」页：CLI 自动处理的记录。内边距与背景由右侧
+// 内容区提供。
+type cliFlowsPage struct{ props WorkbenchProps }
+
+func (p cliFlowsPage) Render(cx *core.Scope) core.Node {
+	return cliFlowsBody(cx, func() []CLIFlowView { return p.props.data().CLIFlows },
+		p.props.OnApproveCLIFlow, p.props.OnRejectCLIFlow, p.props.OnRetryCLIFlow, p.props.OnCLIFlowDetail)
+}
+
+// cliFlowsBody 展示 CLI 自动处理的记录：分诊结论、待审方案、执行结果与
 // 审核意见，待审方案可以在这里直接批准或驳回；失败记录可以重试，任意记录
 // 都能展开查看每步的真实命令与输出。
-func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signal[bool], onApprove, onReject, onRetry func(string), onDetail func(string, func(CLIFlowDetailView, string)), toaster *ui.Toaster) core.Node {
+func cliFlowsBody(cx *core.Scope, flows func() []CLIFlowView, onApprove, onReject, onRetry func(string), onDetail func(string, func(CLIFlowDetailView, string))) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	selected := core.NewSignal(cx, "")
@@ -31,6 +39,10 @@ func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signa
 		}
 		detail.Set(cliFlowDetailState{key: key, loading: true})
 		onDetail(key, func(view CLIFlowDetailView, errText string) {
+			// 离开这一页之后才读到的结果不再写回来。
+			if cx.Disposed() {
+				return
+			}
 			current := detail.Get()
 			if current.key != key {
 				return
@@ -51,51 +63,44 @@ func cliFlowsDialog(cx *core.Scope, flows func() []CLIFlowView, open *core.Signa
 		selected.Set(key)
 		loadDetail(key)
 	}
-	return ui.Dialog{
+	summary := func() string {
+		list := flows()
+		pending := 0
+		for _, flow := range list {
+			if flow.AwaitingApproval() {
+				pending++
+			}
+		}
+		if pending > 0 {
+			return fmt.Sprintf("共 %d 条记录，%d 条方案待批准", len(list), pending)
+		}
+		return fmt.Sprintf("共 %d 条记录", len(list))
+	}
+	return core.View{
 		TestID: "cli-flows",
-		Title:  "CLI 自动处理",
-		Open:   open.Get,
-		OnOpenChange: func(value bool, _ base.Reason) {
-			open.Set(value)
-		},
-		StyleFunc: func() core.Style { return dialogChrome(cx) },
-		DescriptionFunc: func() string {
-			list := flows()
-			pending := 0
-			for _, flow := range list {
-				if flow.AwaitingApproval() {
-					pending++
-				}
-			}
-			if pending > 0 {
-				return fmt.Sprintf("共 %d 条记录，%d 条方案待批准", len(list), pending)
-			}
-			return fmt.Sprintf("共 %d 条记录", len(list))
-		},
+		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 14},
 		Children: []core.Node{
-			core.Show{
-				When: func() bool { return len(flows()) == 0 },
-				Then: func(cx *core.Scope) core.Node {
-					return core.Text{Content: "还没有自动处理记录。在设置里启用 CLI 自动处理后，分诊结果与方案会出现在这里。",
-						Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}
-				},
-			},
-			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 10}, Children: []core.Node{
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					list := flows()
-					rows := make([]core.Node, 0, len(list))
-					for _, flow := range list {
-						rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject, onRetry, toggleDetail))
-						if selected.Get() == flow.ItemKey {
-							rows = append(rows, cliFlowDetailPanel(cx, detail))
-						}
+			pageHeader(cx, "CLI 自动处理", func() string { return "自动处理的记录；" + summary() }),
+			// 这个 Dynamic 只认记录。展开的那一条与它的详情各在自己的作用域里。
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				list := flows()
+				if len(list) == 0 {
+					return core.View{TestID: "cli-flows-empty", Style: ui.FillRest.Merge(core.Style{Padding: core.All(24), AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{
+						core.Text{Content: "还没有自动处理记录。在设置里启用 CLI 自动处理后，分诊结果与方案会出现在这里。",
+							Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+					}}
+				}
+				rows := make([]core.Node, 0, len(list))
+				for _, flow := range list {
+					rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject, onRetry, toggleDetail))
+					if selected.Get() == flow.ItemKey {
+						rows = append(rows, cliFlowDetailPanel(cx, detail))
 					}
-					return core.View{Style: core.Style{Gap: 10}, Children: rows}
-				}),
-			}},
-		},
-		Footer: []core.Node{
-			ui.Button{Text: "关闭", TestID: "close-cli-flows", Variant: ui.ButtonOutline, OnPress: func() { open.Set(false) }},
+				}
+				return ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 10, Padding: core.Edges{Right: 4}}, Children: []core.Node{
+					core.View{Style: core.Style{Gap: 10}, Children: rows},
+				}}
+			}),
 		},
 	}
 }

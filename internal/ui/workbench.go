@@ -23,10 +23,6 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	filter := core.NewSignal(cx, itemFilterAll)
 	changesOnly := core.NewSignal(cx, false)
 	settingsOpen := core.NewSignal(cx, false)
-	notifyHistoryOpen := core.NewSignal(cx, false)
-	agentRunsOpen := core.NewSignal(cx, false)
-	cliFlowsOpen := core.NewSignal(cx, false)
-	logsOpen := core.NewSignal(cx, false)
 	paletteOpen := core.NewSignal(cx, false)
 	// Ctrl+K 打开命令面板，Ctrl+R 立即刷新；绑定随工作台存活。
 	cx.OnKey("mod+k", func() { paletteOpen.Set(!paletteOpen.Get()) })
@@ -364,13 +360,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		},
 		Children: []core.Node{
 			settingsDialog(cx, props, settingsOpen),
-			cliFlowsDialog(cx, func() []CLIFlowView { return props.data().CLIFlows }, cliFlowsOpen,
-				props.OnApproveCLIFlow, props.OnRejectCLIFlow, props.OnRetryCLIFlow, props.OnCLIFlowDetail, toaster),
-			agentRunsDialog(cx, func() []AgentRunView { return props.data().AgentRuns }, agentRunsOpen,
-				props.OnImportAgentResult, props.OnWriteBackComment, props.OnAgentRunDetail, focusAgentRunItem, toaster),
-			notificationHistoryDialog(cx, props.NotifyHistory, notifyHistoryOpen),
-			logsDialog(cx, logsOpen, props.OnLoadLogs, toaster),
-			commandDialog(cx, props, panel, settingsOpen, notifyHistoryOpen, changesOnly, othersOnly, paletteOpen),
+			commandDialog(cx, props, panel, settingsOpen, changesOnly, othersOnly, paletteOpen),
 			actions.confirmDialog(cx),
 			actions.formDialog(cx),
 			browse.overview(cx, props.data, requestAll),
@@ -379,7 +369,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginShell(cx, props, settingsOpen) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, kpis.Get, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, othersOnly, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen, actions, browse, exportItem, dispatchItem, dispatchLabel, toaster, &listRef, useFullSet, localPaging, otherItems.Get, othersCounts.Get, detailReload, panel)
+					return workbenchBody(cx, props, kpis.Get, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, othersOnly, settingsOpen, actions, browse, exportItem, dispatchItem, dispatchLabel, focusAgentRunItem, toaster, &listRef, useFullSet, localPaging, otherItems.Get, othersCounts.Get, detailReload, panel)
 				},
 			},
 			TopToasts(toaster, "workbench-toasts"),
@@ -406,15 +396,19 @@ const (
 )
 
 // workbenchPanel 是右侧内容区当前显示的那一页。左侧导航栏是统一的路由：
-// 「全部指派 / 本轮变化 / 其它 / 项目」都是指派列表的不同范围，另外三页
-// 各有自己的内容。
+// 「全部指派 / 本轮变化 / 其它 / 项目」都是指派列表的不同范围，其余各页
+// （待我评审、我的、报表、智能体、CLI 流程、通知、日志）各有自己的内容。
 type workbenchPanel string
 
 const (
-	panelList   workbenchPanel = "list"
-	panelReview workbenchPanel = "review"
-	panelMine   workbenchPanel = "mine"
-	panelReport workbenchPanel = "report"
+	panelList     workbenchPanel = "list"
+	panelReview   workbenchPanel = "review"
+	panelMine     workbenchPanel = "mine"
+	panelReport   workbenchPanel = "report"
+	panelAgents   workbenchPanel = "agents"
+	panelCLIFlows workbenchPanel = "cli-flows"
+	panelNotify   workbenchPanel = "notify"
+	panelLogs     workbenchPanel = "logs"
 )
 
 const (
@@ -492,16 +486,15 @@ type workbenchModel struct {
 	changesOnly       *core.Signal[bool]
 	othersOnly        *core.Signal[bool]
 	settingsOpen      *core.Signal[bool]
-	notifyHistory     *core.Signal[bool]
-	agentRuns         *core.Signal[bool]
-	cliFlows          *core.Signal[bool]
-	logs              *core.Signal[bool]
 	pickerOpen        *core.Signal[bool]
 	actions           *itemActionController
 	browse            *localBrowse
 	exportItem        func(domain.Item)
 	dispatchItem      func(domain.Item)
 	dispatchLabel     func() string
+	// focusAgentRunItem 是智能体页「打开事项确认执行」的出口：内容区回到
+	// 指派列表并定位到那个事项。
+	focusAgentRunItem func(itemKey string)
 	toaster           *ui.Toaster
 	listRef           *core.Ref
 	useFullSet        func() bool
@@ -522,7 +515,7 @@ type workbenchModel struct {
 	panel         *core.Signal[workbenchPanel]
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly, othersOnly, settingsOpen, notifyHistoryOpen, agentRunsOpen, cliFlowsOpen, logsOpen *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, listRef *core.Ref, useFullSet, localPaging func() bool, others func() []domain.Item, othersCounts func() othersKpis, reload *core.Signal[int], panel *core.Signal[workbenchPanel]) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly, othersOnly, settingsOpen *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, focusAgentRunItem func(string), toaster *ui.Toaster, listRef *core.Ref, useFullSet, localPaging func() bool, others func() []domain.Item, othersCounts func() othersKpis, reload *core.Signal[int], panel *core.Signal[workbenchPanel]) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -580,9 +573,8 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, 
 	model := &workbenchModel{
 		props: props, kpis: kpis, entries: entries, totalItems: totalItems, loadPage: loadPage,
 		page: page, pageSize: pageSize, selection: selection, onSelectionChange: onSelectionChange, selectedKey: selectedKey,
-		filter: filter, changesOnly: changesOnly, othersOnly: othersOnly, settingsOpen: settingsOpen, notifyHistory: notifyHistoryOpen,
-		agentRuns: agentRunsOpen, cliFlows: cliFlowsOpen, logs: logsOpen, actions: actions, browse: browse, pickerOpen: projectPickerOpen,
-		exportItem: exportItem, dispatchItem: dispatchItem, dispatchLabel: dispatchLabel, toaster: toaster,
+		filter: filter, changesOnly: changesOnly, othersOnly: othersOnly, settingsOpen: settingsOpen, actions: actions, browse: browse, pickerOpen: projectPickerOpen,
+		exportItem: exportItem, dispatchItem: dispatchItem, dispatchLabel: dispatchLabel, focusAgentRunItem: focusAgentRunItem, toaster: toaster,
 		listRef: listRef, useFullSet: useFullSet, localPaging: localPaging, others: others, othersCounts: othersCounts,
 		reload: reload, view: view, split: split.Get,
 		sidebarShown: sidebarShown.Get, sidebarPinned: sidebarPinned, detailWidth: detailWidth.Get,
@@ -590,7 +582,6 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, 
 	}
 	sidebar := sidebarModel{
 		props: props, kpis: kpis, browse: browse, changesOnly: changesOnly, othersOnly: othersOnly, settingsOpen: settingsOpen,
-		notifyHistory: notifyHistoryOpen, agentRuns: agentRunsOpen, cliFlows: cliFlowsOpen, logs: logsOpen,
 		pickerOpen: projectPickerOpen, panel: panel, others: others,
 		// 窄窗口里导航栏是临时展开的，选完一行就收回去，把宽度让给内容。
 		afterPress: func() {
@@ -612,7 +603,8 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, 
 }
 
 // workbenchContent 是右侧内容区：顶上是错误横幅，下面按左侧导航选中的那一页
-// 显示——指派列表、待我评审、我的或报表；「选择显示的项目」面板盖在上面。
+// 显示——指派列表、待我评审、我的、报表、智能体、CLI 流程、通知或日志；
+// 「选择显示的项目」面板盖在上面。
 func workbenchContent(cx *core.Scope, m *workbenchModel) core.Node {
 	return core.View{
 		TestID: "workbench-content",
@@ -643,6 +635,14 @@ func workbenchContent(cx *core.Scope, m *workbenchModel) core.Node {
 					return myDashboardPage{props: m.props}
 				case panelReport:
 					return reportPage{props: m.props}
+				case panelAgents:
+					return agentRunsPage{props: m.props, toaster: m.toaster, onFocusItem: m.focusAgentRunItem}
+				case panelCLIFlows:
+					return cliFlowsPage{props: m.props}
+				case panelNotify:
+					return notifyHistoryPage{props: m.props}
+				case panelLogs:
+					return logsPage{props: m.props, toaster: m.toaster}
 				}
 				return listPage{m: m}
 			}),
@@ -699,6 +699,19 @@ func (p myDashboardPage) Render(cx *core.Scope) core.Node {
 type reportPage struct{ props WorkbenchProps }
 
 func (p reportPage) Render(cx *core.Scope) core.Node { return reportBody(cx, p.props.NotifyHistory) }
+
+// pageHeader 是右侧内容区各页的标题行：左边是大标题与一行说明，右边是
+// 这一页的动作按钮。
+func pageHeader(cx *core.Scope, title string, description func() string, actions ...core.Node) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 12}, Children: []core.Node{
+		core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Gap: 4}, Children: []core.Node{
+			core.Text{Content: title, Role: core.RoleHeader, Style: ui.TypeHeading},
+			core.Text{ContentFunc: description, MaxLines: 2, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+		}},
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, FlexShrink: 0}, Children: actions},
+	}}
+}
 
 // scopeTitle 是标题卡的大标题：当前看的是哪一范围。项目优先，其次是
 // 「其它」「本轮变化」，再按类型；都没有条件时就是全部指派记录。

@@ -750,7 +750,8 @@ func TestWorkbenchShellShowsSidebarHeaderAndStatus(t *testing.T) {
 	}
 
 	// 分组依次是 工作台 → 项目 → 处理 → 系统，各入口都在导航栏里（「报表」
-	// 「通知」要配了通知历史存储才出现，这里不在预期内）。
+	// 「通知」要配了通知历史存储才出现，「CLI 流程」要开了自动处理才出现，
+	// 这里都不在预期内）。
 	sections := []string{"工作台", "项目", "处理", "系统"}
 	for i, label := range sections {
 		section := app.Find("id:sidebar-section-" + label)
@@ -762,7 +763,7 @@ func TestWorkbenchShellShowsSidebarHeaderAndStatus(t *testing.T) {
 		}
 	}
 	for _, id := range []string{"nav-assigned", "nav-changes", "nav-my", "open-project-picker", "open-projects",
-		"open-agent-runs", "open-logs", "open-settings"} {
+		"nav-agents", "nav-logs", "open-settings"} {
 		app.Find("id:" + id)
 	}
 	// 没标识过项目时，「项目」分组里没有项目行。
@@ -2184,79 +2185,6 @@ func TestSettingsAutoStartToggle(t *testing.T) {
 	app.Settle()
 }
 
-// 智能体任务对话框：空态提示、记录行渲染、剪贴板导入回调。
-func TestAgentRunsDialog(t *testing.T) {
-	var requests, writebacks, focused int
-	app := startWorkbench(t, WorkbenchProps{
-		Data: WorkbenchData{Connected: true, PollSeconds: 60, AgentRuns: []AgentRunView{
-			{Dir: "C:/runs/task-999/x", ItemKey: "task-999", ItemType: "task", ItemID: "999",
-				Suggest: "任务可标记为完成", Status: "done", Completion: "完全解决",
-				Message: "已在 result.md 收到回报。", StartedAt: time.Now()},
-			{ItemKey: "task-998", Status: "timeout", Message: "等待结果超时。", StartedAt: time.Now().Add(-time.Hour)},
-		}},
-		OnImportAgentResult: func(done func(string)) { requests++; done("") },
-		OnWriteBackComment:  func(done func(string)) { writebacks++; done("") },
-		OnAgentRunDetail: func(dir string, done func(detail AgentRunDetailView, errMessage string)) {
-			done(AgentRunDetailView{
-				Events:   []AgentRunEventView{{Time: time.Now(), Type: "injected", Message: "已把任务粘贴到 Qoder"}},
-				Result:   "## 问题分析\n根因说明",
-				Suggest:  "任务可标记为完成",
-				ItemType: "task", ItemID: "999",
-			}, "")
-		},
-		OnFocusAgentRunItem: func(itemKey string) { focused++ },
-	})
-	app.Press("id:open-agent-runs")
-	app.Settle()
-	app.Find("id:agent-runs")
-	app.Find("text:已完成 · task-999 · 完全解决")
-	app.Find("text:超时 · task-998")
-
-	// 点行 → 加载详情 → 时间线、回报全文与建议操作。
-	app.Press("text:已完成 · task-999 · 完全解决")
-	app.Settle()
-	app.Find("id:agent-run-detail")
-	app.Find(`text:回报全文
-## 问题分析
-根因说明`)
-	app.Find("text:建议的禅道操作：任务可标记为完成")
-
-	// 建议操作 → 跳转事项（对话框关闭）。
-	app.Press("id:focus-agent-item")
-	app.Settle()
-	app.WaitForGone("id:agent-runs", time.Second)
-	if focused != 1 {
-		t.Fatalf("focus requests = %d, want 1", focused)
-	}
-
-	// 重新打开验证写回与导入回调。
-	app.Press("id:open-agent-runs")
-	app.Settle()
-	app.Press("id:writeback-agent-comment")
-	app.Settle()
-	if writebacks != 1 {
-		t.Fatalf("writeback requests = %d, want 1", writebacks)
-	}
-	app.Find(`text:写回成功`)
-	app.Press("id:import-agent-result")
-	app.Settle()
-	if requests != 1 {
-		t.Fatalf("import requests = %d, want 1", requests)
-	}
-	app.Find(`text:导入成功`)
-	app.Press("id:close-agent-runs")
-	app.WaitForGone("id:agent-runs", time.Second)
-}
-
-func TestAgentRunsDialogEmptyState(t *testing.T) {
-	app := startWorkbench(t, WorkbenchProps{Data: WorkbenchData{Connected: true, PollSeconds: 60}})
-	app.Press("id:open-agent-runs")
-	app.Settle()
-	app.Find("id:agent-runs-empty")
-	app.Press("id:close-agent-runs")
-	app.WaitForGone("id:agent-runs", time.Second)
-}
-
 // 终态事项：可从「本轮变化」定位详情；「仅看变化」可见；动作栏隐藏。
 func TestTerminalChangeLocatableFromChanges(t *testing.T) {
 	finished := domain.Item{ID: "500", Type: domain.ItemTask, Title: "已完成的收尾任务", Project: "Web 平台", Status: "done", URL: "https://zentao.example.invalid/biz/task-view-500.html"}
@@ -2306,8 +2234,9 @@ func TestSettingsSendKeyOption(t *testing.T) {
 	}
 }
 
-// 点击工作台头的「CLI 流程」应打开对话框并展示待审方案。
-func TestWorkbenchOpensCLIFlowsDialog(t *testing.T) {
+// 导航栏「处理」分组里的「CLI 流程」带着待批数量，点下去右侧内容区换成
+// CLI 自动处理页，待审方案与批准按钮都在页面上。
+func TestSidebarOpensCLIFlowsPage(t *testing.T) {
 	initial := WorkbenchData{
 		Connected: true, NeedsLogin: false, Account: "alice",
 		Items: []domain.Item{{ID: "312130", Type: domain.ItemBug, Title: "复杂 Bug", Project: "p", Status: "active"}},
@@ -2327,14 +2256,21 @@ func TestWorkbenchOpensCLIFlowsDialog(t *testing.T) {
 		})
 	}, workbenchTestOptions()...)
 
-	// 导航栏「处理」分组里的「CLI 流程」带着待批数量（行内最后一个文本）。
-	cli := app.Find("id:open-cli-flows")
+	// 待批数量在行内最后一个文本。
+	cli := app.Find("id:nav-cli-flows")
 	if got := cli.Children[len(cli.Children)-1].Text; got != "1" {
 		t.Fatalf("CLI 流程 pending count = %q, want 1", got)
 	}
-	app.Press("id:open-cli-flows")
+	app.Press("id:nav-cli-flows")
+	app.Settle()
 	app.Find("id:cli-flows")
 	app.Find("text:待审方案")
 	app.Find("text:方案：1. 新增 parser 2. 补测试")
 	app.Find("id:approve-bug:312130")
+	if !app.Find("id:nav-cli-flows").Props.Selected {
+		t.Fatal("「CLI 流程」is not marked selected on its page")
+	}
+	if app.Exists("id:workbench-list") || app.Exists("id:close-cli-flows") {
+		t.Fatal("the CLI flows page must replace the list and have no close button")
+	}
 }

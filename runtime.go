@@ -113,8 +113,11 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 	r.loadCLIFlows()
 	go r.cliLoop(ctx)
 	// Windows 11 的窗口边框由 DWM 画，应用主题改不到；这里直接改成流动的香槟金。
+	// 减弱动效的设置在界面线程里读：Untracked 会动当前运行时的依赖记录，
+	// 放到别的协程上就和界面线程抢了。
+	reduceMotion := core.Untracked(cx, cx.Env().ReduceMotion)
 	go func() {
-		if hr := animateWindowBorder(ctx, core.Untracked(cx, cx.Env().ReduceMotion)); hr == 0 {
+		if hr := animateWindowBorder(ctx, reduceMotion); hr == 0 {
 			r.log.Infof("窗口边框已改为流动的香槟金")
 			return
 		} else {

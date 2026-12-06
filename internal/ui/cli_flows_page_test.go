@@ -15,6 +15,9 @@ func startPage(t *testing.T, render func(cx *core.Scope) core.Node) *nsgotest.Ap
 	}, workbenchTestOptions()...)
 }
 
+// writable 是没开只读的禅道。
+var writable = func() bool { return false }
+
 // 待审方案要能在页面上看到方案正文，并直接批准。
 func TestCLIFlowsPageShowsPlanAndApproves(t *testing.T) {
 	flows := []CLIFlowView{{
@@ -24,7 +27,7 @@ func TestCLIFlowsPageShowsPlanAndApproves(t *testing.T) {
 	}}
 	var approved, rejected string
 	app := startPage(t, func(cx *core.Scope) core.Node {
-		return cliFlowsBody(cx, func() []CLIFlowView { return flows },
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, writable,
 			func(key string) { approved = key },
 			func(key string) { rejected = key },
 			nil,
@@ -54,7 +57,7 @@ func TestCLIFlowsPageShowsPlanAndApproves(t *testing.T) {
 // 没有记录时给出说明，不渲染空列表。
 func TestCLIFlowsPageEmptyState(t *testing.T) {
 	app := startPage(t, func(cx *core.Scope) core.Node {
-		return cliFlowsBody(cx, func() []CLIFlowView { return nil }, nil, nil, nil, nil)
+		return cliFlowsBody(cx, func() []CLIFlowView { return nil }, writable, nil, nil, nil, nil)
 	})
 
 	app.Find("id:cli-flows-empty")
@@ -69,7 +72,7 @@ func TestCLIFlowsPageRetriesFailedFlow(t *testing.T) {
 	}}
 	var retried string
 	app := startPage(t, func(cx *core.Scope) core.Node {
-		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, nil, nil,
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, writable, nil, nil,
 			func(key string) { retried = key }, nil)
 	})
 
@@ -81,6 +84,33 @@ func TestCLIFlowsPageRetriesFailedFlow(t *testing.T) {
 	}
 }
 
+// 禅道只读时，批准与重试都会写回禅道：不给入口，标题行说明原因；驳回只改
+// 本地记录，照常可用；记录与「命令与输出」照常能看。
+func TestCLIFlowsPageReadOnlyHidesWriteActions(t *testing.T) {
+	flows := []CLIFlowView{
+		{ItemKey: "bug:2339", Title: "登录白屏", Stage: "plan_review", StageLabel: "待审方案", Plan: "1. 改 login.go"},
+		{ItemKey: "bug:312130", Title: "复杂 Bug", Stage: "failed", StageLabel: "失败"},
+	}
+	var clicked int
+	app := startPage(t, func(cx *core.Scope) core.Node {
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, func() bool { return true },
+			func(string) { clicked++ }, func(string) { clicked++ }, func(string) { clicked++ },
+			func(string, func(CLIFlowDetailView, string)) {})
+	})
+
+	app.Find("text:自动处理的记录；共 2 条记录；禅道是只读模式，不批准、不重试")
+	for _, id := range []string{"approve-bug:2339", "retry-bug:312130"} {
+		if app.Exists("id:" + id) {
+			t.Fatalf("read-only mode still offers %s", id)
+		}
+	}
+	app.Find("id:reject-bug:2339")
+	app.Find("id:detail-bug:312130")
+	if clicked != 0 {
+		t.Fatalf("a write action was triggered in read-only mode: %d", clicked)
+	}
+}
+
 // 点「命令与输出」展开该条记录最近一次运行的每步命令与输出。
 func TestCLIFlowsPageShowsCommandsAndOutput(t *testing.T) {
 	flows := []CLIFlowView{{
@@ -89,7 +119,7 @@ func TestCLIFlowsPageShowsCommandsAndOutput(t *testing.T) {
 	}}
 	var requested string
 	app := startPage(t, func(cx *core.Scope) core.Node {
-		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, nil, nil, nil,
+		return cliFlowsBody(cx, func() []CLIFlowView { return flows }, writable, nil, nil, nil,
 			func(key string, done func(CLIFlowDetailView, string)) {
 				requested = key
 				done(CLIFlowDetailView{

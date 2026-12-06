@@ -167,6 +167,74 @@ func ParseMyWorkStories(body []byte, pageURL string) ([]domain.Item, error) {
 	})
 }
 
+// ParseContributeTasks 解析地盘「贡献」的任务列表（我创建的、我完成的、我指派
+// 的……）。与「待处理」不同，这些列表里有已完结的任务，照常保留。
+func ParseContributeTasks(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		tableID:             "taskTable",
+		objectType:          "task",
+		itemType:            domain.ItemTask,
+		titleClasses:        []string{"c-name", "c-title"},
+		includeFinished:     true,
+		allowMissingUpdated: true,
+	})
+}
+
+// ParseContributeStories 解析地盘「贡献」的研发需求列表（我创建的、我评审过、
+// 我指派的……），含已关闭的需求。
+func ParseContributeStories(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		tableID:             "storyList",
+		objectType:          "story",
+		itemType:            domain.ItemStory,
+		titleClasses:        []string{"c-title", "c-name"},
+		includeFinished:     true,
+		allowMissingUpdated: true,
+	})
+}
+
+// ParseMyTodos 解析地盘「待办」列表（my::todo）：未开始的、进行中的、已完成的
+// 与已关闭的都在，状态照行里的写法（wait / doing / done / closed）。待办不属于
+// 任何项目，项目名统一是「禅道待办」；日期当作截止日期。
+func ParseMyTodos(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		objectType:          "todo",
+		itemType:            domain.ItemTodo,
+		includeFinished:     true,
+		allowMissingUpdated: true,
+		deadlineField:       "date",
+		fixedProject:        "禅道待办",
+	})
+}
+
+// ParseMyTestTasks 解析地盘的测试单列表（my::testtask，待我测的、我执行的）。
+// 行里的 status 是页面文字，状态码在 rawStatus 里（wait / doing / blocked /
+// done）；计划完成日当作截止日期。
+func ParseMyTestTasks(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		objectType:          "testtask",
+		itemType:            domain.ItemTestTask,
+		includeFinished:     true,
+		allowMissingUpdated: true,
+		deadlineField:       "end",
+	})
+}
+
+// ParseMyTestCases 解析地盘的用例列表（my::testcase：指派给我执行的、我创建
+// 的）。行里只有产品编号，项目名先用占位，由网关换成产品的名字。
+//
+// 「指派给我」的一行是一次测试执行：同一条用例关联进几张测试单就有几行，按
+// 用例编号合并成一条（事项按编号认，留页面顺序里的第一行）。
+func ParseMyTestCases(body []byte, pageURL string) ([]domain.Item, error) {
+	return parseAssigned(body, pageURL, assignedSpec{
+		objectType:          "testcase",
+		itemType:            domain.ItemTestCase,
+		includeFinished:     true,
+		allowMissingUpdated: true,
+		mergeDuplicateRows:  true,
+	})
+}
+
 type assignedSpec struct {
 	tableID             string
 	objectType          string
@@ -177,6 +245,14 @@ type assignedSpec struct {
 	// allowMissingStatus 允许列表页不显示状态列（「我的 Bug」这类精简列表），
 	// 此时按行内线索推断状态，而不是整页解析失败。
 	allowMissingStatus bool
+	// deadlineField 是行里当作截止日期的字段（待办的 date、测试单的 end）；空
+	// 表示行里的 deadline。
+	deadlineField string
+	// fixedProject 是行里没有所属项目时用的名字（禅道待办不属于任何项目）。
+	fixedProject string
+	// mergeDuplicateRows 表示同一编号会出现在多行里（地盘「指派给我的用例」），
+	// 按编号合并；其余列表里编号重复说明认错了行，照常报错。
+	mergeDuplicateRows bool
 }
 
 // AssignedPageTotal returns the server-reported number of assigned records.
@@ -424,6 +500,9 @@ func parseAssigned(body []byte, pageURL string, spec assignedSpec) ([]domain.Ite
 			return nil, fmt.Errorf("%w: %s row %d: %w", ErrUnexpectedStructure, spec.objectType, index+1, err)
 		}
 		if _, exists := seen[item.ID]; exists {
+			if spec.mergeDuplicateRows {
+				continue
+			}
 			return nil, fmt.Errorf("%s row %d: %w: %s", spec.objectType, index+1, ErrDuplicateItemID, item.ID)
 		}
 		seen[item.ID] = struct{}{}
@@ -525,6 +604,23 @@ type dtableRecord struct {
 	ResolvedDate   string      `json:"resolvedDate"`
 	ClosedDate     string      `json:"closedDate"`
 	LastEditedDate string      `json:"lastEditedDate"`
+	Deadline       string      `json:"deadline"`
+	// Date 是待办的日期，Begin / End 是测试单的计划起止（YYYY-MM-DD）。
+	Date  string `json:"date"`
+	Begin string `json:"begin"`
+	End   string `json:"end"`
+	// AssignedDate / CreatedDate / FinishedDate 是待办、测试单、用例的行里代替
+	// 「最后编辑」的时间。
+	AssignedDate string `json:"assignedDate"`
+	CreatedDate  string `json:"createdDate"`
+	FinishedDate string `json:"finishedDate"`
+	// Pri 是优先级（禅道的 pri：1–4，数字越小越急）。
+	Pri json.Number `json:"pri"`
+	// Confirmed 是 Bug 的确认状态（禅道 confirmed：0 未确认）；任务、需求的行里
+	// 没有这个字段，保持为空。
+	Confirmed json.Number `json:"confirmed"`
+	// Private 是禅道待办的「私人事务」（禅道的 private：1 是）。
+	Private json.Number `json:"private"`
 
 	// 产品/项目/执行/计划在行里可能是编号、名称，或带名称的对象；行里没有
 	// 现成的名称字段时靠它们兜底。
@@ -584,6 +680,45 @@ func (r dtableRecord) firstNonEmpty(values ...string) string {
 // title 兼容企业版（name）与个人版（title）两种行结构。
 func (r dtableRecord) title() string {
 	return r.firstNonEmpty(r.Title, r.Name)
+}
+
+// 截止日期在行里写成 YYYY-MM-DD。
+var rowDatePattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
+
+// deadline 取行里的截止日期。没填的截止日期有的实例给空值，有的存成零日期
+// （0000-00-00，禅道自己按「没填」处理）：都当作没填，免得被当成早就过期。
+func (r dtableRecord) deadline() string { return dateCell(r.Deadline) }
+
+// dateCell 取行里一个日期字段的 YYYY-MM-DD（见 deadline 的规则）。
+func dateCell(cell string) string {
+	value := strings.TrimSpace(cell)
+	if !rowDatePattern.MatchString(value) || strings.HasPrefix(value, "0000-00-00") {
+		return ""
+	}
+	return value[:len(domain.DateLayout)]
+}
+
+// deadlineIn 取行里的截止日期：field 非空时看那个字段（待办的 date、测试单的
+// end），否则看 deadline。
+func (r dtableRecord) deadlineIn(field string) string {
+	switch field {
+	case "":
+		return dateCell(r.Deadline)
+	case "date":
+		return dateCell(r.Date)
+	case "end":
+		return dateCell(r.End)
+	}
+	return ""
+}
+
+// priority 取行里的优先级（1–4）；行里没有或超出范围时为 0，界面不显示。
+func (r dtableRecord) priority() int {
+	value, err := r.Pri.Int64()
+	if err != nil || value < 1 || value > 4 {
+		return 0
+	}
+	return int(value)
 }
 
 // project 按事项类型选择展示用项目名：需求页没有项目列，退回产品/计划。
@@ -668,7 +803,9 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 		// 行里没有现成的项目名（部分版本只带产品/项目编号）时不能丢行：用
 		// 编号占位，交给网关按目录补全名称。
 		project := record.project(spec.itemType)
-		if project == "" {
+		if project == "" && spec.fixedProject != "" {
+			project = spec.fixedProject
+		} else if project == "" {
 			project = record.fallbackProject(spec.itemType)
 		}
 		status := record.Status
@@ -684,11 +821,18 @@ func parseDtableAssigned(base *url.URL, config string, pagination paginationMeta
 			Status:    status,
 			UpdatedAt: record.updatedAt(),
 			URL:       detailURL,
+			Deadline:  record.deadlineIn(spec.deadlineField),
+			Pri:       record.priority(),
 		}
+		item.Unconfirmed = spec.itemType == domain.ItemBug && record.Confirmed.String() == "0"
+		item.Private = spec.itemType == domain.ItemTodo && record.Private.String() == "1"
 		if err := validateItem(item, spec.allowMissingUpdated); err != nil {
 			return nil, fmt.Errorf("%w: %s row %d: %w", ErrUnexpectedStructure, spec.objectType, index+1, err)
 		}
 		if _, exists := seen[item.ID]; exists {
+			if spec.mergeDuplicateRows {
+				continue
+			}
 			return nil, fmt.Errorf("%s row %d: %w: %s", spec.objectType, index+1, ErrDuplicateItemID, item.ID)
 		}
 		seen[item.ID] = struct{}{}
@@ -782,12 +926,21 @@ func rowsHaveIDs(records []dtableRecord) bool {
 }
 
 func (r dtableRecord) updatedAt() string {
-	for _, value := range []string{r.LastEditedDate, r.ResolvedDate, r.ClosedDate, r.OpenedDate} {
+	for _, value := range []string{r.LastEditedDate, r.ResolvedDate, r.ClosedDate, r.OpenedDate, r.AssignedDate, r.FinishedDate, r.CreatedDate} {
 		if strings.TrimSpace(value) != "" {
 			return value
 		}
 	}
 	return ""
+}
+
+// DetailIDParam 是对象详情 / 操作地址里编号的参数名：用例是 caseID，测试单的
+// 详情是 testtaskID，其余都是「对象名 + ID」。
+func DetailIDParam(objectType string) string {
+	if objectType == "testcase" {
+		return "caseID"
+	}
+	return objectType + "ID"
 }
 
 func dtableDetailURL(base *url.URL, objectType, id string) string {
@@ -796,9 +949,9 @@ func dtableDetailURL(base *url.URL, objectType, id string) string {
 	if strings.Contains(base.Path, "index.php") {
 		resolved := *base
 		resolved.RawQuery = url.Values{
-			"m":               {objectType},
-			"f":               {"view"},
-			objectType + "ID": {id},
+			"m":                       {objectType},
+			"f":                       {"view"},
+			DetailIDParam(objectType): {id},
 		}.Encode()
 		resolved.Fragment = ""
 		return resolved.String()
@@ -874,11 +1027,35 @@ func parseModernItem(row *html.Node, pageURL string, spec assignedSpec) (domain.
 		Status:    status,
 		UpdatedAt: normalizedCellText(row, "c-lastEditedDate"),
 		URL:       detailURL,
+		Pri:       cellPriority(cellByClass(row, "c-pri")),
 	}
 	if err := validateItem(item, spec.allowMissingUpdated); err != nil {
 		return domain.Item{}, err
 	}
 	return item, nil
+}
+
+// cellPriority 取旧版表格行里优先级单元格的值：单元格里是带 pri-<数字> 类名
+// 的标签，或者就是数字本身。取不到合法值（1–4）时为 0。
+func cellPriority(cell *html.Node) int {
+	if cell == nil {
+		return 0
+	}
+	found := 0
+	walkElements(cell, func(node *html.Node) {
+		for _, class := range strings.Fields(attr(node, "class")) {
+			if value, err := strconv.Atoi(strings.TrimPrefix(class, "pri-")); strings.HasPrefix(class, "pri-") && err == nil && found == 0 {
+				found = value
+			}
+		}
+	})
+	if found == 0 {
+		found, _ = strconv.Atoi(strings.TrimSpace(normalizedText(cell)))
+	}
+	if found < 1 || found > 4 {
+		return 0
+	}
+	return found
 }
 
 // modernProject 取行里的项目名：任务和 Bug 用 c-project，需求列表没有
@@ -994,6 +1171,7 @@ type legacyColumns struct {
 	product int
 	plan    int
 	updated int
+	pri     int
 }
 
 func findLegacyTable(doc *html.Node) (*html.Node, legacyColumns, bool) {
@@ -1013,7 +1191,7 @@ func findLegacyTable(doc *html.Node) (*html.Node, legacyColumns, bool) {
 }
 
 func mapLegacyColumns(table *html.Node) (legacyColumns, bool) {
-	columns := legacyColumns{id: -1, title: -1, status: -1, project: -1, product: -1, plan: -1, updated: -1}
+	columns := legacyColumns{id: -1, title: -1, status: -1, project: -1, product: -1, plan: -1, updated: -1, pri: -1}
 	headerRows := legacyHeaderRows(table)
 	for _, row := range headerRows {
 		index := 0
@@ -1032,6 +1210,8 @@ func mapLegacyColumns(table *html.Node) (legacyColumns, bool) {
 				columns.product = index
 			case hasClass(cell, "c-plan") || strings.Contains(label, "plan") || strings.Contains(label, "计划"):
 				columns.plan = index
+			case hasClass(cell, "c-pri") || label == "p" || strings.Contains(label, "pri") || strings.Contains(label, "优先级"):
+				columns.pri = index
 			case hasClass(cell, "c-lastEditedDate") || strings.Contains(label, "lastediteddate") || strings.Contains(label, "last edited") || strings.Contains(label, "最后编辑") || strings.Contains(label, "最后修改") || strings.Contains(label, "更新时间"):
 				columns.updated = index
 			}
@@ -1112,6 +1292,7 @@ func parseLegacyItem(row *html.Node, pageURL string, spec assignedSpec, columns 
 		Status:    status,
 		UpdatedAt: normalizedText(cellAt(row, columns.updated)),
 		URL:       detailURL,
+		Pri:       cellPriority(cellAt(row, columns.pri)),
 	}
 	if err := validateItem(item, spec.allowMissingUpdated); err != nil {
 		return domain.Item{}, err

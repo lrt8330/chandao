@@ -19,14 +19,13 @@ type itemReference struct {
 
 // itemReferenceOf 解析搜索框里的精确编号。带类型前缀的写法（bug:108）在
 // 任何类型筛选下都算；只写 #108 时类型取当前的类型筛选，「全部」下说不准
-// 是哪一类，不算。其余搜索词都返回 false。
+// 是哪一类，不算。禅道待办、用例、测试单也能按编号打开（todo:5、testcase:5、
+// testtask:2），只是没有只写 # 编号的写法（它们不在类型筛选里）。其余搜索词
+// 都返回 false。
 func itemReferenceOf(query string, filter itemFilter) (itemReference, bool) {
 	if kind, id, ok := strings.Cut(query, ":"); ok {
-		switch domain.ItemType(kind) {
-		case domain.ItemTask, domain.ItemBug, domain.ItemStory:
-			if isItemNumber(id) {
-				return itemReference{itemType: domain.ItemType(kind), id: id}, true
-			}
+		if domain.ItemType(kind).Known() && isItemNumber(id) {
+			return itemReference{itemType: domain.ItemType(kind), id: id}, true
 		}
 		return itemReference{}, false
 	}

@@ -1,5 +1,6 @@
 // Package localapi 是禅道助手 GUI 进程内的本机 HTTP API：供 MCP 子进程
-// （--mcp 模式）读取指派事项、详情并把智能体结论登记为运行记录。
+// （--mcp 模式）读取指派事项、「我的」页的地盘列表、详情，并把智能体结论
+// 登记为运行记录。
 // 仅绑定 127.0.0.1，使用每次启动随机 token；端点写入数据目录
 // localapi.json 供子进程发现。
 package localapi
@@ -32,6 +33,8 @@ type Backend interface {
 	ItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error)
 	// ReportResult 把外部智能体的结论登记为一条运行记录，返回 runID。
 	ReportResult(ctx context.Context, itemType domain.ItemType, id, analysis, completion, result string) (string, error)
+	// MyList 现读「我的」页的一张地盘列表（我创建的任务、未完成的禅道待办……）。
+	MyList(ctx context.Context, view domain.MyListView) ([]domain.Item, error)
 }
 
 // Endpoint 是发现文件内容。
@@ -68,6 +71,7 @@ func Start(dir string, backend Backend) (*Server, error) {
 	mux.HandleFunc("/api/items", s.handleItems)
 	mux.HandleFunc("/api/item", s.handleItem)
 	mux.HandleFunc("/api/report", s.handleReport)
+	mux.HandleFunc("/api/my-list", s.handleMyList)
 	s.http = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = s.http.Serve(listener) }()
 	endpoint := Endpoint{
@@ -114,6 +118,23 @@ type reportRequest struct {
 	Analysis   string `json:"analysis"`
 	Completion string `json:"completion"`
 	Result     string `json:"result"`
+}
+
+// myListRequest 是 /api/my-list 的请求：type 是事项类型，scope 是范围的名字
+// （见 domain.MyListScopes），留空用这类事项的默认范围。
+type myListRequest struct {
+	Type  string `json:"type"`
+	Scope string `json:"scope"`
+}
+
+// MyListResponse 是 /api/my-list 的答复：连同实际读的范围一起返回，调用方
+// 留空时也能知道读的是哪一份。
+type MyListResponse struct {
+	Type  string        `json:"type"`
+	Scope string        `json:"scope"`
+	Label string        `json:"label"`
+	Count int           `json:"count"`
+	Items []domain.Item `json:"items"`
 }
 
 // maxBodyBytes 限制请求体大小：本机 API 只接收结构化小请求，超大请求体
@@ -206,17 +227,65 @@ func (s *Server) handleReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]string{"runId": runID})
 }
 
-func parseItemType(raw string) (domain.ItemType, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "task":
-		return domain.ItemTask, nil
-	case "bug":
-		return domain.ItemBug, nil
-	case "story":
-		return domain.ItemStory, nil
-	default:
-		return "", errors.New("type must be task, bug or story")
+// handleMyList 现读「我的」页的一张地盘列表。范围的名字只认清单里有的
+// （它要拼进禅道的地址），读不出来时连同合法的名字一起回给调用方。
+func (s *Server) handleMyList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || !s.authorized(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
 	}
+	var req myListRequest
+	if err := decodeBody(w, r, &req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	kind, err := parseItemType(req.Type)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	scopes := domain.MyListScopes(kind)
+	if len(scopes) == 0 {
+		http.Error(w, "type has no list", http.StatusBadRequest)
+		return
+	}
+	scope := strings.TrimSpace(req.Scope)
+	if scope == "" {
+		scope = domain.MyListDefaultScope(kind)
+	}
+	entry, ok := domain.MyListScopeOf(kind, scope)
+	if !ok {
+		http.Error(w, "scope must be one of: "+strings.Join(scopeNames(scopes), ", "), http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
+	defer cancel()
+	items, err := s.backend.MyList(ctx, domain.MyListViewFor(kind, entry.ID))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	writeJSON(w, MyListResponse{
+		Type: string(kind), Scope: entry.ID, Label: entry.Label, Count: len(items), Items: items,
+	})
+}
+
+func scopeNames(scopes []domain.MyListScope) []string {
+	names := make([]string, 0, len(scopes))
+	for _, scope := range scopes {
+		names = append(names, scope.ID)
+	}
+	return names
+}
+
+// parseItemType 认识应用支持的事项类型（任务、需求、Bug、禅道待办、用例、
+// 测试单）。
+func parseItemType(raw string) (domain.ItemType, error) {
+	kind := domain.ItemType(strings.ToLower(strings.TrimSpace(raw)))
+	if !kind.Known() {
+		return "", errors.New("type must be one of task, bug, story, todo, testcase, testtask")
+	}
+	return kind, nil
 }
 
 func writeJSON(w http.ResponseWriter, value any) {

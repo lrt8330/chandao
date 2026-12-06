@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -38,7 +39,11 @@ func ParseMyDashboard(body []byte) (domain.MyDashboard, error) {
 			}
 		}
 	}
+	// 「已延期 N」只在 N 大于 0 时才显示，任务、Bug 各一条：数量相加；一条
+	// 都没有就是 0。需求没有截止日期。
+	tiles := 0
 	for _, tile := range elementsByClass(welcome, "tile") {
+		tiles++
 		title := normalizedText(firstByClass(tile, "tile-title"))
 		amount := normalizedText(firstByClass(tile, "tile-amount"))
 		value, _ := strconv.Atoi(amount)
@@ -51,14 +56,27 @@ func ParseMyDashboard(body []byte) (domain.MyDashboard, error) {
 			dashboard.StoryCount = value
 		}
 		if overdue := firstByClass(tile, "tile-info"); overdue != nil {
-			dashboard.Overdue = normalizedText(overdue)
+			dashboard.Overdue += overdueCount(normalizedText(overdue))
 		}
 	}
+	dashboard.OverdueKnown = tiles > 0
 	if dashboard.Greeting == "" && dashboard.Date == "" {
 		return domain.MyDashboard{}, fmt.Errorf("%w: my welcome content missing", ErrUnexpectedStructure)
 	}
 	dashboard.Projects = parseDashboardProjects(doc)
 	return dashboard, nil
+}
+
+// overdueCount 取「已延期 3」这类标注里的数量，取文字里最后一个数；没写
+// 数量时记 0。
+var overdueNumberPattern = regexp.MustCompile(`\d+`)
+
+func overdueCount(label string) int {
+	numbers := overdueNumberPattern.FindAllString(label, -1)
+	if len(numbers) == 0 {
+		return 0
+	}
+	return atoiOrZero(numbers[len(numbers)-1])
 }
 
 func parseDashboardProjects(doc *html.Node) []domain.DashboardProject {

@@ -106,6 +106,7 @@ func TestParseAssignedTasksModern(t *testing.T) {
 			Status:    "doing",
 			UpdatedAt: "2026-11-27 10:30:00",
 			URL:       "https://zentao.example.invalid/biz/task-view-101.html",
+			Pri:       1,
 		},
 		{
 			ID:        "102",

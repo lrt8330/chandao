@@ -141,7 +141,7 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 			m.panel.Set(panelReview)
 		}))
 	}
-	if !data.NeedsLogin && m.props.OnLoadMyDashboard != nil && m.props.OnLoadMyDashboardItems != nil {
+	if !data.NeedsLogin && m.props.OnLoadMyDashboard != nil && m.props.OnLoadMyListView != nil {
 		add(m.row(lucide.LayoutDashboard, "我的", "nav-my", nil, func() bool { return m.panel.Get() == panelMine }, func() {
 			m.panel.Set(panelMine)
 		}))

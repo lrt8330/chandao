@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/url"
 	"os"
@@ -255,6 +257,89 @@ func (s *accountSession) syncMode() string {
 	return s.mode()
 }
 
+// setReadOnly 切换这个会话所在禅道的只读模式，立即生效。
+func (s *accountSession) setReadOnly(readOnly bool) {
+	if s == nil {
+		return
+	}
+	if switchable, ok := s.gateway.(application.ReadOnlyGateway); ok {
+		switchable.SetReadOnly(readOnly)
+	}
+}
+
+// readOnly 表示这个会话当前是否只读；网关不支持开关的通道按可写处理。
+func (s *accountSession) readOnly() bool {
+	if s == nil {
+		return false
+	}
+	switchable, ok := s.gateway.(application.ReadOnlyGateway)
+	return ok && switchable.ReadOnly()
+}
+
+const zentaoReadOnlyFileName = "readonly.txt"
+
+// instanceReadOnly 读某个禅道实例的只读开关：profiles/<实例>/readonly.txt 里
+// 写着 1 就是只读，按实例保存，换账号也生效。只有明确写着 0 才算可写——文件
+// 在却读不出来时按只读处理：这个文件只有打开开关时才会写，宁可拦住也不能
+// 对着正式环境误写。
+func instanceReadOnly(root, server string) bool {
+	id, err := instanceID(server)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(root, "profiles", id, zentaoReadOnlyFileName))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	return err != nil || strings.TrimSpace(string(data)) != "0"
+}
+
+// saveInstanceReadOnly 记下某个禅道实例的只读开关，原子替换；写失败时原来
+// 的开关不动。
+func saveInstanceReadOnly(root, server string, readOnly bool) error {
+	id, err := instanceID(server)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(root) == "" {
+		return fmt.Errorf("zentao data directory is empty")
+	}
+	dir := filepath.Join(root, "profiles", id)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create zentao instance directory: %w", err)
+	}
+	value := "0"
+	if readOnly {
+		value = "1"
+	}
+	path := filepath.Join(dir, zentaoReadOnlyFileName)
+	temp, err := os.CreateTemp(dir, "."+zentaoReadOnlyFileName+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("create temporary zentao read-only file: %w", err)
+	}
+	tempPath := temp.Name()
+	defer func() {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+	}()
+	if err := temp.Chmod(0o600); err != nil {
+		return fmt.Errorf("secure temporary zentao read-only file: %w", err)
+	}
+	if _, err := temp.WriteString(value); err != nil {
+		return fmt.Errorf("write temporary zentao read-only file: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		return fmt.Errorf("sync temporary zentao read-only file: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		return fmt.Errorf("close temporary zentao read-only file: %w", err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return fmt.Errorf("replace zentao read-only file: %w", err)
+	}
+	return nil
+}
+
 // Legacy files have no owner metadata. Never claim them on first login.
 func openAccountSession(ctx context.Context, root, server, account string, gateway application.ZentaoGateway, notifier application.Notifier, mode func() string) (*accountSession, error) {
 	id, err := instanceID(server)
@@ -264,6 +349,11 @@ func openAccountSession(ctx context.Context, root, server, account string, gatew
 	dir := filepath.Join(root, "profiles", id, profileHash(account))
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, application.ErrStateLoad
+	}
+	// 只读开关按实例保存：新会话一建立就按它来，登录后到界面收到开关状态
+	// 之间的这段时间里也不会有写请求发出去。
+	if switchable, ok := gateway.(application.ReadOnlyGateway); ok {
+		switchable.SetReadOnly(instanceReadOnly(root, server))
 	}
 	controller, err := application.NewController(ctx, gateway, storage.FileSnapshotStore{Path: filepath.Join(dir, "state.json")}, notifier)
 	if err != nil {

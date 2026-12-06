@@ -154,13 +154,22 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 
 | 对象 | 方法 |
 |---|---|
-| 任务 | assignTo / start / recordWorkhour / restart / pause / finish / activate / close / cancel / edit |
+| 任务 | assignTo / start / recordWorkhour / restart / pause / finish / activate / close / cancel / edit / confirmStoryChange |
 | Bug | confirm / assignTo / resolve / close / activate / edit |
-| 需求 | change / submitReview / review / assignTo / close / activate / edit |
+| 需求 | change / submitReview / review / assignTo / close / activate / edit / recall |
+| 禅道待办 | assignTo / edit（开始 / 完成 / 激活 / 关闭是请求即执行的，见下） |
+| 测试单 | start / block / close / activate / edit |
+| 用例 | review / edit |
 
 方法名原样拼进地址：指派是 `assignTo`、记录工时是 `recordWorkhour`、暂停后的
 继续是 `restart`。任务与 Bug 没有 `transfer`，旧版的 `assign` /
-`recordEstimate` 也不在 22.7 里。Controller 在会话过期时自动重登录并重试一次。
+`recordEstimate` 也不在 22.7 里。编号的参数名只有两处例外：用例是 `caseID`，
+测试单的**操作**是 `taskID`（详情页却是 `testtaskID`）；其余都是「对象名 +
+ID」。Controller 在会话过期时自动重登录并重试一次。
+
+`confirmStoryChange` 与 `recall` 是**请求即执行**的链接操作，没有表单页，见
+「请求即执行的链接操作」。禅道待办没有删除：详情页工具条上的 `delete` 不在
+白名单里。
 
 ### 操作链接取自详情页（zentao/detail.go、actions.go）
 
@@ -193,6 +202,7 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 | 任务 | done / cancel | 记录工时 / 激活 / 关闭 / 编辑 |
 | 任务 | closed | 记录工时 / 激活 / 编辑 |
 | 任务 | 有指派链接 | 指派 |
+| 任务 | 有确认需求变更链接 | 确认需求变更（点了直接执行，见下） |
 | Bug | active | 指派 / 解决 / 关闭 / 编辑 |
 | Bug | resolved | 指派 / 关闭 / 激活 / 编辑 |
 | Bug | closed | 激活 |
@@ -201,15 +211,31 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 | 需求 | reviewing | 评审 / 指派 / 关闭 / 编辑 |
 | 需求 | active | 变更 / 指派 / 关闭 / 编辑 |
 | 需求 | closed | 激活 |
+| 需求 | 有撤销链接（评审中 / 变更中） | 撤销评审（点了直接执行，见下） |
+| 禅道待办 | wait | 开始 / 完成 / 编辑（开始、完成点了直接执行） |
+| 禅道待办 | doing | 完成 / 编辑 |
+| 禅道待办 | done / closed | 激活（已完成的另有「关闭」，都点了直接执行） |
+| 禅道待办 | wait / doing 且不是私人事务 | 指派（页面上没有指派的链接，按已知的地址读表单） |
+| 测试单 | wait | 开始 / 编辑（只在详情页读到了链接时给，见下） |
+| 测试单 | wait / doing | 阻塞 |
+| 测试单 | blocked / done | 激活 |
+| 测试单 | 不是 done | 关闭 |
+| 用例 | 待评审（wait）且读到了评审链接 | 评审 |
+| 用例 | 任意 | 编辑 |
+
+禅道待办、测试单、用例的操作规则同样取自 22.7 各模块的 `isClickable`，但有
+两点不同，见「禅道待办 / 用例 / 测试单」一节：禅道待办的开始 / 完成 / 激活 /
+关闭是请求即执行的；测试单、用例的按钮**只在详情页读到了链接时**才出现。
 
 点操作先读禅道操作页的字段，在原生表单里改完再提交（读不到表单时可按页面
 默认值执行）。提交时用最新数据复核事项状态，状态已变化则关闭表单、不提交
 过期操作。请求执行期间同一事项的按钮禁用，避免重复提交；成功后列表与详情
 自动刷新，错误回显在表单与操作行。
 
-需求的撤回（recall）与任务的确认需求变更（confirmStoryChange）不是表单，
-是带确认框的 ajax 请求，没有接入。需求的评审只应在当前账号是评审人时可用，
-这个条件取自详情页的操作栏：读不到链接时按状态给出，点了会被禅道拒绝。
+需求的撤回（`recall`）与任务的确认需求变更（`confirmStoryChange`）没有表单
+页，地址一被请求就执行，接入方式见「请求即执行的链接操作」。需求的评审只应
+在当前账号是评审人时可用，这个条件取自详情页的操作栏：读不到链接时按状态
+给出，点了会被禅道拒绝。
 
 ### 按编号打开不在列表里的事项（runtime.go、ui/open_reference.go）
 
@@ -230,11 +256,267 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
   （`{"result":"success","load":{"alert":…}}` 或 `{"result":"fail",…}`），
   报 `ErrItemNotFound`，界面提示「禅道没有给出这条事项的详情…」，不混进
   「页面解析失败」；原因显示在按钮下面。
+- 以上已在本地普通版 22.7 上实机核对：从空状态按编号打开列表外的任务 / Bug /
+  需求，标题、状态与操作按钮都对；不存在的编号给出上述提示。需求有未确认的
+  变更时（`URChanged`）状态类名是 `status-changed`，这里把它也记作需求的一种
+  状态。
+- 禅道待办、用例、测试单也能按编号打开（`todo:5`、`testcase:5`、
+  `testtask:2`）：它们的详情页没有 `status-<状态码>` 的类名，状态改从操作
+  链接（待办）或侧栏「基本信息」里带「状态」的字段认，见「禅道待办 / 用例 /
+  测试单」。
 
-**尚未实机验证**：头部与侧栏的类名取自 22.7 源码（`lib/zin/wg/detail`、
-`entitytitle`、`statusLabel` 与各 `*BasicInfo` 部件），需用 zentaoctl 抓一条
-真实详情页核对。需求有未确认的变更时（`URChanged`）状态类名是
-`status-changed`，这里把它也记作需求的一种状态。
+## 新建与转化（写）
+
+以下结论都来自本地 Docker 普通版 22.7 的实机核对（只打测试实例）；企业版的
+写法照禅道 `createLink` 的规则拼，**没有在企业版实例上实测**。
+
+### 新建任务 / 需求 / Bug（zentao/create.go、ui/item_create.go）
+
+- **范围清单**：任务是「所有执行」（`execution::all`，只留「建任务」没被禁用
+  的执行，名字带所属项目），需求与 Bug 是产品列表（`product::all`，不含已
+  关闭）。每页 100 行、读到不满一页为止；行在 dtable 配置的 `data` 里，只有
+  行数组本身是严格 JSON。
+- **新建页**：`index.php?m=task&f=create&executionID=N`、
+  `index.php?m={bug|story}&f=create&productID=N`；企业版
+  `task-create-N.html`。表单与操作页同一套解析，范围字段（执行 / 产品）只读。
+- **提交带 JSON 视图类型**：禅道的视图变量是 `t`，查询串加 `&t=json`（伪静态
+  把后缀换成 `.json`）。JSON 视图下三类都回
+  `{"result":"success","id":新编号}`；普通视图里 Bug 只回跳转地址。响应里读
+  不到编号、到跳转的列表里按标题也找不到时报 `ErrCreatedIDUnknown`：事项多
+  半已经建了，界面提示到禅道里确认，不自动重试。
+- **需求**：评审人必填，「存为草稿」也一样（这个实例强制评审，新建页没有
+  可见的「不需要评审」）。提交的状态照页面脚本复现（`submitStatus`）：「保存」
+  选了评审人且没勾「不需要评审」→ reviewing，否则 active；「存为草稿」→ draft。
+  页面还带一个隐藏的 `needNotReview=0`，不算勾选。
+- **只在页面上起作用的勾选**不进表单：`isShowAllModule`、`after`、`allBuilds`、
+  `allUsers`、`copyButton`、`showAllModule`（`skipActionFieldName`）。
+- **富文本编辑器**（`zen-editor`）：内容在 `initial-content` 属性里，页面脚本
+  在提交时才写进表单控件。提交用的原始表单要把它收进来（
+  `collectFormFields`），否则只改别的字段提交会把描述清空——实机踩过：复制
+  出来的任务描述是空的。给界面的是转成多行文字的版本（`editorText`）；界面
+  里没改动的富文本不重发，由通道按页面里的 HTML 原样提交，排版与图片才留
+  得住；改过的纯文字由 `commentHTML` 转成 HTML。
+- **禅道不让在这个范围里新建**（执行里禁了建任务等）时回一段
+  `{"load":{"alert":…}}`，按明确拒绝处理，界面显示禅道的原话。
+
+### 转化：带着已有事项打开新建页（domain.CreateContext、zentao/create.go）
+
+禅道 22.7 开源版没有 `toStory` / `toTask` 方法，详情里的「转研发需求 / 转任务
+/ 复制」都是带参数的新建页；参数按 `create` 方法的形参**位置**给全（普通版按
+位置绑定，Bug 编号在任务新建方法里排第 7 个，前面一个都不能省）：
+
+| 入口 | 新建页（普通版） | 保存后 |
+|---|---|---|
+| 需求建任务 | `task&f=create&executionID=E&storyID=S&moduleID=0&taskID=0&todoID=0&cardPosition=&bugID=0` | 任务关联这条需求 |
+| Bug 转任务 | 同上，`storyID=0&…&bugID=B`；名称、指派给、相关需求从 Bug 预填 | 任务的 fromBug、Bug 的 toTask 指向新任务，Bug 历史记「转为任务」 |
+| Bug 转需求 | `story&f=create&productID=P&branch=B&moduleID=0&storyID=0&objectID=0&bugID=B&planID=0&todoID=0&extra=&storyType=story`；标题、描述预填，来源为 bug | 需求记 fromBug，**Bug 自动关闭**（关闭原因「转为需求」） |
+| 复制任务 / 需求 | 同上的新建页，带 `taskID=T` / `storyID=S` | 新事项带原标题、描述、工时、关联需求 |
+| 复制 Bug | `bug&f=create&productID=P&branch=B&extras=bugID%3DB%2CprojectID%3D0%2CexecutionID%3D0%2CallBuilds%3Don` | 新 Bug 带原标题、重现步骤 |
+
+- **提交地址**：22.7 的新建页表单 action 自己带全这些参数，就用它；不带时
+  提交回带全参数的新建页地址（`createSubmitTarget`），否则禅道不知道是从哪条
+  Bug 转来的——需求建出来了，Bug 却不会关闭。
+- **范围取自详情**（`ItemDetail.Scope`）：任务详情里指向执行详情页的链接、
+  需求 / Bug 详情里指向产品详情页的链接（认的是链接指向的对象，不看字段名，
+  界面语言变了也不受影响）；Bug 的分支取页面脚本里的 `const branchID = N;`。
+  读不到时对应的入口不给。
+- **入口规则**（`ui/item_convert.go`）：Bug 转需求只对激活的 Bug
+  （`bug::isClickable` 的 toStory），需求建任务只对激活的需求（`createtask`
+  的规则），复制不限状态。转需求、复制建在原产品 / 执行下，不选范围直接进
+  表单；转任务、建任务要用户选执行。提交前复核来路事项没变（如 Bug 已被
+  解决就不能再转需求）。入口只在待办列表和按编号打开的详情里接了，「待我
+  评审」「我的」两页的操作栏暂不提供转化。
+- **需求拆分**（subdivide）是企业版功能，开源版 22.7 没有，不接入。
+
+### 请求即执行的链接操作（zentao/convert.go、ui/item_actions.go）
+
+`task::confirmStoryChange(taskID)` 与
+`story::recall(storyID, from, confirm, storyType)` 没有表单页，地址一被 GET
+就写入：
+
+- **不能当表单读**：`FetchActionForm` / `fetchActionPage` 对这些方法（含下面
+  禅道待办的四个）直接报 `ErrActionExecutesOnOpen`；`Service.runItemAction` 先把
+  它们分流到 `runDirectAction`。界面上点了先弹确认框，确认后把详情页给的链接
+  交给运行时。
+- **只读模式**在任何请求之前拒绝；通道层 `readAllowed` 也把
+  `f=confirmStoryChange` 的 GET、`confirm=yes` 的 GET，以及禅道待办的
+  `m=todo&f=start|finish|activate|close`（伪静态 `todo-<方法>-<编号>.html`）的
+  GET 当写——任务、需求的同名方法是表单页，打开不写。
+- **链接**：只在详情页给出了这条事项自己的链接时才提供（子任务表里的行操作
+  模板带 `{id}` 占位，对不上编号，不收）。撤销评审的链接带 `confirm=no`
+  （禅道只回一段确认脚本、不执行），执行前换成 `confirm=yes`；没有链接时按
+  形参补 `from=view&confirm=yes&storyType=story`；伪静态地址改第 4 段。
+- **按 AJAX 请求**（`X-Requested-With: XMLHttpRequest`，与页面上
+  `ajax-submit` 的链接一样）：禅道只对 AJAX 请求回 JSON，普通 GET 只回一个
+  光秃秃的 `success`——实机踩过：撤销评审已经执行了，应用却报「结果未知」。
+  `actionResult` 另认这个 `success`。
+- **效果**（22.7 源码）：撤销评审 → 评审中回到草稿（此前变更过的回到变更
+  中）；撤销变更 → 内容回退到变更前的版本、回到激活；确认需求变更 → 任务记下
+  需求的最新版本，详情里的「确认」消失。
+- **用户需求**（需求类型 requirement）的链接走 `requirement` 模块，原样保留
+  （`actionModule`）。
+- **关联的需求变更后**，任务详情的状态格显示的是 `status-changed`（「需求已
+  变更」），页面上没有任务自己的状态：这时 `detail.Status` 为空，应用按「页面
+  上没有的保留原值」沿用列表里的状态（`runtime.withDetailFacts`），确认之后
+  重读详情就恢复正常。
+- **禅道待办的 start / finish / activate / close**（`todo::`）同理：没有 POST
+  分支，地址一被 GET 就执行（实机：未开始 → 进行中 → 已完成 → 已关闭，激活把
+  已完成 / 已关闭的拉回未开始），只对 AJAX 请求回 JSON
+  （`{"result":"success","message":"保存成功","closeModal":true,"load":…}`）。
+  状态不对时禅道**也回 success 但什么都不改**（例如对已完成的待办请求「开始」），
+  所以这四个入口只在详情页给出了这条待办自己的链接时才有，不按状态硬拼。
+
+### 批量操作：多选后一次提交（domain/batch.go、zentao/batch.go、ui/batch_actions.go）
+
+指派列表里点「批量」进入多选模式：行首出现勾选框，表头第一格是全选，表头下面
+多出一条批量栏。禅道列表页的批量栏对这些操作是直接提交，没有表单页。以下
+来自 22.7 源码与本地普通版 22.7 的实测（写入只打测试实例）；企业版的伪静态
+路由**未实测**。
+
+- **请求**：`POST index.php?m=<对象>&f=<方法>&<地址参数>`，编号清单放 POST
+  字段 `taskIdList[]` / `bugIdList[]` / `storyIdList[]`（大小写照禅道的写法），
+  参数按各方法的形参顺序拼在地址上；企业版是「对象-方法-参数….html」。带
+  AJAX 头（禅道只对 AJAX 请求回 JSON）。
+
+  | 对象 | 操作（方法名） | 地址参数 | 禅道的规则 |
+  |---|---|---|---|
+  | 任务 | 指派（`batchAssignTo`） | `executionID=0&assignedTo=<账号>` | `executionID` 只用来拼回跳地址；跳过已关闭的与未完成的多人任务 |
+  | 任务 | 关闭（`batchClose`） | `confirm=yes` | 禅道页面先以 `confirm=no` 问一次（列出未完成的）；应用里在对话框确认过，直接 `yes`，**未完成的也关闭** |
+  | 任务 | 取消（`batchCancel`） | — | 只取消未完成的 |
+  | Bug | 指派（`batchAssignTo`） | `assignedTo=<base64>&productID=0&type=product` | 跳过已关闭的 |
+  | Bug | 确认（`batchConfirm`） | — | 指派给自己；已确认的跳过 |
+  | Bug | 解决（`batchResolve`） | `resolution=<方案>`；`fixed` 再带 `resolvedBuild=<版本>` | 只处理激活且解决方案不是「已解决」的；解决后指派给创建人；跳过的会报告 |
+  | Bug | 关闭（`batchClose`） | — | 只关已解决的；没解决的会报告 |
+  | 需求 | 指派（`batchAssignTo`） | `storyType=story&assignedTo=<账号>` | 已关闭的悄悄跳过 |
+  | 需求 | 评审（`batchReview`） | `result=<pass|clarify|reject>`；拒绝再带 `reason=<done|postponed|willnotdo|cancel|bydesign>`；末尾 `storyType=story` | 只评审「评审中」的（其余悄悄跳过）；不是当前版本评审人的跳过；版本 > 1 的不能拒绝 |
+
+- **参数的选项**取自勾选的第一条事项的**单条**表单（`loadBatchForm`：任务的
+  指派地址带着执行编号，先不带链接读，要链接时从详情里取）：指派给 =
+  `assignedTo`；解决方案 = 单条「解决」表单 `resolution` 里批量给得出的六种
+  （「重复 Bug」「转为需求」还要别的字段，不列）；解决版本 = `resolvedBuild`
+  （只有一个选项时直接选上）；评审结果 = `pass / clarify / reject`（单条表单里
+  的「撤销变更」批量接口没有）；拒绝原因单条表单里没有，用固定的一张表。
+- **「跳过了一部分」的答复写法不统一**，通道层都归成 `zentao.ErrBatchSkipped`
+  （原话用 `BatchSkipDetail` 取）——能处理的已经处理了，不是整批没接受：
+  - 批量解决：`{"result":"fail","message":"Bug #N 已解决或已关闭，不再修改。"}`
+  - 批量关闭 Bug：`{"result":"success","load":{"confirm":"Bug N 不是已解决状态，不能关闭，将自动忽略。",…}}`
+  - 批量评审：`{"result":"success","load":false,"callback":"zui.Modal.alert({…, message: '\"#N\"为已变更的需求，无法评审为拒绝，本次操作已被过滤。'}).then(…)"}`（文字从脚本里取）
+  - 批量指派需求的控制器里有 `ignoreMessage` 这个分支，但 22.7 的模型层对已
+    关闭的直接跳过，实测走不到；通道层认它。
+  - `fail` 且只有 `callback`（确认脚本，如任务批量关闭的 `confirm=no`）：按
+    明确拒绝处理，不算跳过。
+- **提交前复核**：一次只能是一种对象（禅道的批量接口按对象分开）；逐条按
+  基线复核状态，有任何一条对不上就整批不提交，并把对不上的全报出来
+  （`application.BatchStaleError`）。「其它」范围的记录与「本轮变化」里已离开
+  待办的终态事项不在基线里，不给勾（进「其它」自动退出多选）。会话失效时
+  重新登录后再提交一次；只读模式在发请求之前拒绝，工具栏上也没有「批量」。
+- **界面收尾**：全部处理了 → 清掉勾选并提示；跳过了一部分 → 关掉对话框、
+  转述禅道的原话，勾选留着（跳过的那些按刷新后的状态可以接着处理）；别的
+  失败留在对话框里说明原因。
+- **效果备忘**（22.7）：批量评审「有待明确」把没变更过的需求退回草稿、变更过
+  的（`changedBy` 有值）退回变更中；「拒绝」关闭需求，关闭原因为所选原因。
+- **不接入**（禅道要先出一张表单页，用单条操作）：需求的批量关闭 / 批量送审、
+  Bug 的批量激活；批量编辑、批量新建、批量改模块。入口只在指派列表里，「待我
+  评审」「我的」两页暂不提供批量。
+
+## 禅道待办 / 用例 / 测试单（写）
+
+「我的」页的三个页签（ui/my_dashboard.go）：列表都在地盘，详情、操作、备注走
+和任务 / Bug / 需求同一条路。以下结论来自禅道 22.7 源码与本地普通版 22.7 的
+实机核对（写入只打测试实例，见文末「2026-12-06 增补」）；企业版的伪静态写法
+按 `createLink` 的规则拼，**未实测**。开源版 22.7 没有工单 / 反馈，这两类没有
+接入。界面上叫「禅道待办」，是为了和应用自己的待办（指派列表）区分。
+
+### 列表（domain/mylist.go、zentao/client.go、parse.go）
+
+| 页签 | 范围 | 地址（普通版） |
+|---|---|---|
+| 禅道待办 | 未完成（默认）/ 指派给我 / 今日 / 本周 / 本月 / 待定 | `my&f=todo&browseType=<undone\|all\|today\|thisWeek\|thisMonth\|future>&userID=0&status=<undone\|all>` |
+| 用例 | 指派给我 / 我创建的 | `my&f=work&mode=testcase&browseType=assigntome`、`my&f=contribute&mode=testcase&browseType=openedbyme` |
+| 测试单 | 我参与的 / 已测测试单 | `my&f=work&mode=testtask&browseType=wait`、`my&f=contribute&mode=testtask&browseType=done` |
+
+- 都是 dtable 列表，复用 `parseAssigned`，按页读到总数为止；企业版
+  `my-todo-…` / `my-work-testcase-…` 按位置拼。
+- 禅道待办：`userID=0` 是当前账号；未完成用 `status=undone`，其余 `status=all`
+  （今日 / 本周 / 本月里有已完成的和已关闭的；「指派给我」禅道在服务端只留未
+  关闭的）。待办不属于任何项目，项目名固定写「禅道待办」，行里的日期当作截止
+  日期。
+- 用例的行里只有产品编号：项目名先用占位「产品 #N」，由网关换成产品名字。
+  **「指派给我」的用例一行是一次测试执行**（用例关联进测试单、指派给某人执行；
+  测试单已关闭的不算），同一条用例关联进几张测试单就有几行：按用例编号合并成
+  一条，留页面顺序里的第一行（事项按编号认）。其它列表里编号重复照常报错。
+- 测试单：「我参与的」是负责人或参与人的未关闭测试单，「已测测试单」是已关闭
+  的。行里的状态是页面文字，状态码在 `rawStatus`；计划完成日当作截止日期。
+- 用例「指派给我」、测试单「我参与的」在待处理里，其余在贡献里。读完记为
+  控制器的基线（`SetListBaseline("my:"+key, items)`），详情里的操作按它复核。
+- 三个页签一直显示（有没有数据、有没有权限都要点了才知道）。列表读不出来时
+  页签里给出重试；界面文案是按错误类别给的固定文案，具体原因在应用日志的
+  「我的列表读取失败 列表=…」一行里。
+
+### 详情页（zentao/detail.go、detail_sections.go）
+
+- 待办、测试单的页面没有 `.detail-main`，正文在 `.section-list`（描述、附件）；
+  用例有 `.detail-main`。侧栏「基本信息」：待办与测试单是 `table.table-data` 的
+  「标签 → 值」，用例是 `.datalist-item` 字段。页面里隐藏的弹窗（`.modal`）、
+  下拉菜单、底部工具条 `.float-toolbar` 都不算正文。
+- **状态**：这三类没有 `status-<状态码>` 的类名，按顺序认——
+  1. 待办看操作栏的链接：有「开始」是未开始、有「完成」是进行中、有「关闭」是
+     已完成、只剩「激活」是已关闭；
+  2. 侧栏里标签以「状态」结尾的字段（状态、当前状态、用例状态）的文字，对照
+     22.7 简体中文语言包的 statusList；
+  3. 都认不出就留空，界面沿用列表里的状态。实例换了界面语言时走 3。
+- 用例详情里的归属取「所属产品」，Bug 转用例建出来的用例里能找到指向那条 Bug
+  的链接。
+- 备注走通用的 `action::comment`（这三类详情页里没有内嵌的备注表单），弹窗地址
+  里的编号参数按对象定（用例 `caseID`、测试单 `testtaskID`）。
+
+### 操作（zentao/actions.go、ui/item_actions.go）
+
+| 对象 | 操作 | 形式 | 禅道的规则（isClickable） |
+|---|---|---|---|
+| 禅道待办 | 开始 start | 请求即执行 | 未开始，且不是周期待办 |
+| 禅道待办 | 完成 finish | 请求即执行 | 未完成，且不是周期待办 |
+| 禅道待办 | 关闭 close | 请求即执行 | 已完成 |
+| 禅道待办 | 激活 activate | 请求即执行 | 已完成 / 已关闭 → 回到未开始 |
+| 禅道待办 | 指派 assignTo | 表单 | 未完成且不是私人事务。**页面上没有指派的链接**，按 `todo&f=assignTo&todoID=N` 读 |
+| 禅道待办 | 编辑 edit | 表单 | — |
+| 测试单 | 开始 / 阻塞 / 关闭 / 激活 / 编辑 | 表单，地址里是 `taskID=` | 开始：未开始；阻塞：未开始 / 进行中；激活：被阻塞 / 已关闭；关闭：不是已关闭 |
+| 用例 | 评审 review | 表单，地址里是 `caseID=` | 实例开了「用例需要评审」且用例是待评审。「继续完善」后仍是待评审，「确认通过」→ 正常，评审入口消失 |
+| 用例 | 编辑 edit | 表单 | 权限因组而异 |
+
+- 禅道待办的四个请求即执行操作与「撤销评审」同一套（先确认 → 按 AJAX 请求
+  详情页给的链接），入口**只在详情页给出了这条待办自己的链接时**才有：状态不
+  对时禅道也回成功，却什么都不改。周期待办在禅道的规则里不可点，页面也就不给
+  链接，到禅道里处理。
+- 测试单、用例的操作是表单页，解析与提交和任务的指派同一套；但**按钮只在
+  详情页读到了链接时才给**，不按状态兜底——地址虽然拼得出，权限却因组而异
+  （实测：DEV 组有测试单的开始 / 阻塞 / 关闭 / 激活和编辑，PO 组只有编辑；
+  用例的编辑 PO 组没有）。没有权限时详情页的操作栏是空的。
+- 指派待办后被指派的人看「未完成」里有它，我这边两张列表里都没有；指回自己
+  就回来。
+- 「私人事务」的标记只有地盘列表的行里带（`private`，`Item.Private`）：界面
+  据此不给「指派」，自己的私人事务照样能开始、完成、编辑。按编号打开的待办
+  读不到这个标记，「指派」仍按状态给。
+- 这三类不接入批量操作（页签里没有多选），也不接入禅道待办的删除。
+
+### 新建与转化（domain/create.go、zentao/create.go、ui/item_create.go、ui/item_convert.go）
+
+- **新建禅道待办不用选范围**：`todo&f=create&date=today&from=todo`（企业版
+  `todo-create-today-todo.html`），新建对话框直接是表单，说明文字「记在你的
+  禅道待办里，不属于任何产品或执行」。通道在提交前替禅道的页面脚本补两处：
+  `type` 留空按 `custom`（自定义，否则名称不是必填、待办没有类型）；日期是
+  `today` 或没填换成当天。勾上「日期待定」（`switchDate`）时不填日期也能建，
+  禅道把日期记成 2030-01-01，进地盘的「待定」。
+- **新建用例先选产品**：`testcase::create(productID, branch, moduleID, from,
+  param, storyID, extras)`。实例开了「用例需要评审」时新建页多一个默认勾上的
+  「需要评审」，勾着建的用例是待评审。
+- **Bug 转用例**：`testcase&f=create&productID=P&branch=B&moduleID=0&from=bug&
+  bugID=B&storyID=0`（Bug 编号是第 5 个形参；企业版
+  `testcase-create-P-B-0-bug-B-0.html`）。标题从 Bug 预填；Bug 详情里禅道不按
+  状态限制这个入口，所以应用里只要求产品已知。
+- **不接入**：测试单的新建（要先选产品、执行、构建，级联的选择器现在没有）；
+  用例的步骤（页面上的步骤控件不是表单字段，表单里只说明「保存后到禅道里
+  补」）。
 
 ## 「我的」概览（地盘页，zentao/dashboard.go）
 
@@ -265,6 +547,11 @@ GET index.php?m=my&f={task|bug|story}&browseType=assignedTo&param=0&orderBy={id_
 2026-12-06 在本地普通版 22.7 上只读核对：概览读到日期、问候语，数量与列表
 一致（任务 1 / Bug 5 / 需求 1），项目列表 1 行。企业版的 `my` 地址与旧版内嵌
 结构仍按夹具实现，未实机验证。
+
+「我的」页的页签：任务、研发需求、Bug、我创建的 Bug，加上禅道待办、用例、
+测试单（列表见「禅道待办 / 用例 / 测试单」）。页签选对象类型，页签下的「范围」
+选看哪一份；能新建的类型页签旁有「新建 + 类型」，建完原位重读列表。禅道待办、
+用例、测试单三个页签的详情里可以直接做禅道操作、写备注。
 
 ## 「我创建的 Bug」（地盘「贡献 → Bug」，ui/my_dashboard.go）
 
@@ -400,39 +687,64 @@ GET index.php?m={task|bug|story}&f=view&{type}ID={id}
   大小与权限、MCP 三工具端到端、智能体运行记录写回备注。
 - 回归命令：`go test ./...`；解析结构相关改动先跑 `zentaoctl`。
 
-### 2026-12-05 增补（分支 feat/zentao-action-coverage，尚未实机验证）
+### 2026-12-05 增补（分支 feat/zentao-action-coverage）
 
-以下能力都按禅道 22.7 源码（`easysoft/zentaopms` master）实现、用合成夹具
-做单元测试，没有在真实实例上跑过。建议在**测试用**的任务 / Bug / 需求上逐项
-验证，顺序如下：
+以下能力按禅道 22.7 源码（`easysoft/zentaopms` master）实现，并已在**本地
+普通版 22.7** 上实机走通（写入只打测试实例；验证记录见「2026-12-06 增补」）。
+**企业版未实测**：伪静态地址按禅道 `createLink` 的规则拼，上线前应在企业版
+实例上把各操作的地址（如 `task-assignTo-{执行}-{任务}.html`、
+`story-review-{需求}-{来源}-{类型}.html`、`task-batchAssignTo-0-{账号}.html`）
+逐个核对。
 
-1. **操作按钮与地址**（普通版与企业版各一遍）：任务的 指派 / 开始 / 记录
-   工时 / 暂停 / 继续 / 完成 / 取消 / 激活 / 关闭，Bug 的 确认 / 指派 /
-   解决 / 关闭 / 激活，需求的 提交评审 / 评审 / 指派 / 关闭 / 激活 / 变更；
-   重点看企业版的 `task-assignTo-{执行}-{任务}.html`、
-   `story-review-{需求}-{来源}-{类型}.html` 是否按详情页链接提交
-2. **普通版「我的」页**：`index.php?m=my&f=work&mode=…` 路由下三类列表
-   是否都能读出，并且按页读到 `recTotal`（超过 20 条时最后一页不丢）
-3. **待我评审**：`my-story-reviewBy-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html`
-   列表能否解析；评审表单字段与提交
-4. **按编号打开**：搜索框输入 `bug:编号` 从空状态打开，核对详情头的标题、
-   状态与操作按钮；输入不存在的编号应提示「禅道没有给出这条事项的详情」
-5. **备注**：提交一条多行、带 `**粗体**` 与列表的备注，在禅道里应分段显示
-   而不是折成一行；再提交一条只带附件的备注，附件应出现在历史记录里
-6. 用 `zentaoctl` 抓一条真实的任务 / Bug / 需求详情页与一条待我评审列表，
-   核对 `.entity-title-text`、侧栏 `status-<状态码>` 与 `files[]` 的实际标记
+1. **操作按钮与地址**：任务的 指派 / 开始 / 记录工时 / 暂停 / 继续 / 完成 /
+   取消 / 激活 / 关闭，Bug 的 确认 / 指派 / 解决 / 关闭 / 激活，需求的 提交
+   评审 / 评审 / 指派 / 关闭 / 激活 / 变更（见「按状态可用的操作」）
+2. **「我的」页**：普通版 `index.php?m=my&f=work&mode=…` 路由下的各张地盘
+   列表与按页读取（见「「我的」概览」）
+3. **待我评审**：`my-story-reviewBy-…` 列表解析、评审表单字段与提交
+4. **按编号打开**：见「按编号打开不在列表里的事项」
+5. **备注与详情页**：多行备注、操作带附件、修改自己刚写的备注；详情页的
+   标题、状态、分组字段、关联记录与历史
+6. **新建、转化、批量操作**：见「新建与转化（写）」
 
 回归命令：`go test ./...`、`go vet ./...`、`go test -race ./internal/...`。
 
 ### 2026-12-06 增补
 
 - 「我的」概览在普通版 22.7 上解析失败：原因与修法见「「我的」概览」一节。
-  三类列表在本地普通版 22.7 上已只读核对能读出（任务 1 / Bug 5 / 需求 1），
-  超过一页（20 条）时的翻页仍未实测
-- 「我的」页新增页签「我创建的 Bug」（地盘「贡献 → Bug」）：列表与详情页
-  操作栏链接已在本地普通版 22.7 上只读核对，见「「我创建的 Bug」」一节；
-  应用内的提交仍待在**测试用**的 Bug 上验证（解决一条已激活的、再关闭或
-  激活一条已解决的，核对列表里的状态跟着变）
+  三类列表在本地普通版 22.7 上已读出并做过操作，「我的任务」超过一页（20 条）
+  时的翻页已实测；Bug、需求的测试数据不足一页，这两类超过一页时未实测
+- 「我的」页各张地盘列表：每张都读得出来并记为控制器的基线；从「我创建的
+  任务」里的详情编辑一条、在「需要我确认的 Bug」里确认一条别的账号报来的
+  Bug（确认后离开这张列表）已在本地普通版 22.7 上实测，见「「我的」概览」
+- 「我的」页页签「我创建的 Bug」（地盘「贡献 → Bug」）：列表与详情页操作栏
+  链接已在本地普通版 22.7 上只读核对，见「「我创建的 Bug」」一节；应用内从
+  这个页签的详情里提交操作仍待在**测试用**的 Bug 上验证
+- 新建与转化已在本地普通版 22.7 上实机走通（写入只打测试实例）：新建任务 /
+  Bug / 需求（保存 → 评审中、存为草稿 → 草稿）、需求建任务、Bug 转任务 /
+  转需求（Bug 自动关闭）、复制任务 / 需求 / Bug、撤销评审、撤销变更、确认
+  研发需求变动、只读模式拦截，见「新建与转化（写）」。企业版未实测。
+- 批量操作已在本地普通版 22.7 上实机走通（写入只打测试实例）：上表 9 个接口
+  各提交一次并重读详情核对，「跳过了一部分」的三种答复写法、提交前复核
+  （状态对不上、混了类型、没选事项、缺参数）、只读拦截都验过，见「批量
+  操作」。企业版未实测。
+- 禅道待办 / 用例 / 测试单已在本地普通版 22.7 上实机走通（写入只打测试实例，
+  见「禅道待办 / 用例 / 测试单」）：
+  - 十张地盘列表全部读出；「指派给我的用例」用真实的测试执行核对过——实机中
+    发现同一条用例关联进两张测试单时编号重复、整张列表解析失败，已改成按
+    用例合并
+  - 禅道待办：新建 → 开始 → 指派给别人 → 指回自己 → 编辑 → 备注 → 完成 →
+    关闭 → 激活，每步重读详情、核对操作栏与它在哪几张列表里；日期待定的
+    待办；私人事务（列表行带标记，操作栏有开始 / 完成 / 编辑）；从列表里
+    打开详情；只读拦截
+  - 用例：直接新建、Bug 转用例（详情里有指向 Bug 的链接）；评审（「继续
+    完善」后仍是待评审、「确认通过」后正常）与编辑——测试实例默认不需要
+    评审、产品经理组也没有用例编辑权限，这两项是在实例里临时打开「用例需要
+    评审」、加上编辑权限后验的，验完已改回并重新登录确认
+  - 测试单：阻塞 → 激活 → 关闭 → 激活，以有权限的 chandao_test 运行（开始
+    只在它未开始时验过一次）；关闭后进「已测测试单」、再激活后离开
+  - **没有实测的**：企业版的伪静态地址；周期待办（只按禅道的规则实现，页面
+    不给链接时应用也就不给按钮）；用例的步骤不能在应用里填
 
 ## 实机校验（zentaoctl）
 
@@ -496,8 +808,23 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
   日志的 `我的列表读取失败` 一行里。
 - **附件下载失败**：仅支持详情页里的同源 URL，单文件上限 20 MiB；单个失败
   不中断，run 目录 `events.jsonl` 会记录 `attachment-error`。
+- **批量操作提示「禅道没有处理全部事项」**：禅道的批量接口能处理的先处理、
+  其余的跳过，提示里是禅道说明的没处理哪些（已关闭的、状态不对的、不是评审
+  人的……），列表已刷新。被跳过的仍勾选着，按刷新后的状态换个操作即可。
+  提示「状态已变化，这次没有提交」是提交前复核没过，一条都没提交：勾选留着，
+  列表已刷新，核对后再点一次操作。
 - **UI 自动化测试/截图时窗口「表面」频繁失效**：加载动画期间界面逐帧
   重绘所致，等加载结束再操作，属预期现象。
+- **禅道待办 / 用例 / 测试单的详情里没有操作按钮**：这三类只按详情页给出的
+  链接出按钮，当前账号没有权限时禅道的操作栏本来就是空的（如产品经理组对
+  测试单只有编辑）；禅道待办的开始 / 完成对周期待办不给。用例点了「编辑」
+  失败、日志里是 `action form not found`：账号没有用例的编辑权限。
+- **禅道待办没有「指派」**：只对未开始 / 进行中的待办给，勾了「私人事务」的
+  不给（禅道的规则）。
+- **禅道待办的操作栏只有「编辑」**：多半是周期待办——禅道对周期待办不给
+  开始和完成，页面上也就没有这些入口。
+- **待办列表「今日 / 本周 / 本月」里有已完成的和已关闭的**：禅道这三张列表
+  就是 `status=all`，按状态筛选用「未完成」。
 
 ## 相关代码索引
 
@@ -509,12 +836,17 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 评论回写与备注附件 | `internal/infrastructure/zentao/comment.go`、`comment_html.go`、`internal/ui/item_comment.go`、`runtime.go`（addItemComment / writeBackComment） |
 | 附件下载 | `internal/infrastructure/zentao/comment.go`（DownloadAttachment）、`internal/infrastructure/agentdispatch/attachments.go` |
 | 操作目录与确认弹窗 | `internal/ui/item_actions.go` |
+| 操作表单（原生表单、附件栏、日期选择器） | `internal/ui/item_actions.go`（formDialog）、`runtime.go`（loadItemActionForm / runItemAction） |
+| 新建任务 / 需求 / Bug | `internal/infrastructure/zentao/create.go`、`internal/application/controller.go`（CreateItem）、`internal/ui/item_create.go`、`runtime.go`（loadCreateScopes / loadCreateForm / createItem） |
+| 转化与请求即执行的链接操作 | `internal/domain/create.go`、`internal/infrastructure/zentao/convert.go`、`internal/ui/item_convert.go` |
+| 批量操作 | `internal/domain/batch.go`、`internal/infrastructure/zentao/batch.go`、`internal/application/controller.go`（RunBatchAction）、`internal/ui/batch_actions.go`、`runtime_batch.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
 | 待我评审页 | `internal/ui/review_panel.go`、`runtime.go`（loadReviewItems） |
 | 智能体 / CLI 流程 / 通知 / 日志页 | `internal/ui/agent_runs_page.go`、`cli_flows_page.go`、`history_page.go`、`logs_page.go`、`runtime.go`（writeBackComment / loadLogs） |
 | 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
 | 「我的」概览 | `internal/infrastructure/zentao/dashboard.go`、`service.go`（FetchMyDashboard）、`client.go`（dashboardPaths） |
 | 「我创建的 Bug」页签 | `internal/ui/my_dashboard.go`、`runtime.go`（loadCreatedBugs）、`service.go`（FetchCreatedBugs）、`client.go`（createdBugPageCandidates）、`internal/application/controller.go`（SetCreatedBaseline） |
+| 禅道待办 / 用例 / 测试单 | `internal/domain/create.go`、`internal/infrastructure/zentao/parse.go`（列表）、`detail.go` / `detail_sections.go`（详情与状态）、`actions.go` / `create.go`（操作、新建）、`client.go`（myListViewCandidates、readAllowed）、`internal/ui/my_dashboard.go`（页签与新建）、`internal/ui/item_actions.go` / `item_convert.go`；回归夹具在 `other_objects_test.go`（通道与界面各一份） |
 | MCP 本机 API | `internal/infrastructure/localapi/`、`internal/mcpserver/`、`mcp_mode.go` |
 | 桌面智能体调度 | `internal/infrastructure/agentdispatch/`、`projects/` |
 | 夹具 | `testdata/` |

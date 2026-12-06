@@ -121,10 +121,16 @@ projects/                             智能体项目目录：模板、项目对
 | 项 | 说明 |
 |---|---|
 | 详情 | 主栏 + 侧栏字段、变更历史、图片、附件（名称/URL/大小）、操作栏链接（`ItemDetail.ActionLinks`，禅道按权限与状态给出的操作地址） |
-| 操作 | 方法与状态规则取自禅道 22.7（`itemActionCatalog`）：任务 开始/继续(restart)/暂停/完成/取消/激活/关闭/记录工时(recordWorkhour)/指派(assignTo)/编辑；Bug 确认/指派/解决/关闭/激活/编辑；需求 提交评审/评审/变更/指派/关闭/激活/编辑。点击操作先读取禅道操作页字段（解决方案、解决版本、指派给、备注、工时等），在原生表单里填写后提交，未改动的字段保持页面默认值；读取失败可按默认值执行；成功后列表与详情自动刷新（`ui/item_actions.go`、`zentao/actionform.go`） |
+| 操作 | 方法与状态规则取自禅道 22.7（`itemActionCatalog`）：任务 开始/继续(restart)/暂停/完成/取消/激活/关闭/记录工时(recordWorkhour)/指派(assignTo)/编辑；Bug 确认/指派/解决/关闭/激活/编辑；需求 提交评审/评审/变更/指派/关闭/激活/编辑；禅道待办 开始/完成/激活/关闭/指派/编辑；测试单 开始/阻塞/关闭/激活/编辑；用例 评审/编辑（禅道待办的四个生命周期操作点了直接执行；测试单、用例只认详情页给出的链接，没有权限时禅道的操作栏是空的）。点击操作先读取禅道操作页字段（解决方案、解决版本、指派给、备注、工时等），在原生表单里填写后提交，未改动的字段保持页面默认值；读取失败可按默认值执行；成功后列表与详情自动刷新（`ui/item_actions.go`、`zentao/actionform.go`） |
 | 操作地址 | 优先用详情页操作栏里的链接（任务指派带执行编号、需求的操作带 storyType，只有服务端拼得对），经「对象 + 方法 + 编号」校验后才请求；读不到链接时按状态规则给按钮并按版本规则拼地址，任务指派只在读到链接时出现（`zentao/actions.go` 的 `actionMethods` / `ActionPageFromLink`） |
 | 备注 | 详情页「备注」直接追加评论到禅道历史记录，可带附件（`ui/item_comment.go`）。文字按 HTML 写入：先转义再分段，识别少量 Markdown（粗体、代码、列表、链接），换行在禅道里不会折成一行；附件走同一个表单的 `files[]`，单个 ≤ 20 MB、一条最多 10 个、合计 ≤ 50 MB，只有附件没有文字也能提交（`Controller.AddCommentWithFiles`、`zentao/comment.go`、`comment_html.go`） |
-| 边界 | 备注没有所见即所得编辑器，也不支持剪贴板贴图（图片先存成文件再作为附件）；操作表单（解决、完成等）不处理附件上传；需求的撤回、任务的确认需求变更不是表单，未接入 |
+| 新建 | 列表工具栏「新建」任务 / 需求 / Bug：先选范围（任务的执行、需求与 Bug 的产品，清单读自禅道），再填禅道新建页的原生表单（必填项、日期选择器、富文本、附件栏）。需求的「保存」提交评审、「存为草稿」只保存。建完自动选中新事项；禅道没回编号时提示到禅道里确认、不重复提交（`zentao/create.go`、`ui/item_create.go`）。「我的」页里能新建的类型（任务 / 需求 / Bug / 禅道待办 / 用例）页签旁也有「新建」：禅道待办不用选范围，直接填表单（日期默认今天，可勾「日期待定」）；用例先选产品；建完原位重读列表 |
+| 转化 | 详情操作栏的「转化」：Bug → 转需求（保存后禅道自动关闭这条 Bug）/ 转任务 / 转用例 / 复制 Bug；需求 → 建任务 / 复制需求；任务 → 复制任务。都是带着来路打开禅道的新建页，标题、描述、工时等预填；复制、转需求建在原产品 / 执行下，转任务、建任务要选执行；提交前复核来路事项没变（`domain/create.go` 的 `CreateContext`、`ui/item_convert.go`） |
+| 点了就执行的操作 | 需求的「撤销评审」（评审中 → 草稿，变更中 → 回退到变更前）、任务的「确认需求变更」、禅道待办的 开始 / 完成 / 激活 / 关闭（未开始 → 进行中 → 已完成 → 已关闭，激活回到未开始）没有表单：只在详情页给出了链接时出现，点了先确认，再按 AJAX 执行那条链接。只读模式下拒绝，也永远不会当成表单去读（`zentao/convert.go`） |
+| 批量操作 | 指派列表工具栏「批量」进入多选模式：行首勾选、表头全选、批量栏。一次处理同一类事项——任务 指派 / 关闭 / 取消，Bug 指派 / 确认 / 解决 / 关闭，需求 指派 / 评审。指派给谁、解决方案与解决版本、评审结果与拒绝原因在对话框里选，选项取自第一条事项的单条操作表单；提交前列出事项与状态，并提醒哪些会被禅道跳过。禅道能处理的先处理、其余跳过：跳过时转述禅道的原话，勾选留着；提交前逐条复核状态，对不上的整批不提交并一次报全。只读模式没有入口（`domain/batch.go`、`zentao/batch.go`、`ui/batch_actions.go`） |
+| 边界 | 备注没有所见即所得编辑器；「需求拆分」是企业版功能，开源版 22.7 没有；转化入口在待办列表、按编号打开的详情与「我的」页各页签的详情里，「待我评审」页暂无；批量入口只在指派列表里，需求的批量关闭 / 送审、Bug 的批量激活（禅道要先出一张表单页）与批量编辑没接，用单条操作；禅道待办 / 用例 / 测试单不接批量，测试单不能在应用里新建，
+     用例步骤保存后到禅道里补，工单 / 反馈开源版没有、未接入；新建、转化、批量与这三类
+     只在普通版 22.7 上实机验证过，企业版未实测 |
 | 提示 | 统一 NSGo toast 反馈（`ui/feedback.go`，`f136bda`） |
 | 导出 | 「导出事项」独立窗口：抓取详情后只导出标题与正文，一键复制给 AI（`ui/item_export.go`、`zentao/detail.go`，`95804a0`） |
 
@@ -148,8 +154,8 @@ projects/                             智能体项目目录：模板、项目对
   列表的最新结果记为评审基线，读详情、做操作前按它复核状态；两张基线里都
   没有的事项一律拒绝（`ErrItemChanged`）
 - 评审成功后列表重读，禅道已移出的需求从列表消失，选中的详情随之收起
-- 尚未实机验证（按禅道 22.7 源码的路由与状态规则实现）：`reviewBy` 列表的
-  页面结构、评审表单字段都需要用 `zentaoctl` 抓真实页面核对
+- 2026-12-06 在本地普通版 22.7 上实机核对过 `reviewBy` 列表、评审表单的字段
+  与提交（`reviewBy` 超过一页时的翻页没有足够的数据，未实测）；企业版未实测
 
 ### 3.4.2 按编号打开不在列表里的事项（`ui/open_reference.go`）
 
@@ -165,15 +171,16 @@ projects/                             智能体项目目录：模板、项目对
   状态更新登记，操作按钮随之变化；切换账号、地址或版本时清空
 - 失败：事项不存在或没有权限时禅道回的是 JSON 提示而不是页面
   （`ErrItemNotFound`），原因显示在按钮下面（`id:open-item-by-id-error`）
-- 尚未实机验证（按禅道 22.7 源码的页面类名实现）：见
-  docs/zentao-integration.md「按编号打开不在列表里的事项」
+- 2026-12-06 在本地普通版 22.7 上实机核对过：从空状态按编号打开列表外的任务 /
+  Bug / 需求，不存在的编号给出提示；禅道待办、用例、测试单同样能按编号打开。
+  企业版未实测。见 docs/zentao-integration.md「按编号打开不在列表里的事项」
 
 ### 3.4.3 我的（右侧内容区的一页 `ui/my_dashboard.go`）
 
 - 入口：登录后导航栏「工作台」分组的「我的」（`id:nav-my`），右侧内容区切到这一页
 - 数据：概览（`OnLoadMyDashboard` → `runtime.loadDashboard` → `FetchMyDashboard`）与
-  「我的任务 / 我的研发需求 / 我的 Bug / 项目」页签（`OnLoadMyDashboardItems` →
-  `runtime.loadDashboardItems`，读 `/my-work-{task|bug|story}`，按页读到 `recTotal`）
+  页签下的列表（`OnLoadMyListView` → `runtime.loadMyListView` → 网关
+  `FetchMyListView`，读禅道地盘的各张列表，按页读到 `recTotal`）
 - 概览读的是「地盘」页，地址按版本选：企业版 `my`，普通版/开源版
   `index.php?m=my&f=index`（这两个版本没有 `my` 这条路由，裸写会拿到站点首页）。
   旧版把欢迎总览与项目列表直接写在页面里；22 起页面只带一份区块配置，欢迎总览
@@ -182,27 +189,50 @@ projects/                             智能体项目目录：模板、项目对
   为空，不报错
 - 概览里的三个数量取三类列表的实际条数：22 的欢迎总览里数字取自度量库，实例
   没跑定时任务时全是 0，和列表对不上；列表读不到时才用区块里的数字
-- 概览读取失败：错误照常显示并可重试，列表仍按任务页签读出来，整页不会只剩
-  一条错误；具体原因记在应用日志（「我的概览读取失败」）
-- 列表本地分页（每页 20 条）；点行在弹窗里看详情，可导出、交给桌面智能体、在
-  禅道打开
-- 页签「我创建的 Bug」（`id:my-tab-created-bug`，配了 `OnLoadCreatedBugs` 才出现）：
-  读禅道地盘「贡献 → Bug」——`my::contribute` 的 `openedBy` 浏览方式
-  （`OnLoadCreatedBugs` → `runtime.loadCreatedBugs` → `FetchCreatedBugs`，按页读到
-  `recTotal`），含已解决、已关闭的 Bug。这一页签点开的详情带禅道操作（指派 /
-  解决 / 关闭 / 激活 / 编辑，按状态与详情页操作栏给出）、备注、导出、交给桌面
-  智能体与在禅道打开；其余三个页签的详情仍是只读的那一份
-- 这份列表不在指派基线里：`Controller.SetCreatedBaseline` 把列表的最新结果记为
-  又一份基线，读详情、做操作前按它复核状态；同时出现在指派基线里的事项（我
-  创建、也指派给我）以轮询刷新的指派基线为准
+- 概览读取失败：错误照常显示并可重试，列表照常读出来，整页不会只剩一条错误；
+  具体原因记在应用日志（「我的概览读取失败」）
+- 页签：任务 / 研发需求 / Bug / 我创建的 Bug / 禅道待办 / 用例 / 测试单 / 项目。
+  对象类型的页签下有「范围」（`myScopes`，名字与顺序照禅道地盘的浏览方式栏）：
+  任务、需求、Bug 是 指派给我 / 我创建的 / 我完成的 / 我参与的 / 我关闭的 /
+  我指派的……（Bug 另有「需要我确认」：禅道没有这种浏览方式，是从「指派给我」
+  里筛出来的），禅道待办是 未完成 / 指派给我 / 今日 / 本周 / 本月 / 待定，用例是
+  指派给我 / 我创建的，测试单是 我参与的 / 已测测试单；「我创建的 Bug」单独占
+  一个页签
+- 列表本地分页（每页 20 条）；点行在弹窗里看详情：禅道操作（按状态与详情页
+  操作栏）、备注、转化、导出、交给桌面智能体、在禅道打开，与主工作台同一套
+  回调。能新建的类型（任务 / 需求 / Bug / 禅道待办 / 用例）页签旁有「新建」
+- 这些列表不在指派基线里：每张读完由 `Controller.SetListBaseline` 记为一份
+  基线，读详情、做操作前按它复核状态；同时出现在指派基线里的事项（我创建、也
+  指派给我）以轮询刷新的指派基线为准
 - 操作或备注成功后详情重新拉取，列表原位重读（不清空、不翻回第一页），选中的
   那条换成列表里的最新状态，操作按钮跟着变——解决之后可以接着关闭，不用关掉
   详情重开；重读失败时保留旧列表并给出重试
 - 每次进入这一页重新读概览与列表；没点过页签时初始页签跟随概览（有任务先看
   任务，否则有 Bug 看 Bug，再看需求）
-- 2026-12-06 在本地普通版 22.7 上只读核对过概览、项目列表与「我创建的 Bug」
-  （列表 5 条：1 激活、4 已解决，项目名齐全；详情页操作栏的链接读得到）；企业版
-  与旧版内嵌结构按夹具实现，未实机验证；应用内提交没有在真实实例上执行过
+- 2026-12-06 在本地普通版 22.7 上核对过：概览、项目列表、任务 / 需求 / Bug 的各张
+  地盘列表（每张都读得出来；从列表里的详情编辑一条任务、确认一条别的账号报来的
+  Bug 都已提交过），禅道待办 / 用例 / 测试单的十张列表与详情里的操作见 3.4.4。
+  企业版与旧版内嵌结构按夹具实现，未实机验证
+
+### 3.4.4 禅道待办 / 用例 / 测试单（「我的」页的三个页签）
+
+- 入口：「我的」页的页签「禅道待办 / 用例 / 测试单」（`id:my-tab-todo` /
+  `id:my-tab-testcase` / `id:my-tab-testtask`，配了读列表的回调才出现）。界面上叫
+  「禅道待办」，是为了和应用自己的待办（指派列表）区分
+- 列表：地盘里这三类的十张列表（范围见 3.4.3），复用任务 / Bug / 需求的 dtable
+  列表解析与按页读取。「指派给我」的用例一行是一次测试执行（用例关联进测试单），
+  同一条用例在几张测试单里就有几行，按用例合并成一条；用例的归属显示产品名
+- 详情与操作：禅道待办 开始 / 完成 / 激活 / 关闭（点了直接执行，只在详情页给出
+  了链接时才有）、指派（表单，未开始 / 进行中，私人事务不给）、编辑；测试单
+  开始 / 阻塞 / 关闭 / 激活 / 编辑；用例 评审 / 编辑。后两类只认详情页给出的
+  链接，账号没有权限时按钮不出现。备注、搜索框按编号打开（`todo:5`、
+  `testcase:5`、`testtask:2`）、导出、交给桌面智能体、在禅道打开与其它事项一样
+- 新建与转化：页签旁「新建禅道待办」（不选范围，日期默认今天，可勾「日期
+  待定」）、「新建用例」（先选产品）；Bug 详情里「转用例」。测试单不能在应用
+  里新建；用例步骤保存后到禅道里补
+- 2026-12-06 在本地普通版 22.7 上实机走通（写入只打测试实例）：十张列表、
+  详情、待办全流程、用例的评审与编辑、测试单的四个操作、只读拦截，记录见
+  docs/zentao-integration.md「禅道待办 / 用例 / 测试单」。企业版未实测
 
 ### 3.5 通知与历史
 
@@ -299,10 +329,17 @@ projects/                             智能体项目目录：模板、项目对
 - GUI 进程启动时在 127.0.0.1 随机端口起本地 API（每次启动随机 token，
   端点写入数据目录 `localapi.json`，退出删除）；发现文件权限 0600
 - 本地 API 只接受 `POST` + `Authorization: Bearer <token>`：
-  `/api/items`、`/api/item`、`/api/report`；未登录时返回明确错误
+  `/api/items`、`/api/item`、`/api/report`、`/api/my-list`；未登录时返回明确错误
 - `禅道助手.exe --mcp` 以 stdio MCP 服务运行，工具经本地 API 转给 GUI：
-  - `zentao_list_assigned`：列出指派事项（可按 type/project 过滤）
-  - `zentao_get_item`：读取完整详情（正文/侧栏/历史/附件清单）
+  - `zentao_list_assigned`：列出指派事项（可按 type/project 过滤；读的是
+    应用快照里的任务 / 需求 / Bug）
+  - `zentao_list_my_items`：现读禅道「地盘 → 我的」里某一类事项的某一份
+    （`type` + `scope`，范围留空用默认）：我创建的任务、需要我确认的 Bug、未完成
+    的禅道待办、指派给我的用例、我参与的测试单等。范围的名字只认清单里有的
+    （与「我的」页共用 `domain.MyListScopes`），不在清单里的报错并列出合法的
+    范围；答复里带实际读的范围与它的显示名
+  - `zentao_get_item`：读取完整详情（正文/侧栏/历史/附件清单），六类事项都行
+    （任务 / 需求 / Bug / 禅道待办 / 用例 / 测试单）
   - `zentao_report_result`：把结论登记为运行记录（来源 mcp，可在应用内
     查看与写回禅道备注）；只登记记录，不直接写禅道
 - 子进程不持有禅道凭据；GUI 未运行或未登录时工具返回明确错误
@@ -349,17 +386,57 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 
 ### 3.11 其他
 
-- 托盘：打开工作台、立即刷新、消息弹窗开关、退出
+- 托盘：打开工作台、立即刷新、消息弹窗开关、检查更新…、退出
 - 开机启动：见 3.8
 - 命令面板 `Ctrl+K`；`Ctrl+R` 刷新
 - 错误文案：内部错误统一映射为固定中文（`runtime.go userMessage`），不泄露 URL/路径
+
+### 3.13 安装包、应用内更新与发布
+
+- **构建**：`go run ./cmd/release -build -- -release-notes docs/releases/<版本>.md`
+  等同于 `go tool nsgo build`，产出应用目录 `dist/禅道助手-<版本>-windows_x64`，
+  以及 `dist/releases` 里的安装包 `zentaotray-<版本>-windows-x64-setup.exe`、
+  `.sha256`、`appcast-windows_x64.xml`、一行安装脚本 `install.ps1` / `install.sh`
+  与 winget 清单。**每次构建会先清空 `dist/releases`**，要留的旧安装包先挪走。
+- **签名密钥**：`nsgo.yaml` 的 `updates.key` 是 EdDSA 公钥，安装包与 appcast
+  用配对的私钥签名。私钥不进仓库：`go run ./cmd/release -init` 生成一对并把它
+  存进 Windows 凭据管理器（目标名 `dev.chandao.zentaotray/updates-key`，只在本
+  机这份用户配置里，不随域账号漫游），`-build` 时才放进子进程的环境变量
+  `NSGO_UPDATES_KEY`；别的系统、CI 直接设置这个环境变量。`-public` 打印已存
+  私钥对应的公钥。换密钥对（`-init -force`）之后，用旧公钥签过的已安装版本
+  验不过新私钥签的 appcast，再也更新不了——只在没有用户装过旧版本时换。
+- **发布前核对**：`go run ./cmd/release -verify dist/releases`：appcast 里每个
+  安装包都在同一目录、长度与 SHA-256 一致、EdDSA 签名用 `updates.key` 验得过。
+- **应用内更新**（NSGo 自带，Windows 上是随包的 WinSparkle）：`nsgo.yaml` 的
+  `release.github` 指向发布仓库，应用读
+  `https://github.com/<仓库>/releases/latest/download/appcast-windows_x64.xml`。
+  托盘菜单「检查更新…」（`updater.Check`）；`updates.automatic` 打开时
+  WinSparkle 自己在启动与之后每隔一段时间于后台检查。有新版本时提示，确认后
+  下载安装包、验签，以 `/S /RELAUNCH` 静默运行安装包：退出应用、安装、启动
+  新版本。开发构建和没配 `updates` 的构建里「检查更新…」只说明这一种不检查
+  更新。
+- **发布**：在 GitHub 建标签 `v<版本>` 的 Release，上传 `dist/releases` 里的
+  安装包、`.sha256`、`appcast-windows_x64.xml`（和安装脚本）。已安装的版本
+  下一次检查更新时就能看到。发新版本时一起改：`nsgo.yaml` 的 `version`、
+  `docs/releases/<版本>.md`（更新说明，会进 appcast 和更新提示）、
+  `internal/mcpserver` 里的 `Version`。
+- **没有验证的**：真正从旧版本更新到新版本，要在 GitHub 上发出第一个带
+  appcast 的 Release 之后才走得到（0.1.0 及更早不带更新组件，最后一次要手动
+  安装）；安装包没有代码签名，SmartScreen 会拦；这台机器访问 GitHub 的发布件
+  下载不稳定，检查更新可能失败，WinSparkle 会报错、下次检查再试。
+- **2026-12-06 核对**（0.2.0）：`-verify` 通过；程序与安装包是 PE32+ AMD64、
+  GUI 子系统，版本资源 0.2.0；随包的 `WinSparkle.dll` 与官方 0.9.4 x64 版逐
+  字节一致；程序里编进了 appcast 文件名、公钥和发布地址；用临时数据目录启动
+  过一次（不登录禅道）：进程稳定，`WinSparkle.dll` 已加载。
 
 ## 4. 核心数据模型（`domain`）
 
 | 类型 | 要点 |
 |---|---|
-| `Item` | 类型/ID/标题/项目/状态/更新时间/URL；`Key()` = `type:id`；`Finished()` 判定终结状态 |
-| `ItemDetail` | Main/Side 文本、History、Images、Attachments（`95804a0`） |
+| `Item` | 类型/ID/标题/项目/状态/更新时间/URL、截止日期 `Deadline`、优先级 `Pri`；标记 `Unconfirmed`（未确认的 Bug）、`Private`（私人事务的禅道待办）；`Key()` = `type:id`；`Finished()` 判定终结状态。类型除了任务 / 需求 / Bug，还有禅道待办、用例、测试单 |
+| `ItemDetail` | Main/Side 文本、History、Images、Attachments（`95804a0`）；22.7 的详情页另有标题 / 状态 / 地址、分组字段 `Sections`、归属 `Scope`（执行 / 产品 / 分支）、操作栏链接 `ActionLinks`、可修改的那条备注 `EditableComment` |
+| `MyListView` | 「我的」页的一张地盘列表：栏目（待处理 / 贡献 / 待办）+ 对象类型 + 浏览方式；`Key()` 是控制器里基线的名字 |
+| `CreateContext` / `CreateScope` | 新建与转化的来路（从哪条需求建任务、哪条 Bug 转过来、复制哪条）与可选的范围（执行 / 产品）；禅道待办不需要范围，测试单不能新建 |
 | `DetailAttachment` | 附件名称/URL/大小；导出用清单，调度时可下载内容 |
 | `Snapshot` | Items 索引 + LastSuccess/LastReconcile/Initialized + 设置（轮询/通知/弹窗秒数） |
 | `Change` | Kind=new/status、Old/New 状态；成功保存后经 `SetOnChanges` 落历史 |
@@ -373,6 +450,8 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 详情:   OnExportItem → Controller.FetchItemDetail → Gateway.FetchItemDetail（网页详情页解析）
 调度:   OnDispatchAgent → runtime.dispatchAgent → FetchItemDetail → agentdispatch.Dispatch（项目目录→prompt→注入→runs）
 评论:   OnWriteBackComment → Controller.AddComment → Gateway.AddComment（网页评论表单）
+我的:   OnLoadMyListView → runtime.loadMyListView → Gateway.FetchMyListView → Controller.SetListBaseline
+新建:   OnCreateItem → Controller.CreateItem → Gateway.CreateItem（读禅道新建页，按 JSON 视图提交）
 MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI /api/items|item|report
 ```
 
@@ -380,13 +459,14 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
 
 | 包 | 覆盖 |
 |---|---|
-| 根包 | 窗口/托盘装配、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射、「我创建的 Bug」基线登记 |
-| application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体设置校验/事件回调、评审与「我创建的 Bug」两份额外基线 |
-| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、备注 HTML 与附件、附件下载、22.7 端点、地盘概览、「我创建的 Bug」列表（分页、回退首页、会话失效） |
+| 根包 | 窗口/托盘装配（含「检查更新…」）、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射、「我创建的 Bug」基线登记、本机 API 读「我的」列表时的基线登记 |
+| application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体设置校验/事件回调、评审与各张列表的额外基线、新建、批量 |
+| infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、备注 HTML 与附件、附件下载、22.7 端点、地盘概览、「我创建的 Bug」列表（分页、回退首页、会话失效）；禅道待办 / 用例 / 测试单的列表（含按用例合并）、详情与状态推断、操作地址与请求即执行、只读判断、新建待办 / 用例、Bug 转用例、评审表单（`other_objects_test.go`） |
+| cmd/release | 构建命令只把私钥放进环境变量、先用环境变量再去凭据管理器、appcast 核对（哈希 / 签名 / 公钥 / 安装包在不在） |
 | infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键 |
-| infrastructure/localapi | Bearer 鉴权、items/detail/report、发现文件与错误 |
-| mcpserver | 三个工具的输入校验与本地 API 调用 |
-| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / CLI 流程 / 通知 / 日志页面与导航切换、按编号打开、「我创建的 Bug」页签与带操作的详情、标题卡动效插画 |
+| infrastructure/localapi | Bearer 鉴权、items/detail/report/my-list（默认范围、非法范围连同合法名字一起拒绝）、发现文件与错误 |
+| mcpserver | 四个工具的输入校验与本地 API 调用（内存传输端到端） |
+| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / CLI 流程 / 通知 / 日志页面与导航切换、按编号打开、「我的」页的范围切换、各页签带操作的详情与新建、禅道待办 / 用例 / 测试单页签与 Bug 转用例（`other_objects_test.go`）、标题卡动效插画 |
 
 命令：`go test ./...`；竞态逐包 `go test -race ./internal/...`；
 构建 `go tool nsgo build -target windows_x64`（安装目录与 dist 哈希须一致，
@@ -422,6 +502,12 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
     取消、超限不回退。应用里 Bug 的「关闭」按状态规则对激活、已解决都给出
     （主工作台同样如此），禅道 22.7 自己的操作栏对激活状态的 Bug 没有「关闭」，
     以禅道的校验为准。
+12. 禅道待办 / 用例 / 测试单（`domain.ItemType` 的 todo / testcase / testtask）：
+    状态在详情页里没有 `status-` 类名，待办按操作栏的链接、另两类按侧栏「状态」
+    字段的文字推（22.7 简体中文语言包），换了界面语言就沿用列表里的状态；
+    测试单、用例的操作只认详情页给出的链接（权限因组而异）；「指派给我」的
+    用例按用例合并；私人事务的标记只有列表行里有。三类都没有批量操作，
+    企业版的地址未实测。
 
 ### 3.12 CLI 自动处理（实验，`autoflow` + `agentcli`）
 

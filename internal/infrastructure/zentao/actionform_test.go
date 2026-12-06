@@ -223,8 +223,8 @@ func TestParseActionFieldsZentaoWidgets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseActionFields: %v", err)
 	}
-	if len(fields) != 5 {
-		t.Fatalf("fields = %d, want 5: %#v", len(fields), fields)
+	if len(fields) != 3 {
+		t.Fatalf("fields = %d, want 3: %#v", len(fields), fields)
 	}
 	severity := fields[0]
 	if severity.Kind != domain.ActionFieldSelect || !severity.Required || severity.Value != "3" || len(severity.Options) != 3 {
@@ -234,13 +234,61 @@ func TestParseActionFieldsZentaoWidgets(t *testing.T) {
 	if pri.Value != "2" || len(pri.Options) != 2 || pri.Options[1].Label != "2" {
 		t.Fatalf("pri = %#v", pri)
 	}
-	if !fields[2].ReadOnly {
-		t.Fatalf("status should be readonly: %#v", fields[2])
+	if fields[2].Kind != domain.ActionFieldTextarea || fields[2].Value != "打开页面就白屏" || fields[2].Label != "重现步骤" {
+		t.Fatalf("steps = %#v", fields[2])
 	}
-	if fields[3].Kind != domain.ActionFieldTextarea || fields[3].Value != "打开页面就白屏" || fields[3].Label != "重现步骤" {
-		t.Fatalf("steps = %#v", fields[3])
+}
+
+// 22.7 实机页面（2026-12-06，普通版）的结构：字段分组标在 form-group 的 group
+// 属性上，「Bug的一生」只作展示；状态由生命周期操作决定；需求候选的 text 是
+// {html: …} 对象；所属执行的候选由脚本异步加载。2026-12-06 抓的真实页面
+// 见 docs/zentao-integration.md。
+func TestParseActionFieldsReal225Layout(t *testing.T) {
+	page := `<html><body>
+<form action="/biz/index.php?m=bug&amp;f=edit&amp;bugID=1">
+  <div class="form-row" data-name="title"><div class="form-group required" data-name="title" position="basic" group="基本信息">
+    <label class="form-label" title="Bug标题" for="title"><span class="text">Bug标题</span></label>
+    <input class="form-control" type="text" name="title" value="登录失败">
+  </div></div>
+  <div class="form-row" data-name="status"><div class="form-group" data-name="status" position="basic" group="基本信息">
+    <div zui-create zui-create-picker='{"name":"status","items":[{"text":"激活","value":"active"}],"defaultValue":"active"}'></div>
+  </div></div>
+  <div class="form-row" data-name="story"><div class="form-group" id="storyBox" data-name="story" position="basic" group="项目/研发需求/任务">
+    <label class="form-label" title="相关需求" for="story"><span class="text">相关需求</span></label>
+    <div zui-create zui-create-picker='{"multiple":false,"name":"story","items":[{"text":{"html":"<span class=&#39;label&#39;>SR</span> 8:全链路自动调度测试需求 "},"hint":"8:全链路自动调度测试需求 ","value":"8","keys":"8:全链路自动调度测试需求 "}],"defaultValue":0}'></div>
+  </div></div>
+  <div class="form-row" data-name="execution"><div class="form-group required" id="executionBox" data-name="execution" position="basic" group="项目/研发需求/任务">
+    <label class="form-label" title="所属执行" for="execution"><span class="text">所属执行</span></label>
+    <div zui-create zui-create-picker='{"multiple":false,"name":"execution","items":[],"emptyValue":"0,","defaultValue":""}'></div>
+  </div></div>
+  <div class="form-row" data-name="openedBy"><div class="form-group" data-name="openedBy" position="basic" group="Bug的一生">
+    <div zui-create zui-create-picker='{"name":"openedBy","disabled":true,"items":[{"text":"产品经理","value":"productManager"}],"defaultValue":"productManager"}'></div>
+  </div></div>
+</form></body></html>`
+	fields, err := ParseActionFields([]byte(page), "bug")
+	if err != nil {
+		t.Fatalf("ParseActionFields: %v", err)
 	}
-	if fields[4].Kind != domain.ActionFieldText {
-		t.Fatalf("remote duplicateBug should fall back to text: %#v", fields[4])
+	type fieldView struct{ name, label, group string }
+	got := make([]fieldView, 0, len(fields))
+	for _, field := range fields {
+		got = append(got, fieldView{field.Name, field.Label, field.Group})
+	}
+	want := []fieldView{
+		{"title", "标题", "基本信息"},
+		{"story", "相关需求", "项目/研发需求/任务"},
+		// 必填、预填为空、候选由脚本加载：留一行只读说明，不摆成手填框。
+		{"execution", "执行", "项目/研发需求/任务"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("fields = %#v, want %#v", got, want)
+	}
+	story := fields[1]
+	// 候选项的 html 里带着需求类型标签（SR），去掉标记后连同标题一起显示。
+	if story.Kind != domain.ActionFieldSelect || story.Value != "0" || len(story.Options) != 1 || story.Options[0].Label != "SR 8:全链路自动调度测试需求" {
+		t.Fatalf("story option label should be plain text: %#v", story)
+	}
+	if !fields[2].ReadOnly || fields[2].Kind != domain.ActionFieldText {
+		t.Fatalf("execution should be a read-only notice: %#v", fields[2])
 	}
 }

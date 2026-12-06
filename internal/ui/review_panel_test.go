@@ -33,7 +33,7 @@ func TestReviewWindowListsAndReviewsStories(t *testing.T) {
 					Options: []domain.ActionOption{{Value: "pass", Label: "通过"}, {Value: "reject", Label: "拒绝"}}},
 			}}, "")
 		},
-		RunAction: func(_ domain.Item, _ string, _ map[string][]string, pagePath string, done func(string)) {
+		RunAction: func(_ domain.Item, _ string, _ map[string][]string, pagePath string, _ string, done func(string)) {
 			runs++
 			submitPath = pagePath
 			submitDone = done

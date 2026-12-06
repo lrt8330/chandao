@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -19,7 +20,7 @@ import (
 
 // FetchItemDetail reads the full web detail page for one task, bug, or story.
 func (s *Service) FetchItemDetail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
-	if itemType != domain.ItemTask && itemType != domain.ItemBug && itemType != domain.ItemStory {
+	if !itemType.Known() {
 		return domain.ItemDetail{}, fmt.Errorf("invalid item type %q", itemType)
 	}
 	number, err := strconv.Atoi(id)
@@ -30,7 +31,8 @@ func (s *Service) FetchItemDetail(ctx context.Context, itemType domain.ItemType,
 	// 企业版沿用 task-view-<id>.html 伪静态路由。
 	path := fmt.Sprintf("%s-view-%d.html", itemType, number)
 	if s.client.Edition == EditionStandard {
-		path = fmt.Sprintf("index.php?m=%s&f=view&%sID=%d", itemType, itemType, number)
+		// 用例详情的编号参数是 caseID，其余是「对象名 + ID」。
+		path = fmt.Sprintf("index.php?m=%s&f=view&%s=%d", itemType, DetailIDParam(string(itemType)), number)
 	}
 	body, err := s.client.request(ctx, "GET", path, nil, "")
 	if err != nil {
@@ -50,9 +52,10 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 	if err != nil {
 		return domain.ItemDetail{}, fmt.Errorf("%w: %v", ErrUnexpectedStructure, err)
 	}
-	// 事项不存在或没有权限时，禅道不渲染详情页，只回一段 JSON 提示然后
-	// 跳转。这不是页面结构问题，单独报出来，提示才对得上原因。
-	if isJSONReply(decoded) {
+	// 事项不存在或没有权限时，禅道不渲染详情页：或回一段 JSON 提示，或只回
+	// 一句 alert 脚本加跳转（22.7 实机：window.alert('抱歉，您访问的对象不存在！')）。
+	// 这些都不是页面结构问题，单独报出来，提示才对得上原因。
+	if isJSONReply(decoded) || isAlertReply(decoded) {
 		return domain.ItemDetail{}, ErrItemNotFound
 	}
 	doc, err := html.Parse(bytes.NewReader(decoded))
@@ -64,7 +67,13 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 		return domain.ItemDetail{}, fmt.Errorf("%w: mainContent missing", ErrUnexpectedStructure)
 	}
 	var detail domain.ItemDetail
+	// 22.7 的任务、需求、Bug、用例把正文放在 .detail-main 里；待办与测试单的
+	// 详情页没有这一层，正文是 .section-list（描述、附件）。都没有时退回整个
+	// 内容区。
 	main := firstByClass(root, "detail-main")
+	if main == nil {
+		main = firstByClass(root, "section-list")
+	}
 	if main == nil {
 		main = root
 	}
@@ -78,25 +87,42 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 			return domain.ItemDetail{}, err
 		}
 	}
-	history, images, attachments, err := parseHistoryPanel(root, pageURL)
+	history, images, attachments, editable, workhours, err := parseHistoryPanel(root, pageURL)
 	if err != nil {
 		return domain.ItemDetail{}, err
 	}
 	detail.History = history
+	detail.EditableComment = editable
+	detail.Workhours = workhours
 	detail.Images = appendUnique(detail.Images, images...)
 	detail.Attachments = append(detail.Attachments, attachments...)
 	detail.Attachments = collectDetailLinks(root, pageURL, detail.Attachments)
 	detail.Images = uniqueStrings(detail.Images)
 	detail.Attachments = uniqueAttachments(detail.Attachments)
+	detail.Sections = parseDetailSections(root, pageURL, itemType, id)
 	detail.ActionLinks = parseActionLinks(decoded, detailPageBase(pageURL), string(itemType), id)
+	detail.Scope = parseDetailScope(root, pageURL, itemType)
+	if itemType == domain.ItemBug {
+		detail.Scope.Branch = parseDetailBranch(string(decoded))
+	}
 	detail.URL = pageURL
 	detail.Title = detailPageTitle(doc, root)
 	detail.Status = detailPageStatus(root, itemType)
+	if detail.Status == "" {
+		// 22.7 的待办详情页没有状态码，但底部工具条按状态给操作：开始 → 未开始，
+		// 只有完成 → 进行中，关闭 → 已完成，只剩激活 → 已关闭（todo::isClickable）。
+		detail.Status = todoStatusFromLinks(itemType, detail.ActionLinks)
+	}
+	if detail.Status == "" {
+		// 当前账号没有操作权限时工具条是空的（或整页没有工具条）：再看侧栏
+		// 「基本信息」里的状态文字。
+		detail.Status = detailStatusFromSections(itemType, detail.Sections)
+	}
 	return detail, nil
 }
 
 // ErrItemNotFound 表示禅道没有给出事项的详情页：事项不存在，或者当前账号
-// 没有权限查看。禅道这时返回的是一段 JSON 提示而不是页面。
+// 没有权限查看。禅道这时返回的是一段提示（JSON 或 alert 脚本）而不是页面。
 var ErrItemNotFound = errors.New("zentao item not found or not accessible")
 
 // isJSONReply 判断响应是不是禅道的 JSON 提示（$this->send() 的输出）。
@@ -105,11 +131,23 @@ func isJSONReply(body []byte) bool {
 	return bytes.HasPrefix(trimmed, []byte("{")) && bytes.Contains(trimmed, []byte(`"result"`))
 }
 
+// alertReplyPattern 匹配禅道「只弹一句提示就跳走」的回复（js::alert 的输出）：
+// 整个响应就是几段 window.alert('…')、window.parent…、self.location… 脚本。
+var alertReplyPattern = regexp.MustCompile(`window\.alert\('([^']*)'\)`)
+
+// isAlertReply 判断响应是不是禅道的 alert 提示页。完整的禅道页面也可能在
+// 内联脚本里调用 window.alert，所以只认很短、没有页面正文的响应。
+func isAlertReply(body []byte) bool {
+	return len(body) < 4096 && alertReplyPattern.Match(body)
+}
+
 // detailPageTitle 取详情页头部的事项标题：22.7 把它渲染成 .entity-title 里
 // 的 .entity-title-text（带链接时是 .entity-title-link）。头部读不到时退回
 // 页面 <title>。
 func detailPageTitle(doc, root *html.Node) string {
-	for _, class := range []string{"entity-title-text", "entity-title-link"} {
+	// 待办、测试单的详情头没有 entity-title-text，标题在 entity-title 自己的
+	// 文字 / title 属性上。
+	for _, class := range []string{"entity-title-text", "entity-title-link", "entity-title"} {
 		if title := firstClassText(root, class); title != "" {
 			return title
 		}
@@ -143,6 +181,11 @@ var detailStatusCodes = map[domain.ItemType][]string{
 	domain.ItemTask:  {"wait", "doing", "done", "cancel", "pause", "closed"},
 	domain.ItemBug:   {"active", "resolved", "closed"},
 	domain.ItemStory: {"draft", "reviewing", "changing", "active", "closed", "changed"},
+	// 待办、用例、测试单的详情页（22.7 实测）只写状态文字、没有 status- 类名；
+	// 列在这里是防别的版本有。
+	domain.ItemTodo:     {"wait", "doing", "done", "closed", "pause", "postpone", "cancel"},
+	domain.ItemTestCase: {"wait", "normal", "blocked", "investigate", "paused"},
+	domain.ItemTestTask: {"wait", "doing", "blocked", "done"},
 }
 
 // detailPageStatus 读事项自己的状态码。22.7 把状态渲染成 status-<状态码>
@@ -299,10 +342,15 @@ func renderChildren(node *html.Node, pageURL string, images *[]string) string {
 	return builder.String()
 }
 
-func parseHistoryPanel(root *html.Node, pageURL string) ([]string, []string, []domain.DetailAttachment, error) {
+// parseHistoryPanel 读详情页的历史记录（zui-create-historyPanel 的配置）：
+// 每条操作记录的内容、备注与字段变化，附件，以及禅道标成可以修改的那条备注
+// （commentEditable：只有最后一条记录上、当前账号写的备注才会标）。
+func parseHistoryPanel(root *html.Node, pageURL string) ([]string, []string, []domain.DetailAttachment, *domain.EditableComment, []domain.WorkhourEntry, error) {
 	var history []string
 	var images []string
 	var attachments []domain.DetailAttachment
+	var editable *domain.EditableComment
+	var workhours []domain.WorkhourEntry
 	var config string
 	walkElements(root, func(node *html.Node) {
 		if config != "" {
@@ -316,7 +364,7 @@ func parseHistoryPanel(root *html.Node, pageURL string) ([]string, []string, []d
 		}
 	})
 	if config == "" {
-		return history, images, attachments, nil
+		return history, images, attachments, nil, nil, nil
 	}
 	fileURL := historyFileURL(config)
 	marker := strings.Index(config, `"actions"`)
@@ -329,12 +377,21 @@ func parseHistoryPanel(root *html.Node, pageURL string) ([]string, []string, []d
 					fragment := scalarString(action, key)
 					text, renderedImages, err := renderDetailFragment(fragment, pageURL)
 					if err != nil {
-						return nil, nil, nil, err
+						return nil, nil, nil, nil, nil, err
 					}
 					if text != "" {
 						history = append(history, text)
 					}
 					images = append(images, renderedImages...)
+					if key == "comment" && action["commentEditable"] == true {
+						editable = &domain.EditableComment{ActionID: scalarString(action, "id"), Comment: strings.TrimSpace(text)}
+					}
+				}
+				// 「记录工时」的历史记录就是工时明细：每条带着时间、登记人、耗时。
+				if scalarString(action, "action") == "recordworkhour" {
+					if entry, ok := workhourEntry(action); ok {
+						workhours = append(workhours, entry)
+					}
 				}
 				if files, ok := action["files"].([]any); ok {
 					for _, value := range files {
@@ -348,7 +405,46 @@ func parseHistoryPanel(root *html.Node, pageURL string) ([]string, []string, []d
 			}
 		}
 	}
-	return history, images, attachments, nil
+	return history, images, attachments, editable, workhours, nil
+}
+
+var (
+	workhourDatePattern   = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}`)
+	workhourStrongPattern = regexp.MustCompile(`<strong>([^<]*)</strong>`)
+	workhourNumberPattern = regexp.MustCompile(`\d+(?:\.\d+)?`)
+)
+
+// workhourEntry 把一条「记录工时」的历史记录读成一条工时明细。禅道把它写成
+// 「时间, 由 <strong>某人</strong> 记录工时，消耗 <strong>0.5</strong> 小时。」：
+// 时间在最前，登记人是第一个加粗的名字，耗时是正文里最后一个数字（各种语言
+// 都排在句末的单位前面）。
+func workhourEntry(action map[string]any) (domain.WorkhourEntry, bool) {
+	content := scalarString(action, "content")
+	text, _, err := renderDetailFragment(content, "")
+	if err != nil {
+		return domain.WorkhourEntry{}, false
+	}
+	text = strings.TrimSpace(text)
+	date := workhourDatePattern.FindString(text)
+	if date == "" {
+		return domain.WorkhourEntry{}, false
+	}
+	entry := domain.WorkhourEntry{Date: date}
+	if strong := workhourStrongPattern.FindStringSubmatch(content); len(strong) > 1 {
+		entry.Account = normalizeInline(stripTags(strong[1]))
+	}
+	if numbers := workhourNumberPattern.FindAllString(text[len(date):], -1); len(numbers) > 0 {
+		entry.Hours = numbers[len(numbers)-1]
+	}
+	if work, _, err := renderDetailFragment(scalarString(action, "comment"), ""); err == nil {
+		entry.Work = strings.TrimSpace(work)
+		// 工作内容是纯文本，禅道在历史里把它又转义了一遍（值成了
+		// &lt;p&gt;…&lt;/p&gt;）：还原一层、去掉标签。
+		if strings.HasPrefix(entry.Work, "<") {
+			entry.Work = normalizeInline(stripTags(html.UnescapeString(entry.Work)))
+		}
+	}
+	return entry, true
 }
 
 func renderDetailFragment(fragment, pageURL string) (string, []string, error) {
@@ -403,9 +499,12 @@ func detailAttachment(file map[string]any, template, pageURL string) domain.Deta
 	}
 }
 
+// collectDetailLinks 收集详情页附件区里的下载链接。链接文字是文件名加一个
+// 灰色的文件大小（名字 (48B)），大小单独存。正文里相关记录卡片（任务的
+// 相关研发需求）里嵌着的是别的对象的附件，不算这个事项的。
 func collectDetailLinks(root *html.Node, pageURL string, attachments []domain.DetailAttachment) []domain.DetailAttachment {
 	walkElements(root, func(node *html.Node) {
-		if !strings.EqualFold(node.Data, "a") {
+		if !strings.EqualFold(node.Data, "a") || withinClass(node, "detail-card") {
 			return
 		}
 		href := attr(node, "href")
@@ -413,13 +512,45 @@ func collectDetailLinks(root *html.Node, pageURL string, attachments []domain.De
 		if err != nil || parsed.Query().Get("m") != "file" || parsed.Query().Get("f") != "download" {
 			return
 		}
-		name := normalizeInline(normalizedText(node))
+		name := fileLinkName(node)
 		if name == "" {
 			name = "附件 " + parsed.Query().Get("fileID")
 		}
-		attachments = append(attachments, domain.DetailAttachment{Name: name, URL: cleanDetailURL(absoluteDetailURL(pageURL, href))})
+		attachments = append(attachments, domain.DetailAttachment{
+			Name: name, Size: fileLinkSize(node), URL: cleanDetailURL(absoluteDetailURL(pageURL, href)),
+		})
 	})
 	return attachments
+}
+
+// fileLinkName 是附件链接里的文件名：链接文字去掉灰色的大小标注。
+func fileLinkName(anchor *html.Node) string {
+	var builder strings.Builder
+	var walk func(*html.Node)
+	walk = func(current *html.Node) {
+		if current != anchor && hasClass(current, "text-gray") {
+			return
+		}
+		if current.Type == html.TextNode {
+			builder.WriteString(current.Data)
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(anchor)
+	return normalizeInline(builder.String())
+}
+
+// fileLinkSize 是附件链接里灰色标注的文件大小（如 48B），没有时为空。
+func fileLinkSize(anchor *html.Node) string {
+	size := ""
+	walkElements(anchor, func(node *html.Node) {
+		if size == "" && hasClass(node, "text-gray") {
+			size = strings.Trim(normalizeInline(normalizedText(node)), "()（） ")
+		}
+	})
+	return size
 }
 
 func cleanDetailURL(raw string) string {
@@ -497,6 +628,12 @@ func skipDetailNode(node *html.Node) bool {
 	}
 	switch strings.ToLower(node.Data) {
 	case "script", "style", "noscript", "template", "svg", "button", "input", "select", "textarea":
+		return true
+	}
+	// 22.7 待办详情页里「转化」要用的三个弹窗（选产品、选执行）带着整张表单，
+	// 它的下拉菜单（转需求 / 转任务 / 转 Bug）平时都是隐藏的。待办、测试单
+	// 详情底部那条悬浮工具条（返回、开始、完成……）是禅道的操作，不进正文。
+	if hasClass(node, "modal") || hasClass(node, "dropdown-menu") || hasClass(node, "float-toolbar") {
 		return true
 	}
 	for _, attribute := range node.Attr {
@@ -609,4 +746,54 @@ func firstByClass(root *html.Node, class string) *html.Node {
 		}
 	})
 	return found
+}
+
+// todoStatusFromLinks 按详情页给出的操作推出待办的状态码；推不出时为空，
+// 界面沿用列表里的状态。
+func todoStatusFromLinks(itemType domain.ItemType, links map[string]string) string {
+	if itemType != domain.ItemTodo {
+		return ""
+	}
+	switch {
+	case links["start"] != "":
+		return "wait"
+	case links["finish"] != "":
+		return "doing"
+	case links["close"] != "":
+		return "done"
+	case links["activate"] != "":
+		return "closed"
+	}
+	return ""
+}
+
+// detailStatusLabels 是侧栏「基本信息」里的状态文字（禅道 22.7 简体中文语言
+// 包的 statusList）对应的状态码。待办、用例、测试单的详情页没有 status- 类名，
+// 状态只写成文字。实例换了界面语言时对不上，推不出就留空，界面沿用列表里的
+// 状态。
+var detailStatusLabels = map[domain.ItemType]map[string]string{
+	domain.ItemTodo:     {"未开始": "wait", "进行中": "doing", "已完成": "done", "已关闭": "closed"},
+	domain.ItemTestCase: {"待评审": "wait", "正常": "normal", "被阻塞": "blocked", "研究中": "investigate"},
+	domain.ItemTestTask: {"未开始": "wait", "进行中": "doing", "已关闭": "done", "被阻塞": "blocked"},
+}
+
+// detailStatusFromSections 按侧栏字段里的状态文字推出状态码：只认标签以「状态」
+// 结尾的字段（状态、当前状态、用例状态），值在语言包的状态清单里才算；对不上
+// 时为空。
+func detailStatusFromSections(itemType domain.ItemType, sections []domain.DetailSection) string {
+	labels := detailStatusLabels[itemType]
+	if len(labels) == 0 {
+		return ""
+	}
+	for _, section := range sections {
+		for _, field := range section.Fields {
+			if !strings.HasSuffix(strings.TrimSpace(field.Label), "状态") {
+				continue
+			}
+			if code, ok := labels[strings.TrimSpace(field.Value)]; ok {
+				return code
+			}
+		}
+	}
+	return ""
 }

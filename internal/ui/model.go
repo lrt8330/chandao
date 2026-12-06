@@ -52,6 +52,9 @@ type WorkbenchData struct {
 	CLIFlows []CLIFlowView
 	// StartupLaunch 开机启动（读取系统实际生效状态）。
 	StartupLaunch bool
+	// ReadOnly 是当前禅道的只读开关（按禅道服务器保存）：只读时界面不给出
+	// 禅道操作、备注这些写入口，CLI 自动处理与写回也不可用。
+	ReadOnly bool
 	// AgentRuns 最近的智能体运行记录（时间倒序，至多 20 条）。
 	AgentRuns []AgentRunView
 }
@@ -128,6 +131,18 @@ type LogEntryView struct {
 	Message string
 }
 
+// ItemActionRunner 对一条事项执行禅道操作；done 在 UI 线程收到人类可读的
+// 错误（成功为空串）。fields 是用户在操作表单里改过的字段，空表示按禅道页面
+// 默认值执行；pagePath 是详情页操作栏里该操作的链接；submit 是点中的提交
+// 按钮在操作表单 Submits 里的 Status（如需求变更的「保存暂不提交」），空表示
+// 主按钮。
+type ItemActionRunner func(item domain.Item, action string, fields map[string][]string, pagePath, submit string, done func(errorMessage string))
+
+// ItemActionFilesRunner 与 ItemActionRunner 相同，另外带操作表单附件栏里的
+// 附件（系统文件框里选的或粘贴进来的文件，尚未读取）。没配这个回调时操作
+// 表单里不给附件入口。
+type ItemActionFilesRunner func(item domain.Item, action string, fields map[string][]string, files []core.File, pagePath, submit string, done func(errorMessage string))
+
 // WorkbenchProps connects the workbench to application and platform actions.
 type WorkbenchProps struct {
 	Data        WorkbenchData
@@ -146,18 +161,19 @@ type WorkbenchProps struct {
 	OnBaseURL  func(baseURL string, done func(errorMessage string))
 	OnEdition  func(edition string, done func(errorMessage string))
 	OnSettings func(pollSeconds int, notificationsEnabled bool, popupSeconds int)
+	// OnReadOnly 切换当前禅道的只读模式：立即生效，按禅道服务器记住；done 收到
+	// 错误说明（成功为空串）。
+	OnReadOnly func(readOnly bool, done func(errorMessage string))
 	// 右侧内容区按左侧导航切换：「全部指派 / 本轮变化 / 其它 / 项目」是指派
 	// 列表的不同范围，另外三页的数据由下面三个回调读取；回调为空时导航栏
 	// 里不出现对应的入口。
 	// OnLoadReviewItems 读取「待我评审」：等我评审的需求。
 	OnLoadReviewItems func(done func([]domain.Item, string))
-	// OnLoadMyDashboard 读取「我的」概览；OnLoadMyDashboardItems 读取「我的」
-	// 里某一类的列表（我的任务 / 研发需求 / Bug）。
-	OnLoadMyDashboard      func(done func(domain.MyDashboard, string))
-	OnLoadMyDashboardItems func(kind domain.ItemType, done func([]domain.Item, string))
-	// OnLoadCreatedBugs 读取「我创建的 Bug」：禅道地盘「贡献 → Bug」那份列表，
-	// 是「我的」页的同名页签；回调为空时不出这一页签。
-	OnLoadCreatedBugs func(done func([]domain.Item, string))
+	// OnLoadMyDashboard 读取「我的」概览；OnLoadMyListView 读取「我的」页的某一张
+	// 地盘列表（我的任务、我创建的任务、需要我确认的 Bug……），读哪一张由
+	// domain.MyListView 指定。两个回调都配了，左侧导航里才出现「我的」。
+	OnLoadMyDashboard func(done func(domain.MyDashboard, string))
+	OnLoadMyListView  func(view domain.MyListView, done func([]domain.Item, string))
 	// OnOpenItemByID 按类型和编号打开一条不在已加载列表里的事项：搜索框里
 	// 写的是 bug:108 这类精确编号、而列表里没有它时，从空状态直接打开。
 	// done 在 UI 线程带回事项（标题、状态码、地址取自详情页）或错误文案。
@@ -165,16 +181,40 @@ type WorkbenchProps struct {
 	// OpenedItems 是本次会话里按编号打开的事项。它们不在列表里，但详情
 	// 与操作按它们最近一次读到的状态走，操作复核的基线里要有它们。
 	OpenedItems func() []domain.Item
-	// OnRunItemAction 对一条事项执行生命周期操作；done 在 UI 线程收到
-	// 人类可读的错误（成功为空串）。fields 是用户在操作表单里改过的字段，
-	// 空表示按禅道页面默认值执行；pagePath 是详情页操作栏里该操作的链接。
-	OnRunItemAction func(item domain.Item, action string, fields map[string][]string, pagePath string, done func(errorMessage string))
+	// OnRunItemAction 对一条事项执行生命周期操作，见 ItemActionRunner。
+	OnRunItemAction ItemActionRunner
+	// OnRunItemActionWithFiles 带附件执行操作（操作表单的附件栏），见
+	// ItemActionFilesRunner。
+	OnRunItemActionWithFiles ItemActionFilesRunner
 	// OnLoadItemActionForm 读取操作页字段（解决方案、备注、工时等）；pagePath
 	// 是详情页操作栏里该操作的链接，为空时由网关按版本规则拼。
 	OnLoadItemActionForm func(item domain.Item, action, pagePath string, done func(form domain.ActionForm, errorMessage string))
 	// OnAddItemComment 在事项详情页追加一条备注，可带附件。files 是用户在
 	// 系统文件框里选的文件（尚未读取）；文字与附件不能都为空。
 	OnAddItemComment func(item domain.Item, comment string, files []core.File, done func(errorMessage string))
+	// OnEditItemComment 修改一条自己写的备注：actionID 是详情页指出的可修改
+	// 备注（禅道只允许改事项最后一条记录上、自己写的）；done 收到错误说明
+	// （成功为空串）。没配时详情里不给修改入口。
+	OnEditItemComment func(item domain.Item, actionID, comment string, done func(errorMessage string))
+	// 新建任务、需求、Bug 的三个回调，三个都配了工具栏上才有「新建」：
+	// OnLoadCreateScopes 读取某种对象能建在哪些范围里（任务的执行、需求与
+	// Bug 的产品）；OnLoadCreateForm 读取该范围下禅道新建页的字段；
+	// OnCreateItem 提交新建表单，done 在 UI 线程带回新事项（标题、状态取自
+	// 详情页）或错误文案。button 是点中的提交按钮（需求「存为草稿」是
+	// draft，空表示主按钮）；files 是表单附件栏里选的或粘贴的文件。createCtx
+	// 是新建的来路（从 Bug、需求来，或复制，见 domain.CreateContext），零值
+	// 是普通新建。
+	OnLoadCreateScopes func(kind domain.ItemType, done func(scopes []domain.CreateScope, errorMessage string))
+	OnLoadCreateForm   func(kind domain.ItemType, scopeID string, createCtx domain.CreateContext, done func(form domain.ActionForm, errorMessage string))
+	OnCreateItem       func(kind domain.ItemType, scopeID string, createCtx domain.CreateContext, fields map[string][]string, files []core.File, button string, done func(item domain.Item, errorMessage string))
+	// 列表里多选后的批量操作，两个回调都配了才有多选：OnLoadBatchForm 读勾选
+	// 的第一条事项上该操作对应的单条表单（禅道的批量接口没有自己的表单页，
+	// 指派给谁、解决方案这些选项照单条表单给的来）；OnRunBatchAction 一次提交
+	// 勾选的同类事项，action 是 domain.Batch* 之一，params 是操作的参数
+	// （assignedTo、resolution / resolvedBuild、result / reason），done 在 UI
+	// 线程带回 BatchOutcome。
+	OnLoadBatchForm  func(item domain.Item, action string, done func(form domain.ActionForm, errorMessage string))
+	OnRunBatchAction func(items []domain.Item, action string, params map[string]string, done func(BatchOutcome))
 	OnExportItem     func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
 	// OnLoadItemDetail loads the full Zentao detail body for an item panel.
 	OnLoadItemDetail func(item domain.Item, done func(detail domain.ItemDetail, errorMessage string))
@@ -213,6 +253,14 @@ type WorkbenchProps struct {
 	// OnAutoStart 切换开机启动；立即生效。
 	OnAutoStart   func(enabled bool)
 	NotifyHistory *notifyhistory.Store
+}
+
+// BatchOutcome 是一次批量操作的结果。Message 为空表示全部处理了。禅道的批量
+// 接口能处理的先处理、其余的跳过：Skipped 为真时能处理的已经处理了，
+// Message 里是禅道说明的没处理哪些——不是整批没接受，别让用户整批重做。
+type BatchOutcome struct {
+	Message string
+	Skipped bool
 }
 
 func (props WorkbenchProps) data() WorkbenchData {

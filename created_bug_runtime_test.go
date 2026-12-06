@@ -13,14 +13,17 @@ import (
 	"chandao/zentaotray/internal/ui"
 )
 
-// createdBugGateway 在 fixedGateway 之上多给一份「我创建的 Bug」列表。
+// createdBugGateway 在 fixedGateway 之上多给一份地盘列表（按调用方指定的列表
+// 返回同一份结果），并记下读的是哪一张。
 type createdBugGateway struct {
 	fixedGateway
 	created []domain.Item
 	err     error
+	views   []domain.MyListView
 }
 
-func (g *createdBugGateway) FetchCreatedBugs(context.Context) ([]domain.Item, error) {
+func (g *createdBugGateway) FetchMyListView(_ context.Context, view domain.MyListView) ([]domain.Item, error) {
+	g.views = append(g.views, view)
 	return g.created, g.err
 }
 
@@ -31,8 +34,9 @@ func (silentNotifier) Notify(context.Context, []domain.Change) {}
 // 运行时读完「我创建的 Bug」列表后把它记成控制器的基线：这些 Bug 不在指派
 // 列表里，详情里的操作要先过这一关；列表读失败时界面收到错误文案，已有的
 // 基线不动。
-func TestLoadCreatedBugsRegistersControllerBaseline(t *testing.T) {
+func TestLoadMyListViewRegistersControllerBaseline(t *testing.T) {
 	bug := domain.Item{ID: "312130", Type: domain.ItemBug, Title: "登录偶发白屏", Status: "active"}
+	createdBugs := domain.MyListView{Source: domain.MyListContribute, Kind: domain.ItemBug, BrowseType: "openedBy"}
 	gateway := &createdBugGateway{}
 	app, runtime, _, _ := startBaseURLRuntime(t, ui.WorkbenchData{
 		BaseURL: "http://zentao.example/biz/", Account: "alice", Connected: true, Items: testRuntimeItems(),
@@ -59,12 +63,15 @@ func TestLoadCreatedBugsRegistersControllerBaseline(t *testing.T) {
 			t.Errorf("action before the created list loaded: %v, want ErrItemChanged", err)
 		}
 		gateway.created = []domain.Item{bug}
-		runtime.loadCreatedBugs(done)
+		runtime.loadMyListView(createdBugs, done)
 	})
 	app.WaitUntil(2*time.Second, func() bool { return len(results) >= 1 })
 	<-results
 	if message != "" || len(got) != 1 || got[0].ID != "312130" {
-		t.Fatalf("loadCreatedBugs = %#v, %q", got, message)
+		t.Fatalf("loadMyListView = %#v, %q", got, message)
+	}
+	if len(gateway.views) != 1 || gateway.views[0] != createdBugs {
+		t.Fatalf("gateway was asked for %#v, want the created-bug view %#v", gateway.views, createdBugs)
 	}
 	if err := controller.RunItemAction(context.Background(), bug, "resolve"); err != nil {
 		t.Fatalf("RunItemAction after the created list loaded: %v", err)
@@ -72,7 +79,7 @@ func TestLoadCreatedBugsRegistersControllerBaseline(t *testing.T) {
 
 	app.Post(func() {
 		gateway.err = errors.New("boom")
-		runtime.loadCreatedBugs(done)
+		runtime.loadMyListView(createdBugs, done)
 	})
 	app.WaitUntil(2*time.Second, func() bool { return len(results) >= 1 })
 	<-results

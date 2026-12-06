@@ -65,7 +65,9 @@ type ActionFormGateway interface {
 	// 时按「对象-方法-ID」规则拼。
 	FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action, pagePath string) (domain.ActionForm, error)
 	// RunItemActionWithFields 在页面预填值之上应用用户填写的字段再提交。
-	RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error
+	// submit 是点中的提交按钮（操作表单 Submits 项的 Status，如需求变更的
+	// 「保存暂不提交」），空表示主按钮。
+	RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath, submit string) error
 }
 
 // Notifier delivers changes detected by a successful refresh.
@@ -95,10 +97,56 @@ type CreatedBugsGateway interface {
 	FetchCreatedBugs(ctx context.Context) ([]domain.Item, error)
 }
 
+// MyListViewGateway loads one of the 地盘 lists by view: created tasks and
+// stories, resolved bugs, bugs I assigned, bugs waiting for my confirmation.
+type MyListViewGateway interface {
+	FetchMyListView(ctx context.Context, view domain.MyListView) ([]domain.Item, error)
+}
+
 // CommentFilesGateway 支持随备注上传附件：禅道 22.7 的备注表单带 files[]，
 // 文字与附件在同一个表单里提交。
 type CommentFilesGateway interface {
 	AddCommentWithFiles(ctx context.Context, itemType domain.ItemType, id, comment string, files []domain.UploadFile) error
+}
+
+// ActionFilesGateway 支持操作表单带附件：完成、解决、变更这类操作页带附件栏
+// （files[]），附件与字段在同一个表单里提交。
+type ActionFilesGateway interface {
+	RunItemActionWithFiles(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, files []domain.UploadFile, pagePath, submit string) error
+}
+
+// CommentEditorGateway 支持修改备注（禅道的「修改备注」）：只改得了事项最后
+// 一条操作记录上、当前账号写的备注，actionID 是那条记录的编号。
+type CommentEditorGateway interface {
+	EditComment(ctx context.Context, itemType domain.ItemType, actionID, comment string) error
+}
+
+// CreateGateway 新建任务、需求、Bug。scopeID 是任务的执行编号、需求与 Bug 的
+// 产品编号：先读范围清单（执行 / 产品），再读该范围下的新建页表单，最后提交。
+// FetchCreateForm 只读；CreateItem 的 fields 约定同
+// ActionFormGateway.RunItemActionWithFields，submit 同其 submit（需求「存为
+// 草稿」是 draft，空表示主按钮），返回新事项的编号。createCtx 是新建的来路
+// （从 Bug、需求来，或复制，见 domain.CreateContext），零值是普通新建。
+type CreateGateway interface {
+	FetchCreateScopes(ctx context.Context, itemType domain.ItemType) ([]domain.CreateScope, error)
+	FetchCreateForm(ctx context.Context, itemType domain.ItemType, scopeID string, createCtx domain.CreateContext) (domain.ActionForm, error)
+	CreateItem(ctx context.Context, itemType domain.ItemType, scopeID string, createCtx domain.CreateContext, fields map[string][]string, files []domain.UploadFile, submit string) (string, error)
+}
+
+// BatchGateway 多选后一次提交（禅道的批量接口）：一次只能是一种对象，action
+// 是 domain.Batch* 之一，ids 是事项编号；params 是操作的参数（指派给、解决
+// 方案与解决版本、评审结果与拒绝原因）。禅道的批量接口能做的先做、其余的
+// 跳过：跳过了一部分时返回「跳过了一部分」类的错误并说明跳过了哪些——能
+// 处理的已经处理了，调用方不论成败都该刷新列表。
+type BatchGateway interface {
+	RunBatchAction(ctx context.Context, itemType domain.ItemType, action string, ids []string, params map[string]string) error
+}
+
+// ReadOnlyGateway 是能按实例开关只读的网关。只读时除登录外的写请求在发出
+// 前就被拒：界面上的操作与备注、CLI 自动处理的写回，不管从哪里进来都一样。
+type ReadOnlyGateway interface {
+	SetReadOnly(readOnly bool)
+	ReadOnly() bool
 }
 
 // SnapshotStore loads and saves the local application state.

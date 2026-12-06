@@ -184,10 +184,10 @@ func (r *workbenchRuntime) loadReviewItems(done func([]domain.Item, string)) {
 	}()
 }
 
-// loadCreatedBugs 读取「我创建的 Bug」（地盘「贡献 → Bug」，my::contribute 的
-// openedBy 浏览方式），并把结果记为控制器的又一份基线：这些 Bug 多数不在指派
-// 列表里，读详情、做操作前按这份基线复核状态。
-func (r *workbenchRuntime) loadCreatedBugs(done func([]domain.Item, string)) {
+// loadMyListView 读取「我的」页的一张地盘列表（我的任务、我创建的任务、我指派
+// 的 Bug、需要我确认的 Bug……），并把结果记为控制器的又一份基线：这些事项多数
+// 不在指派列表里，读详情、做操作前按这份基线复核状态。
+func (r *workbenchRuntime) loadMyListView(view domain.MyListView, done func([]domain.Item, string)) {
 	if done == nil {
 		return
 	}
@@ -200,9 +200,9 @@ func (r *workbenchRuntime) loadCreatedBugs(done func([]domain.Item, string)) {
 		done(nil, "请先登录禅道账号。")
 		return
 	}
-	gateway, ok := session.gateway.(application.CreatedBugsGateway)
+	gateway, ok := session.gateway.(application.MyListViewGateway)
 	if !ok {
-		done(nil, "当前禅道版本暂不支持我创建的 Bug 列表。")
+		done(nil, "当前禅道版本暂不支持我的列表。")
 		return
 	}
 	go func() {
@@ -210,13 +210,13 @@ func (r *workbenchRuntime) loadCreatedBugs(done func([]domain.Item, string)) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		items, err := gateway.FetchCreatedBugs(ctx)
+		items, err := gateway.FetchMyListView(ctx, view)
 		cancel()
 		if err != nil {
 			// 界面只显示归类后的文案，具体是哪一步解析失败记在这里。
-			r.log.Errorf("我创建的 Bug 列表读取失败: %v", err)
+			r.log.Errorf("我的列表读取失败 列表=%s: %v", view.Key(), err)
 		} else {
-			session.controller.SetCreatedBaseline(items)
+			session.controller.SetListBaseline(myListBaseline(view), items)
 		}
 		r.cx.Post(func() {
 			if r.viewSession.Get() != session {
@@ -231,48 +231,9 @@ func (r *workbenchRuntime) loadCreatedBugs(done func([]domain.Item, string)) {
 	}()
 }
 
-// loadDashboardItems 读取「我的」里某一类的列表（/my-work），每次进入「我的」
-// 页或切换页签时调用，不动主工作台的列表分页状态。
-func (r *workbenchRuntime) loadDashboardItems(kind domain.ItemType, done func([]domain.Item, string)) {
-	if done == nil {
-		return
-	}
-	if r.data.Get().NeedsLogin {
-		done(nil, "请先登录禅道账号。")
-		return
-	}
-	session := r.viewSession.Get()
-	if session == nil {
-		done(nil, "请先登录禅道账号。")
-		return
-	}
-	gateway, ok := session.gateway.(application.MyWorkGateway)
-	if !ok {
-		done(nil, "当前禅道版本暂不支持我的列表。")
-		return
-	}
-	go func() {
-		if r.viewSession.Get() != session {
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		items, err := gateway.FetchMyWorkItems(ctx, kind)
-		cancel()
-		if err != nil {
-			// 界面只显示归类后的文案，具体是哪一步解析失败记在这里。
-			r.log.Errorf("我的列表读取失败 类别=%s: %v", kind, err)
-		}
-		r.cx.Post(func() {
-			if r.viewSession.Get() != session {
-				return
-			}
-			if err != nil {
-				done(nil, userMessage(err))
-				return
-			}
-			done(items, "")
-		})
-	}()
+// myListBaseline 是「我的」页某张列表在控制器里的基线名。
+func myListBaseline(view domain.MyListView) string {
+	return "my:" + view.Key()
 }
 
 // loadDashboard 按需读取 /my 概览，每次进入「我的」页时调用。
@@ -321,8 +282,19 @@ func (r *workbenchRuntime) loadDashboard(done func(domain.MyDashboard, string)) 
 // runItemAction 在后台对一条事项执行生命周期操作（开始/完成/解决/关闭
 // 等），成功后立即刷新；done 在 UI 线程收到人类可读的错误（成功为空串）。
 // fields 是用户在操作表单里改过的字段，空表示按禅道页面默认值执行；
-// pagePath 是详情页操作栏里该操作的链接。
-func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields map[string][]string, pagePath string, done func(errorMessage string)) {
+// pagePath 是详情页操作栏里该操作的链接；submit 是点中的提交按钮（操作
+// 表单 Submits 项的 Status），空表示主按钮。
+func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields map[string][]string, pagePath, submit string, done func(errorMessage string)) {
+	r.submitItemAction(item, action, fields, nil, pagePath, submit, done)
+}
+
+// runItemActionWithFiles 与 runItemAction 相同，另外带操作表单附件栏里选的
+// 附件。files 是用户在系统文件框里选的或粘贴进来的文件（尚未读取）。
+func (r *workbenchRuntime) runItemActionWithFiles(item domain.Item, action string, fields map[string][]string, files []core.File, pagePath, submit string, done func(errorMessage string)) {
+	r.submitItemAction(item, action, fields, files, pagePath, submit, done)
+}
+
+func (r *workbenchRuntime) submitItemAction(item domain.Item, action string, fields map[string][]string, files []core.File, pagePath, submit string, done func(errorMessage string)) {
 	if r.data.Get().NeedsLogin {
 		done("请先登录禅道账号。")
 		return
@@ -340,9 +312,15 @@ func (r *workbenchRuntime) runItemAction(item domain.Item, action string, fields
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		var err error
-		if len(fields) > 0 || pagePath != "" {
-			err = controller.RunItemActionWithFields(ctx, item, action, fields, pagePath)
-		} else {
+		switch {
+		case len(files) > 0:
+			var uploads []domain.UploadFile
+			if uploads, err = readUploadFiles(files); err == nil {
+				err = controller.RunItemActionWithFiles(ctx, item, action, fields, uploads, pagePath, submit)
+			}
+		case len(fields) > 0 || pagePath != "" || submit != "":
+			err = controller.RunItemActionWithFields(ctx, item, action, fields, pagePath, submit)
+		default:
 			err = controller.RunItemAction(ctx, item, action)
 		}
 		cancel()
@@ -400,6 +378,150 @@ func (r *workbenchRuntime) loadItemActionForm(item domain.Item, action, pagePath
 	}()
 }
 
+// loadCreateScopes 读取某种对象新建时能建在哪些范围里（任务的执行、需求与
+// Bug 的产品），供「新建」的第一步选。
+func (r *workbenchRuntime) loadCreateScopes(itemType domain.ItemType, done func(scopes []domain.CreateScope, errorMessage string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(nil, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		defer r.guardPanic("读取新建范围")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+		scopes, err := controller.FetchCreateScopes(ctx, itemType)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(nil, userMessage(err))
+				return
+			}
+			done(scopes, "")
+		})
+	}()
+}
+
+// loadCreateForm 读取 scopeID（任务的执行、需求与 Bug 的产品）下禅道新建页的
+// 字段，供界面渲染原生表单。createCtx 是新建的来路（从 Bug、需求来，或
+// 复制），禅道按它预填。
+func (r *workbenchRuntime) loadCreateForm(itemType domain.ItemType, scopeID string, createCtx domain.CreateContext, done func(form domain.ActionForm, errorMessage string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(domain.ActionForm{}, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(domain.ActionForm{}, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		defer r.guardPanic("读取新建表单")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 20*time.Second)
+		form, err := controller.FetchCreateForm(ctx, itemType, scopeID, createCtx)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(domain.ActionForm{}, userMessage(err))
+				return
+			}
+			done(form, "")
+		})
+	}()
+}
+
+// createItem 新建一条事项：读出表单附件栏里的文件、提交禅道的新建页，再读
+// 新事项的详情（标题、状态）交给界面。建成功但详情读不到时也按成功报告：
+// 事项已经建了，再提交一次会建出两条，这时只带回编号。createCtx 是新建的
+// 来路（从 Bug、需求来，或复制）。
+func (r *workbenchRuntime) createItem(itemType domain.ItemType, scopeID string, createCtx domain.CreateContext, fields map[string][]string, files []core.File, button string, done func(item domain.Item, errorMessage string)) {
+	if done == nil {
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done(domain.Item{}, "请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done(domain.Item{}, "请先登录禅道账号。")
+		return
+	}
+	go func() {
+		defer r.guardPanic("新建事项")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		uploads, err := readUploadFiles(files)
+		var id string
+		if err == nil {
+			ctx, cancel := context.WithTimeout(r.ctx, 60*time.Second)
+			id, err = controller.CreateItem(ctx, itemType, scopeID, createCtx, fields, uploads, button)
+			cancel()
+		}
+		var item domain.Item
+		if err == nil {
+			// 与按编号打开同一条路：详情页的标题、状态是这条事项在界面上的样子。
+			ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+			detail, detailErr := controller.FetchItemDetailByID(ctx, itemType, id)
+			cancel()
+			if detailErr == nil {
+				item = itemFromDetail(itemType, id, detail)
+				controller.PinItem(item)
+			}
+		}
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(domain.Item{}, userMessage(err))
+				return
+			}
+			if item.ID == "" {
+				item = domain.Item{ID: id, Type: itemType}
+			} else {
+				// 登记为打开的事项并选中它，详情随即打开；指派给我的那条等刷新进列表。
+				r.setOpenedItem(item)
+				r.focusedItem.Set(item)
+				r.selectedKey.Set(item.Key())
+			}
+			r.refresh()
+			done(item, "")
+		})
+	}()
+}
+
 // addItemComment 在事项详情页追加一条备注（可带附件），成功后刷新。files
 // 是用户在系统文件框里选的文件，在后台读出内容后再提交。
 func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, files []core.File, done func(errorMessage string)) {
@@ -442,6 +564,49 @@ func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, file
 				return
 			}
 			r.refresh()
+			done("")
+		})
+	}()
+}
+
+// editItemComment 修改一条自己写的备注（禅道的「修改备注」）。actionID 是详情
+// 页指出的可修改备注；备注不改变事项状态，成功后由详情自己重读。
+func (r *workbenchRuntime) editItemComment(item domain.Item, actionID, comment string, done func(errorMessage string)) {
+	if done == nil {
+		return
+	}
+	if strings.TrimSpace(comment) == "" {
+		done("请先填写备注内容。")
+		return
+	}
+	if r.data.Get().NeedsLogin {
+		done("请先登录禅道账号。")
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done("请先登录禅道账号。")
+		return
+	}
+	go func() {
+		defer r.guardPanic("修改备注")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		err := controller.EditComment(ctx, item, actionID, comment)
+		cancel()
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			if !r.isCurrent(generation) {
+				return
+			}
+			if err != nil {
+				done(userMessage(err))
+				return
+			}
 			done("")
 		})
 	}()
@@ -503,7 +668,6 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 		}
 		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 		detail, err := controller.FetchItemDetailByID(ctx, item.Type, item.ID)
-		cancel()
 		updated := opened
 		if err == nil && openedByID {
 			// 操作之后重读详情：页面上的状态是最新的事实，控制器按它复核
@@ -511,7 +675,12 @@ func (r *workbenchRuntime) loadItemDetail(item domain.Item, done func(domain.Ite
 			if updated = withDetailFacts(opened, detail); updated != opened {
 				controller.PinItem(updated)
 			}
+		} else if err == nil {
+			// 列表里的事项：详情页的状态比本地新时回写基线。事项关闭后不再
+			// 指派给我，轮询的指派列表里看不到它，不回写列表会一直停在关闭前。
+			_ = controller.ObserveItem(ctx, withDetailFacts(item, detail))
 		}
+		cancel()
 		r.opMu.Unlock()
 		r.cx.Post(func() {
 			if !r.isCurrent(generation) {
@@ -910,6 +1079,8 @@ func (r *workbenchRuntime) setBaseURL(raw string, done func(errorMessage string)
 				PopupSeconds:         8,
 				NotificationsEnabled: true,
 				StartupLaunch:        r.data.Get().StartupLaunch,
+				// 只读开关按实例保存：换到另一个禅道，按那一个的开关来。
+				ReadOnly: instanceReadOnly(r.dataDir, normalized),
 			})
 			done("")
 		})
@@ -962,6 +1133,7 @@ func (r *workbenchRuntime) setEdition(raw string, done func(errorMessage string)
 				PopupSeconds:         8,
 				NotificationsEnabled: true,
 				StartupLaunch:        r.data.Get().StartupLaunch,
+				ReadOnly:             r.data.Get().ReadOnly,
 			})
 			done("")
 		})
@@ -1057,6 +1229,7 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 			})
 			next := applyRefresh(ui.WorkbenchData{BaseURL: r.baseURL, Edition: r.edition, PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true, StartupLaunch: true}, s.account, result)
 			next.SyncMode = s.syncMode()
+			next.ReadOnly = s.readOnly()
 			next.Items = nil
 			next.Page = 1
 			next.PageSize = 10
@@ -1260,6 +1433,35 @@ func (r *workbenchRuntime) updateSettings(pollSeconds int, notificationsEnabled 
 	}()
 }
 
+// setReadOnly 打开或关闭当前禅道的只读模式：立即生效，并按实例记住（换账号、
+// 重启都还在）。没登录也能设——开关跟着禅道服务器走，不跟着账号。
+func (r *workbenchRuntime) setReadOnly(readOnly bool, done func(errorMessage string)) {
+	if done == nil {
+		done = func(string) {}
+	}
+	go func() {
+		r.opMu.Lock()
+		if err := saveInstanceReadOnly(r.dataDir, r.baseURL, readOnly); err != nil {
+			r.log.Errorf("只读开关保存失败 类别=%s", err)
+			r.opMu.Unlock()
+			r.cx.Post(func() { done(readOnlySaveMessage) })
+			return
+		}
+		if session, ok := r.currentSession(); ok {
+			session.setReadOnly(readOnly)
+		}
+		r.log.Infof("禅道只读模式已切换 server=%s readOnly=%t", r.baseURL, readOnly)
+		r.opMu.Unlock()
+		r.cx.Post(func() {
+			r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.ReadOnly = readOnly
+				return data
+			})
+			done("")
+		})
+	}()
+}
+
 // updateCLISettings 保存「CLI 自动处理」配置。
 func (r *workbenchRuntime) updateCLISettings(cli application.CLISettings) {
 	go func() {
@@ -1447,6 +1649,10 @@ func (r *workbenchRuntime) importAgentResult(done func(message string)) {
 // writeBackComment 把最近一次运行的回报写回对应禅道事项的备注。
 // 评论不校验事项状态（完结事项也可备注），走控制器的登录重试。
 func (r *workbenchRuntime) writeBackComment(done func(message string)) {
+	if r.readOnly() {
+		done(readOnlyMessage)
+		return
+	}
 	r.runsMu.Lock()
 	run := r.latestRun
 	r.runsMu.Unlock()
@@ -1656,6 +1862,17 @@ func (r *workbenchRuntime) setLoading(loading bool) {
 	})
 }
 
+// postNotice 在内容区顶部挂一条说明，但不算连接错误：连接状态不动。只读
+// 模式下拦下一个写操作时用它——禅道连得好好的，只是不改。
+func (r *workbenchRuntime) postNotice(message string) {
+	r.cx.Post(func() {
+		r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+			data.ErrorMessage = message
+			return data
+		})
+	})
+}
+
 func (r *workbenchRuntime) postError(message string, needsLogin bool) {
 	r.cx.Post(func() {
 		r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
@@ -1819,6 +2036,19 @@ func (r *workbenchRuntime) currentController() (*application.Controller, uint64,
 	return r.session.controller, r.generation, r.session.account, true
 }
 
+func (r *workbenchRuntime) currentSession() (*accountSession, bool) {
+	r.controllerMu.Lock()
+	defer r.controllerMu.Unlock()
+	return r.session, r.session != nil
+}
+
+// readOnly 表示当前会话所在的禅道是否只读；没登录时按可写处理（写操作
+// 本来就会先要求登录）。
+func (r *workbenchRuntime) readOnly() bool {
+	session, ok := r.currentSession()
+	return ok && session.readOnly()
+}
+
 func (r *workbenchRuntime) isCurrent(generation uint64) bool {
 	r.controllerMu.Lock()
 	defer r.controllerMu.Unlock()
@@ -1942,6 +2172,27 @@ func (r *workbenchRuntime) ItemDetail(ctx context.Context, itemType domain.ItemT
 		return domain.ItemDetail{}, errors.New("禅道助手未登录：请先在应用中登录")
 	}
 	return controller.FetchItemDetailByID(ctx, itemType, id)
+}
+
+// MyList 实现 localapi.Backend：现读「我的」页的一张地盘列表（我创建的任务、
+// 未完成的禅道待办……），不走快照；和界面一样读完记为控制器的基线。
+func (r *workbenchRuntime) MyList(ctx context.Context, view domain.MyListView) ([]domain.Item, error) {
+	session, ok := r.currentSession()
+	if !ok {
+		return nil, errors.New("禅道助手未登录：请先在应用中登录")
+	}
+	lister, ok := session.gateway.(application.MyListViewGateway)
+	if !ok {
+		return nil, errors.New("当前禅道版本暂不支持我的列表。")
+	}
+	items, err := lister.FetchMyListView(ctx, view)
+	if err != nil {
+		// 给外部进程的也只是归类后的文案，具体是哪一步解析失败记在这里。
+		r.log.Errorf("我的列表读取失败 列表=%s: %v", view.Key(), err)
+		return nil, errors.New(userMessage(err))
+	}
+	session.controller.SetListBaseline(myListBaseline(view), items)
+	return items, nil
 }
 
 // ReportResult 实现 localapi.Backend：把外部智能体结论登记为运行记录。
@@ -2095,33 +2346,41 @@ func requiresRelogin(err error) bool {
 }
 
 const (
-	secureReadMessage           = "无法读取安全存储中的登录凭据，请重新登录。"
-	secureSaveMessage           = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
-	stateLoadMessage            = "本地状态文件读取失败，请检查数据目录后重试。"
-	stateSaveMessage            = "本地状态保存失败，请检查数据目录的写入权限。"
-	serverSaveMessage           = "禅道服务地址保存失败，请检查数据目录的写入权限。"
-	editionSaveMessage          = "禅道版本保存失败，请检查数据目录的写入权限。"
-	invalidEditionMessage       = "禅道版本配置无效，请选择自动识别、普通版或企业版。"
-	editionDetectionMessage     = "无法自动识别禅道版本，请在设置中手动选择普通版或企业版。"
-	loginMessage                = "账号或密码不正确，请检查后重试。"
-	loginChallengeMessage       = "登录挑战获取失败，请检查禅道地址或服务状态。"
-	invalidLoginResponseMessage = "禅道登录响应格式不兼容，请检查服务版本或联系管理员。"
-	sessionMessage              = "禅道登录已过期，请重新登录。"
-	parseMessage                = "禅道页面数据解析失败，请稍后重试或联系管理员。"
-	networkMessage              = "网络连接异常或禅道暂时不可用，请稍后重试。"
-	settingsMessage             = "设置无效，轮询间隔必须为 30 到 300 秒。"
-	cancelledMessage            = "操作已取消，请重试。"
-	baseURLMessage              = "请输入有效的禅道服务地址。"
-	responseSizeMessage         = "禅道返回的数据过大，请稍后重试。"
-	snapshotTooLargeMessage     = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
-	actionUnknownMessage        = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
-	actionRejectedMessage       = "禅道未接受此操作，请检查事项状态和表单要求。"
-	actionLinkRequiredMessage   = "这个操作要用事项详情里的链接，请等详情加载完成后再试。"
-	actionFormMissingMessage    = "禅道没有给出这个操作的表单：可能是没有权限、事项状态已变化，或禅道页面结构有变。"
-	itemNotFoundMessage         = "禅道没有给出这条事项的详情：它可能已被删除，或者当前账号没有权限查看。"
-	commentAttachmentMessage    = "附件读不出来或超过上限：单个不超过 20 MB，一条备注最多 10 个、合计不超过 50 MB。"
-	commentFilesMessage         = "当前禅道通道不支持给备注上传附件，去掉附件后再试。"
-	itemChangedMessage          = "事项状态已变化，请刷新后重新选择操作。"
+	secureReadMessage             = "无法读取安全存储中的登录凭据，请重新登录。"
+	secureSaveMessage             = "无法安全保存登录凭据，请检查系统凭据管理器后重试。"
+	stateLoadMessage              = "本地状态文件读取失败，请检查数据目录后重试。"
+	stateSaveMessage              = "本地状态保存失败，请检查数据目录的写入权限。"
+	serverSaveMessage             = "禅道服务地址保存失败，请检查数据目录的写入权限。"
+	editionSaveMessage            = "禅道版本保存失败，请检查数据目录的写入权限。"
+	invalidEditionMessage         = "禅道版本配置无效，请选择自动识别、普通版或企业版。"
+	editionDetectionMessage       = "无法自动识别禅道版本，请在设置中手动选择普通版或企业版。"
+	loginMessage                  = "账号或密码不正确，请检查后重试。"
+	loginChallengeMessage         = "登录挑战获取失败，请检查禅道地址或服务状态。"
+	invalidLoginResponseMessage   = "禅道登录响应格式不兼容，请检查服务版本或联系管理员。"
+	sessionMessage                = "禅道登录已过期，请重新登录。"
+	parseMessage                  = "禅道页面数据解析失败，请稍后重试或联系管理员。"
+	networkMessage                = "网络连接异常或禅道暂时不可用，请稍后重试。"
+	settingsMessage               = "设置无效，轮询间隔必须为 30 到 300 秒。"
+	cancelledMessage              = "操作已取消，请重试。"
+	baseURLMessage                = "请输入有效的禅道服务地址。"
+	responseSizeMessage           = "禅道返回的数据过大，请稍后重试。"
+	snapshotTooLargeMessage       = "待办数据量超过安全上限，请缩小指派范围或联系管理员。"
+	actionUnknownMessage          = "未能确认禅道是否已执行操作，请先刷新核实，不要直接重复提交。"
+	actionRejectedMessage         = "禅道未接受此操作，请检查事项状态和表单要求。"
+	actionLinkRequiredMessage     = "这个操作要用事项详情里的链接，请等详情加载完成后再试。"
+	actionFormMissingMessage      = "禅道没有给出这个操作的表单：可能是没有权限、事项状态已变化，或禅道页面结构有变。"
+	itemNotFoundMessage           = "禅道没有给出这条事项的详情：它可能已被删除，或者当前账号没有权限查看。"
+	commentAttachmentMessage      = "附件读不出来或超过上限：单个不超过 20 MB，一条备注最多 10 个、合计不超过 50 MB。"
+	commentFilesMessage           = "当前禅道通道不支持给备注上传附件，去掉附件后再试。"
+	actionFilesMessage            = "当前禅道通道不支持给操作上传附件，去掉附件后再试。"
+	commentNotEditableMessage     = "这条备注已经不能修改：禅道只允许改事项最后一条记录上、自己写的备注。"
+	commentEditUnsupportedMessage = "当前禅道通道不支持修改备注。"
+	commentEditMissingMessage     = "禅道没有给出修改备注的表单：可能是没有权限，或禅道页面结构有变。"
+	itemChangedMessage            = "事项状态已变化，请刷新后重新选择操作。"
+	createdIDUnknownMessage       = "事项可能已经新建，但禅道没有返回它的编号：请到禅道里确认，不要直接重复提交。"
+	createUnsupportedMessage      = "当前禅道通道不支持新建事项。"
+	readOnlyMessage               = "这个禅道已设为只读：不提交操作与备注，CLI 自动处理也不写回。要改动，先在设置里关掉「只读模式」。"
+	readOnlySaveMessage           = "只读开关保存失败，请检查数据目录的写入权限。"
 )
 
 // userMessage maps internal failures to fixed Chinese text. Raw errors can
@@ -2130,15 +2389,59 @@ func userMessage(err error) string {
 	if err == nil {
 		return ""
 	}
+	// 只读模式下的写请求根本没发出去：放在最前面，不能被说成「结果未知」。
+	if errors.Is(err, zentao.ErrReadOnly) {
+		return readOnlyMessage
+	}
 	// 写操作结果未知优先于超时/网络提示：不能让用户以为可以安全重试。
 	if errors.Is(err, zentao.ErrActionOutcomeUnknown) {
 		return actionUnknownMessage
 	}
+	// 新建的表单提交后读不到新编号：事项多半已经建了，同样不能直接重试。
+	if errors.Is(err, zentao.ErrCreatedIDUnknown) {
+		return createdIDUnknownMessage
+	}
+	if errors.Is(err, zentao.ErrBatchSkipped) {
+		// 批量操作里禅道跳过了一部分：能处理的已经处理了，原样转述跳过了哪些。
+		if detail := zentao.BatchSkipDetail(err); detail != "" {
+			return batchSkippedMessage + detail
+		}
+		return batchSkippedMessage
+	}
 	if errors.Is(err, zentao.ErrActionRejected) {
+		// 禅道给出了原因就原样转述（「总计消耗为0时不能完成任务」），比固定的
+		// 「检查表单要求」有用；原话已去掉标记、限长。
+		if detail := zentao.ActionRejectDetail(err); detail != "" {
+			return "禅道未接受此操作：" + detail
+		}
 		return actionRejectedMessage
 	}
 	if errors.Is(err, application.ErrItemChanged) {
 		return itemChangedMessage
+	}
+	if errors.Is(err, application.ErrBatchUnsupported) || errors.Is(err, zentao.ErrBatchUnsupported) {
+		return batchUnsupportedMessage
+	}
+	if errors.Is(err, application.ErrBatchEmpty) {
+		return batchEmptyMessage
+	}
+	if errors.Is(err, zentao.ErrBatchInvalid) {
+		return batchInvalidMessage
+	}
+	if errors.Is(err, application.ErrActionFilesUnsupported) {
+		return actionFilesMessage
+	}
+	if errors.Is(err, application.ErrCreateUnsupported) {
+		return createUnsupportedMessage
+	}
+	if errors.Is(err, application.ErrCommentNotEditable) {
+		return commentNotEditableMessage
+	}
+	if errors.Is(err, application.ErrCommentEditUnsupported) {
+		return commentEditUnsupportedMessage
+	}
+	if errors.Is(err, zentao.ErrCommentFormNotFound) {
+		return commentEditMissingMessage
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return cancelledMessage

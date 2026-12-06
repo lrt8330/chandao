@@ -1407,3 +1407,395 @@ func TestControllerAddCommentWithFiles(t *testing.T) {
 		t.Fatalf("gateway was used although it cannot upload: logins = %d", plain.loginCalls)
 	}
 }
+
+// 详情页读到的事项状态回写基线：事项关闭后不再指派给我，轮询的指派列表里
+// 看不到它，本地状态会一直停在关闭之前。回写后列表里的状态与操作复核才对。
+func TestObserveItemWritesDetailStatusIntoBaseline(t *testing.T) {
+	bug := testItem("108", domain.ItemBug, "resolved")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(bug)
+	store := &fakeStore{snapshot: snapshot}
+	controller := newTestController(t, &fakeGateway{loginErrors: []error{nil}}, store, &fakeNotifier{})
+	snapshots := 0
+	controller.SetOnSnapshot(func(application.Snapshot) { snapshots++ })
+	_, savesBefore := store.state()
+
+	closed := bug
+	closed.Status, closed.Title = "closed", "改过的标题"
+	if err := controller.ObserveItem(context.Background(), closed); err != nil {
+		t.Fatalf("ObserveItem: %v", err)
+	}
+	if got := controller.CurrentSnapshot().Items[bug.Key()]; got.Status != "closed" || got.Title != "改过的标题" {
+		t.Fatalf("item after observe = %#v", got)
+	}
+	if saved, saves := store.state(); saves != savesBefore+1 || saved.Items[bug.Key()].Status != "closed" {
+		t.Fatalf("persisted = %#v after %d saves", saved.Items[bug.Key()], saves)
+	}
+	if snapshots != 1 {
+		t.Fatalf("snapshot callbacks = %d, want 1", snapshots)
+	}
+	// 回写之后就是新基线：还拿着旧状态的界面不能再提交。
+	if err := controller.RunItemAction(context.Background(), bug, "close"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction with the stale status: %v, want ErrItemChanged", err)
+	}
+
+	// 状态没变时不重复保存、不再触发回调；哪张表里都没有的事项不处理。
+	if err := controller.ObserveItem(context.Background(), closed); err != nil {
+		t.Fatalf("ObserveItem again: %v", err)
+	}
+	stranger := testItem("9999", domain.ItemBug, "active")
+	if err := controller.ObserveItem(context.Background(), stranger); err != nil {
+		t.Fatalf("ObserveItem stranger: %v", err)
+	}
+	if _, saves := store.state(); saves != savesBefore+1 || snapshots != 1 {
+		t.Fatalf("an unchanged status caused %d saves and %d callbacks", saves, snapshots)
+	}
+	if _, ok := controller.CurrentSnapshot().Items[stranger.Key()]; ok {
+		t.Fatal("an item from no baseline was added by ObserveItem")
+	}
+}
+
+// 按编号打开的事项不在指派列表里：详情页读到的状态同样回写，之后的操作按
+// 新状态复核。
+func TestObserveItemUpdatesPinnedItem(t *testing.T) {
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap()
+	gateway := &fakeGateway{loginErrors: []error{nil}}
+	controller := newTestController(t, gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	bug := testItem("312132", domain.ItemBug, "active")
+	controller.PinItem(bug)
+
+	closed := bug
+	closed.Status = "closed"
+	if err := controller.ObserveItem(context.Background(), closed); err != nil {
+		t.Fatalf("ObserveItem: %v", err)
+	}
+	if err := controller.RunItemAction(context.Background(), bug, "resolve"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction with the stale status: %v, want ErrItemChanged", err)
+	}
+	if err := controller.RunItemAction(context.Background(), closed, "activate"); err != nil {
+		t.Fatalf("RunItemAction with the status read from the page: %v", err)
+	}
+	if gateway.actionCalls != 1 {
+		t.Fatalf("actions = %d, want 1", gateway.actionCalls)
+	}
+}
+
+// fakeFormGateway 是支持操作表单的网关：记下带字段的提交，尤其是点中的提交
+// 按钮与详情页里的链接。
+type fakeFormGateway struct {
+	fakeGateway
+	lastFields   map[string][]string
+	lastPagePath string
+	lastSubmit   string
+}
+
+func (g *fakeFormGateway) FetchActionForm(context.Context, domain.ItemType, string, string, string) (domain.ActionForm, error) {
+	return domain.ActionForm{Action: "change"}, nil
+}
+
+func (g *fakeFormGateway) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath, submit string) error {
+	if err := g.fakeGateway.RunItemAction(ctx, itemType, id, action); err != nil {
+		return err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.lastFields, g.lastPagePath, g.lastSubmit = fields, pagePath, submit
+	return nil
+}
+
+// 点中的提交按钮与详情页链接原样交给网关：需求变更的「保存暂不提交」与「保存」
+// 提交后的状态不同；只点了按钮、没改字段时也要走网页表单。
+func TestControllerPassesSubmitButtonToFormGateway(t *testing.T) {
+	story := testItem("9", domain.ItemStory, "active")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(story)
+	gateway := &fakeFormGateway{fakeGateway: fakeGateway{loginErrors: []error{nil}}}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+
+	fields := map[string][]string{"reviewer[]": {"productManager"}, "spec": {"<p>新描述</p>"}}
+	link := "index.php?m=story&f=change&storyID=9"
+	if err := controller.RunItemActionWithFields(context.Background(), story, "change", fields, link, "draft"); err != nil {
+		t.Fatalf("RunItemActionWithFields: %v", err)
+	}
+	if gateway.lastSubmit != "draft" || gateway.lastPagePath != link || len(gateway.lastFields["reviewer[]"]) != 1 {
+		t.Fatalf("gateway got submit=%q pagePath=%q fields=%v", gateway.lastSubmit, gateway.lastPagePath, gateway.lastFields)
+	}
+	if err := controller.RunItemActionWithFields(context.Background(), story, "change", nil, "", "active"); err != nil {
+		t.Fatalf("RunItemActionWithFields without fields: %v", err)
+	}
+	if gateway.lastSubmit != "active" || gateway.actionCalls != 2 {
+		t.Fatalf("submit-only call: submit=%q actions=%d, want active/2", gateway.lastSubmit, gateway.actionCalls)
+	}
+}
+
+// fakeActionFilesGateway 是支持操作表单带附件的网关：记下随表单上传的附件。
+type fakeActionFilesGateway struct {
+	fakeFormGateway
+	lastFiles []domain.UploadFile
+}
+
+func (g *fakeActionFilesGateway) RunItemActionWithFiles(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, files []domain.UploadFile, pagePath, submit string) error {
+	g.mu.Lock()
+	g.lastFiles = append([]domain.UploadFile(nil), files...)
+	g.mu.Unlock()
+	return g.fakeFormGateway.RunItemActionWithFields(ctx, itemType, id, action, fields, pagePath, submit)
+}
+
+// 操作表单的附件交给支持上传的网关，字段与链接照旧；网关不支持上传时带附件
+// 的操作直接被拒（ErrActionFilesUnsupported），一个请求都不发，不带附件的
+// 照常执行。
+func TestControllerPassesActionFilesToGateway(t *testing.T) {
+	task := testItem("108", domain.ItemTask, "doing")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(task)
+	files := []domain.UploadFile{{Name: "压测报告.txt", Content: []byte("压测通过")}}
+	fields := map[string][]string{"comment": {"压测通过"}}
+	link := "index.php?m=task&f=finish&taskID=108"
+
+	uploading := &fakeActionFilesGateway{fakeFormGateway: fakeFormGateway{fakeGateway: fakeGateway{loginErrors: []error{nil}}}}
+	controller, err := application.NewController(context.Background(), uploading, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	if err := controller.RunItemActionWithFiles(context.Background(), task, "finish", fields, files, link, ""); err != nil {
+		t.Fatalf("RunItemActionWithFiles: %v", err)
+	}
+	if len(uploading.lastFiles) != 1 || uploading.lastFiles[0].Name != "压测报告.txt" || uploading.lastPagePath != link || uploading.actionCalls != 1 {
+		t.Fatalf("gateway got files=%#v pagePath=%q actions=%d", uploading.lastFiles, uploading.lastPagePath, uploading.actionCalls)
+	}
+
+	plain := &fakeFormGateway{fakeGateway: fakeGateway{loginErrors: []error{nil}}}
+	controller, err = application.NewController(context.Background(), plain, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	if err := controller.RunItemActionWithFiles(context.Background(), task, "finish", fields, files, link, ""); !errors.Is(err, application.ErrActionFilesUnsupported) {
+		t.Fatalf("RunItemActionWithFiles on a gateway without upload support = %v, want ErrActionFilesUnsupported", err)
+	}
+	if plain.actionCalls != 0 {
+		t.Fatalf("a gateway without upload support was asked to run the action: %d calls", plain.actionCalls)
+	}
+	if err := controller.RunItemActionWithFiles(context.Background(), task, "finish", fields, nil, link, ""); err != nil {
+		t.Fatalf("RunItemActionWithFiles without files: %v", err)
+	}
+	if plain.actionCalls != 1 || plain.lastPagePath != link {
+		t.Fatalf("actions = %d, pagePath = %q, want 1 and the link", plain.actionCalls, plain.lastPagePath)
+	}
+}
+
+// fakeCommentEditorGateway 是支持修改备注的网关：每次重读详情按顺序给出
+// details 里的一条（用完后是不带备注的详情），记下提交。
+type fakeCommentEditorGateway struct {
+	fakeGateway
+	details     []domain.ItemDetail
+	detailErrs  []error
+	detailCalls int
+	editErrs    []error
+	editCalls   int
+	lastID      string
+	lastComment string
+	lastKind    domain.ItemType
+}
+
+func (g *fakeCommentEditorGateway) FetchItemDetail(ctx context.Context, kind domain.ItemType, id string) (domain.ItemDetail, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.detailCalls++
+	if len(g.detailErrs) > 0 {
+		err := g.detailErrs[0]
+		g.detailErrs = g.detailErrs[1:]
+		if err != nil {
+			return domain.ItemDetail{}, err
+		}
+	}
+	detail := domain.ItemDetail{}
+	if len(g.details) > 0 {
+		detail = g.details[0]
+		g.details = g.details[1:]
+	}
+	return detail, nil
+}
+
+func (g *fakeCommentEditorGateway) EditComment(ctx context.Context, kind domain.ItemType, actionID, comment string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.editCalls++
+	g.lastID, g.lastComment, g.lastKind = actionID, comment, kind
+	if len(g.editErrs) > 0 {
+		err := g.editErrs[0]
+		g.editErrs = g.editErrs[1:]
+		return err
+	}
+	return nil
+}
+
+// fakeEditorOnlyGateway 只会改备注、读不了详情：控制器没法核对这条备注还能不能
+// 改，当作不支持。
+type fakeEditorOnlyGateway struct{ fakeGateway }
+
+func (g *fakeEditorOnlyGateway) EditComment(context.Context, domain.ItemType, string, string) error {
+	return errors.New("the edit must not be submitted when the detail cannot be reread")
+}
+
+// 修改备注前重读详情核对：禅道只允许改事项最后一条自己写的备注，界面上那份
+// 详情可能是别人操作之前读的。对得上才提交；对不上不提交。会话过期重登录
+// 后再试一次。
+func TestControllerEditCommentRechecksDetailBeforeSubmitting(t *testing.T) {
+	task := testItem("108", domain.ItemTask, "doing")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(task)
+	mine := domain.ItemDetail{EditableComment: &domain.EditableComment{ActionID: "650", Comment: "旧文字"}}
+	gateway := &fakeCommentEditorGateway{}
+	controller, err := application.NewController(context.Background(), gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+
+	gateway.details = []domain.ItemDetail{mine}
+	if err := controller.EditComment(context.Background(), task, "650", "改好的备注"); err != nil {
+		t.Fatalf("EditComment: %v", err)
+	}
+	if gateway.editCalls != 1 || gateway.lastID != "650" || gateway.lastComment != "改好的备注" || gateway.lastKind != domain.ItemTask {
+		t.Fatalf("gateway got calls=%d id=%q comment=%q type=%q", gateway.editCalls, gateway.lastID, gateway.lastComment, gateway.lastKind)
+	}
+
+	// 详情页报出的可改备注换了一条（别人又操作过），或这条已经不能改：都不提交。
+	for name, detail := range map[string]domain.ItemDetail{
+		"换了一条":   {EditableComment: &domain.EditableComment{ActionID: "652"}},
+		"已经不能改了": {},
+	} {
+		gateway.details = []domain.ItemDetail{detail}
+		if err := controller.EditComment(context.Background(), task, "650", "再改一次"); !errors.Is(err, application.ErrCommentNotEditable) {
+			t.Fatalf("EditComment when %s = %v, want ErrCommentNotEditable", name, err)
+		}
+	}
+	if gateway.editCalls != 1 {
+		t.Fatalf("a stale comment was edited %d times, want none", gateway.editCalls-1)
+	}
+
+	// 空备注不发请求。
+	calls := gateway.detailCalls
+	if err := controller.EditComment(context.Background(), task, "650", "  \n "); err == nil {
+		t.Fatal("EditComment accepted an empty comment")
+	}
+	if gateway.detailCalls != calls {
+		t.Fatal("an empty comment was sent to the gateway")
+	}
+
+	// 会话过期：重登录后重读详情再提交一次。
+	gateway.loginErrors = []error{nil, nil}
+	gateway.detailErrs = []error{application.ErrSessionExpired}
+	gateway.details = []domain.ItemDetail{mine}
+	if err := controller.EditComment(context.Background(), task, "650", "重登录后改好"); err != nil {
+		t.Fatalf("EditComment after a re-login: %v", err)
+	}
+	if gateway.editCalls != 2 || gateway.lastComment != "重登录后改好" || gateway.loginCalls != 2 {
+		t.Fatalf("after re-login: edits=%d comment=%q logins=%d", gateway.editCalls, gateway.lastComment, gateway.loginCalls)
+	}
+
+	// 网关报的错原样带出来。
+	gateway.details = []domain.ItemDetail{mine}
+	readOnly := errors.New("instance is read only")
+	gateway.editErrs = []error{readOnly}
+	if err := controller.EditComment(context.Background(), task, "650", "改好的备注"); !errors.Is(err, readOnly) {
+		t.Fatalf("EditComment in read-only mode = %v, want the gateway's read-only error", err)
+	}
+}
+
+// 网关不支持修改备注（或读不了详情没法核对）时直接拒绝，一个请求都不发。
+func TestControllerEditCommentNeedsGatewaySupport(t *testing.T) {
+	task := testItem("108", domain.ItemTask, "doing")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(task)
+	plain := &fakeFormGateway{}
+	controller, err := application.NewController(context.Background(), plain, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	if err := controller.EditComment(context.Background(), task, "650", "改好的备注"); !errors.Is(err, application.ErrCommentEditUnsupported) {
+		t.Fatalf("EditComment on a gateway without editing support = %v, want ErrCommentEditUnsupported", err)
+	}
+	editorOnly := &fakeEditorOnlyGateway{}
+	controller, err = application.NewController(context.Background(), editorOnly, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	if err != nil {
+		t.Fatalf("NewController: %v", err)
+	}
+	if err := controller.EditComment(context.Background(), task, "650", "改好的备注"); !errors.Is(err, application.ErrCommentEditUnsupported) {
+		t.Fatalf("EditComment on a gateway that cannot reread the detail = %v, want ErrCommentEditUnsupported", err)
+	}
+	if plain.loginCalls != 0 || editorOnly.loginCalls != 0 {
+		t.Fatalf("unsupported edits still logged in: %d / %d", plain.loginCalls, editorOnly.loginCalls)
+	}
+}
+
+// 「我的」页的各张列表（我创建的任务、我指派的 Bug……）里的多数事项不在指派
+// 基线里：读完列表后按这张列表的基线复核状态；列表重读、详情页读到新状态时
+// 基线跟着变；指派基线里有的仍以指派基线为准。
+func TestListBaselineAllowsDetailAndActionForMyLists(t *testing.T) {
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(testItem("108", domain.ItemTask, "pause"))
+	gateway := &fakeGateway{loginErrors: []error{nil}}
+	controller := newTestController(t, gateway, &fakeStore{snapshot: snapshot}, &fakeNotifier{})
+	const createdTasks = "my:contribute/task/openedBy"
+	task := testItem("29", domain.ItemTask, "wait")
+	if err := controller.RunItemAction(context.Background(), task, "start"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("action before the list loaded: %v, want ErrItemChanged", err)
+	}
+
+	controller.SetListBaseline(createdTasks, []domain.Item{task})
+	if err := controller.RunItemAction(context.Background(), task, "start"); err != nil {
+		t.Fatalf("RunItemAction after the list loaded: %v", err)
+	}
+	if gateway.actionCalls != 1 || gateway.lastActionItem.ID != "29" {
+		t.Fatalf("actions = %d, last = %v", gateway.actionCalls, gateway.lastActionItem)
+	}
+
+	// 列表重读后状态变了：还拿着旧状态的界面不能再提交。
+	doing := testItem("29", domain.ItemTask, "doing")
+	controller.SetListBaseline(createdTasks, []domain.Item{doing})
+	if err := controller.RunItemAction(context.Background(), task, "finish"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction with the status from the previous list: %v, want ErrItemChanged", err)
+	}
+	if err := controller.RunItemAction(context.Background(), doing, "finish"); err != nil {
+		t.Fatalf("RunItemAction with the reread status: %v", err)
+	}
+
+	// 详情页读到的新状态回写进这张列表的基线。
+	done := doing
+	done.Status = "done"
+	if err := controller.ObserveItem(context.Background(), done); err != nil {
+		t.Fatalf("ObserveItem: %v", err)
+	}
+	if err := controller.RunItemAction(context.Background(), doing, "close"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction with the status read before closing: %v, want ErrItemChanged", err)
+	}
+	if err := controller.RunItemAction(context.Background(), done, "close"); err != nil {
+		t.Fatalf("RunItemAction with the status read from the page: %v", err)
+	}
+
+	// 列表里已经没有它（重读为空）：不能再按这张列表提交。
+	controller.SetListBaseline(createdTasks, nil)
+	if err := controller.RunItemAction(context.Background(), done, "activate"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("RunItemAction after the item left the list: %v, want ErrItemChanged", err)
+	}
+	if gateway.actionCalls != 3 {
+		t.Fatalf("actions = %d, want 3 accepted actions", gateway.actionCalls)
+	}
+
+	// 两边都有的事项以指派基线为准：列表里的状态不覆盖轮询刷新的那份。
+	controller.SetListBaseline("my:contribute/task/assignedBy", []domain.Item{testItem("108", domain.ItemTask, "doing")})
+	if err := controller.RunItemAction(context.Background(), testItem("108", domain.ItemTask, "doing"), "finish"); !errors.Is(err, application.ErrItemChanged) {
+		t.Fatalf("the list status overrode the assigned baseline: %v, want ErrItemChanged", err)
+	}
+}

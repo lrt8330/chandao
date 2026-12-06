@@ -3,6 +3,7 @@ package zentao
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +26,7 @@ var actionFieldLabels = map[string]string{
 	"module":         "模块",
 	"project":        "项目",
 	"execution":      "执行",
-	"plan":           "计划",
+	"plan":           "所属计划",
 	"story":          "相关需求",
 	"task":           "相关任务",
 	"case":           "相关用例",
@@ -60,7 +61,7 @@ var actionFieldLabels = map[string]string{
 	"finishedDate":   "完成日期",
 	"canceledReason": "取消原因",
 	"feedbackBy":     "反馈者",
-	"notifyEmail":    "邮件通知",
+	"notifyEmail":    "通知邮箱",
 	"uid":            "",
 	// 需求的评审、变更与 22.7 的指派、记录工时表单用到的字段。
 	"reviewer":      "评审人",
@@ -81,6 +82,41 @@ var actionFieldLabels = map[string]string{
 	"date":          "日期",
 	"dates":         "日期",
 	"work":          "工作内容",
+	// 22.7 实机页面（2026-12-06，普通版）里出现、名字取自禅道语言文件的字段。
+	"result":          "评审结果",
+	"estStarted":      "预计开始",
+	"team":            "团队",
+	"teamEstimate":    "团队预计工时",
+	"currentConsumed": "本次消耗",
+	"progress":        "进度",
+	"grade":           "需求层级",
+	"multiple":        "多人任务",
+	"mode":            "任务模式",
+}
+
+// actionFieldLabelsByObject 是同一个字段名在不同对象上叫法不同的名字，优先于
+// actionFieldLabels：任务的 parent 是父任务，需求的 parent 是父需求。禅道待办的
+// 几个「待定」勾选框在页面上都叫「待定」，这里按各自管的那一项区分（22.7：
+// 新建页是 switchDate / switchTime，编辑页是 switchDate / dateSwitcher，指派页
+// 是 future / lblDisableDate）。
+var actionFieldLabelsByObject = map[string]map[string]string{
+	"task":  {"parent": "父任务", "name": "任务名称", "desc": "任务描述"},
+	"story": {"parent": "父需求"},
+	"bug":   {"parent": "父需求"},
+	"todo": {
+		"name": "待办名称", "desc": "描述", "private": "私人事务", "type": "类型",
+		"begin": "开始时间", "end": "结束时间",
+		"switchDate": "日期待定", "future": "日期待定",
+		"switchTime": "时间待定", "dateSwitcher": "时间待定", "lblDisableDate": "时间待定",
+	},
+	"testcase": {
+		"precondition": "前置条件", "auto": "自动化用例", "stage": "所处阶段",
+		"module": "所属模块", "scene": "所属场景",
+	},
+	"testtask": {
+		"name": "测试单名称", "owner": "负责人", "members": "参与人员", "build": "提测构建",
+		"begin": "计划开始", "end": "计划完成",
+	},
 }
 
 // actionFieldLabelKey 去掉批量表单字段的 [] 后缀（consumed[]、reviewer[]），
@@ -91,33 +127,127 @@ func actionFieldLabelKey(name string) string {
 
 // ParseActionFields 提取操作页表单里的可编辑字段，保持页面顺序。
 func ParseActionFields(body []byte, objectType string) ([]domain.ActionField, error) {
+	fields, _, err := parseActionFields(body, objectType)
+	return fields, err
+}
+
+// parseActionFields 同 ParseActionFields，一并返回表单里带状态的提交按钮
+// （见 collectSubmits）。
+func parseActionFields(body []byte, objectType string) ([]domain.ActionField, []domain.ActionSubmit, error) {
+	form, err := parseActionFormFields(body, objectType)
+	if err != nil {
+		return nil, nil, err
+	}
+	return form.Fields, form.Submits, nil
+}
+
+// parseActionFormFields 把操作页解析成给界面用的表单描述：字段、带状态的
+// 提交按钮，以及表单带不带附件栏。
+func parseActionFormFields(body []byte, objectType string) (domain.ActionForm, error) {
 	doc, err := html.Parse(strings.NewReader(string(body)))
 	if err != nil {
-		return nil, fmt.Errorf("parse HTML: %w", err)
+		return domain.ActionForm{}, fmt.Errorf("parse HTML: %w", err)
 	}
 	form := findActionFormNode(doc, objectType)
 	if form == nil {
-		return nil, ErrActionFormNotFound
+		return domain.ActionForm{}, ErrActionFormNotFound
 	}
-	builder := &actionFieldBuilder{index: map[string]int{}}
+	fields, submits := actionFieldsOf(form, objectType)
+	return domain.ActionForm{Fields: fields, Submits: submits, Attachments: hasAttachmentField(form)}, nil
+}
+
+// hasAttachmentField 判断表单里有没有附件栏：22.7 是 zui-create-fileSelector
+// 组件（提交名 files[]），旧版是名为 files[] 的文件框。完成、解决、变更、
+// 编辑这些表单都带，提交时可以一并上传附件。
+func hasAttachmentField(form *html.Node) bool {
+	if form == nil {
+		return false
+	}
+	found := false
+	walkHTMLElements(form, func(node *html.Node) {
+		if found {
+			return
+		}
+		if node.Data == "input" && strings.EqualFold(attr(node, "type"), "file") && strings.HasPrefix(strings.TrimSpace(attr(node, "name")), "files") {
+			found = true
+			return
+		}
+		// HTML 解析器把属性名统一成小写，按名字比对时不分大小写。
+		for _, attribute := range node.Attr {
+			if strings.EqualFold(attribute.Key, "zui-create-fileSelector") && strings.HasPrefix(fileSelectorName(attribute.Val), "files") {
+				found = true
+			}
+		}
+	})
+	return found
+}
+
+// widgetNamePattern 从组件配置（zui-create-* 属性的值）里取 name 属性。配置是
+// JS 对象字面量而不是严格 JSON：附件栏的 onAdd、fileActions 等带着整个函数体
+// （"onAdd":function(file){…}），整体解析会失败，只能按文本取。
+var widgetNamePattern = regexp.MustCompile(`"name"\s*:\s*"((?:[^"\\]|\\.)*)"`)
+
+// fileSelectorName 返回组件的提交名（如 files[]）；取不到时为空。
+func fileSelectorName(config string) string {
+	for _, match := range widgetNamePattern.FindAllStringSubmatch(config, -1) {
+		// 值里的转义（\" 之类）按 JSON 字符串的写法还原。
+		var name string
+		if json.Unmarshal([]byte(`"`+match[1]+`"`), &name) != nil {
+			name = match[1]
+		}
+		if name != "" {
+			return name
+		}
+	}
+	return ""
+}
+
+func actionFieldsOf(form *html.Node, objectType string) ([]domain.ActionField, []domain.ActionSubmit) {
+	builder := &actionFieldBuilder{index: map[string]int{}, objectType: objectType, batch: isBatchForm(form)}
 	walkHTMLElements(form, func(node *html.Node) {
 		if node == form {
 			return
 		}
 		builder.visit(node)
 	})
-	return builder.fields, nil
+	return builder.fields, collectSubmits(form)
 }
 
 type actionFieldBuilder struct {
 	fields []domain.ActionField
 	index  map[string]int
+	// group 是当前控件所在分组的名字（禅道标在 form-group 的 group 属性上），
+	// 新加的字段都记上它。
+	group      string
+	objectType string
+	// batch 标出批量表单：字段名带 []，与浏览器提交的一致（见 batchFieldName）。
+	batch bool
 }
+
+// fieldName 规范字段名：去掉首尾空白，批量表单的字段名加 []。
+func (b *actionFieldBuilder) fieldName(raw string) string {
+	return batchFieldName(strings.TrimSpace(raw), b.batch)
+}
+
+// label 取字段的中文名：同一字段在不同对象上叫法不同的（任务的 parent 是父
+// 任务）先按对象查，其余走 actionFieldLabel。
+func (b *actionFieldBuilder) label(node *html.Node, name string) string {
+	if label := actionFieldLabelsByObject[b.objectType][actionFieldLabelKey(name)]; label != "" {
+		return label
+	}
+	return actionFieldLabel(node, name)
+}
+
+// lifecycleGroupSuffix 是禅道给「由谁创建、何时关闭」这类只读信息标的分组
+// 名的后缀（任务的一生 / Bug的一生 / 需求的一生）。这些值由生命周期操作
+// 决定，表单里只作展示，这里不摆成可填项；预填值照常随表单提交。
+const lifecycleGroupSuffix = "的一生"
 
 func (b *actionFieldBuilder) visit(node *html.Node) {
 	if hiddenActionNode(node) {
 		return
 	}
+	b.group = actionFieldGroup(node)
 	switch node.Data {
 	case "select":
 		b.addSelect(node)
@@ -155,28 +285,29 @@ func hiddenActionNode(node *html.Node) bool {
 // addEditor 处理 zen-editor 富文本：内容在 initial-content 里，按文本域
 // 回填，提交时原样带回 HTML。
 func (b *actionFieldBuilder) addEditor(node *html.Node) {
-	name := strings.TrimSpace(attr(node, "name"))
+	name := b.fieldName(attr(node, "name"))
 	if name == "" || skipActionFieldName(name) {
 		return
 	}
 	b.add(domain.ActionField{
 		Name:        name,
-		Label:       actionFieldLabel(node, name),
+		Label:       b.label(node, name),
 		Kind:        domain.ActionFieldTextarea,
 		Value:       attr(node, "initial-content"),
 		Required:    actionFieldRequired(node),
 		Placeholder: attr(node, "placeholder"),
+		HTML:        true,
 	})
 }
 
 func (b *actionFieldBuilder) addSelect(node *html.Node) {
-	name := strings.TrimSpace(attr(node, "name"))
+	name := b.fieldName(attr(node, "name"))
 	if name == "" || skipActionFieldName(name) {
 		return
 	}
 	field := domain.ActionField{
 		Name:     name,
-		Label:    actionFieldLabel(node, name),
+		Label:    b.label(node, name),
 		Kind:     domain.ActionFieldSelect,
 		Required: actionFieldRequired(node),
 	}
@@ -221,13 +352,13 @@ func (b *actionFieldBuilder) addSelect(node *html.Node) {
 }
 
 func (b *actionFieldBuilder) addTextarea(node *html.Node) {
-	name := strings.TrimSpace(attr(node, "name"))
+	name := b.fieldName(attr(node, "name"))
 	if name == "" || skipActionFieldName(name) {
 		return
 	}
 	b.add(domain.ActionField{
 		Name:        name,
-		Label:       actionFieldLabel(node, name),
+		Label:       b.label(node, name),
 		Kind:        domain.ActionFieldTextarea,
 		Value:       textContent(node),
 		Required:    actionFieldRequired(node),
@@ -237,7 +368,7 @@ func (b *actionFieldBuilder) addTextarea(node *html.Node) {
 }
 
 func (b *actionFieldBuilder) addInput(node *html.Node) {
-	name := strings.TrimSpace(attr(node, "name"))
+	name := b.fieldName(attr(node, "name"))
 	if name == "" || skipActionFieldName(name) {
 		return
 	}
@@ -258,7 +389,7 @@ func (b *actionFieldBuilder) addInput(node *html.Node) {
 	}
 	b.add(domain.ActionField{
 		Name:        name,
-		Label:       actionFieldLabel(node, name),
+		Label:       b.label(node, name),
 		Kind:        kind,
 		Value:       attr(node, "value"),
 		Required:    actionFieldRequired(node),
@@ -302,7 +433,7 @@ func (b *actionFieldBuilder) addChoice(node *html.Node, name, inputType string) 
 	}
 	field := domain.ActionField{
 		Name:     name,
-		Label:    actionFieldLabel(node, name),
+		Label:    b.label(node, name),
 		Kind:     kind,
 		Required: actionFieldRequired(node),
 	}
@@ -353,13 +484,14 @@ func (b *actionFieldBuilder) addPicker(node *html.Node, raw string) {
 	if json.Unmarshal([]byte(raw), &config) != nil || strings.TrimSpace(config.Name) == "" {
 		return
 	}
-	name := strings.TrimSpace(config.Name)
+	// 多选的值是一组，提交的名字带 []（见 multipleFieldName）。
+	name := multipleFieldName(b.fieldName(config.Name), config.Multiple)
 	if skipActionFieldName(name) {
 		return
 	}
 	field := domain.ActionField{
 		Name:        name,
-		Label:       actionFieldLabel(node, name),
+		Label:       b.label(node, name),
 		Kind:        domain.ActionFieldSelect,
 		Required:    config.Required || actionFieldRequired(node),
 		ReadOnly:    config.Readonly || config.Disabled,
@@ -374,18 +506,33 @@ func (b *actionFieldBuilder) addPicker(node *html.Node, raw string) {
 		field.Value = values[0]
 	}
 	if len(field.Options) == 0 {
-		// 选项由远端加载或没有候选：先补常见取值，仍为空则退回文本框。
+		// 选项由脚本在浏览器里异步加载、页面里没有候选（如 Bug 的所属执行）：
+		// 先补常见取值。仍为空就不摆成手填框——这里填不出正确的编号，保持预填
+		// 值提交即可；必填而预填为空时留一行只读说明，免得用户不知道卡在哪。
 		field.Options = fallbackActionOptions(name)
-	}
-	if len(field.Options) == 0 {
-		field.Kind = domain.ActionFieldText
-		field.Values = nil
+		if len(field.Options) == 0 {
+			// 预填值：单选看 value 是否为空（页面给空串时也是一组 [""]）。
+			filled := len(field.Values) > 0 && !(len(field.Values) == 1 && field.Values[0] == "")
+			if config.Multiple {
+				filled = len(values) > 0 && !(len(values) == 1 && values[0] == "")
+			} else {
+				filled = len(values) > 0 && values[0] != ""
+			}
+			if !field.Required || filled {
+				return
+			}
+			field.Kind = domain.ActionFieldText
+			field.ReadOnly = true
+			field.Placeholder = "候选项由禅道网页加载，请到网页上选择"
+			b.add(field)
+			return
+		}
 	}
 	b.add(field)
 }
 
 // pickerOptions 兼容 ZUI picker 的几种候选写法：对象数组、字符串数组、
-// 值到文字的映射；items 是远端地址时不返回候选（界面退回文本框）。
+// 值到文字的映射；items 是远端地址时不返回候选。
 func pickerOptions(raw json.RawMessage) []domain.ActionOption {
 	if len(raw) == 0 {
 		return nil
@@ -406,10 +553,7 @@ func pickerOptions(raw json.RawMessage) []domain.ActionOption {
 				options = append(options, domain.ActionOption{Value: item, Label: item})
 			case map[string]any:
 				optionValue := scalarText(item["value"])
-				label := scalarText(item["text"])
-				if label == "" {
-					label = scalarText(item["label"])
-				}
+				label := pickerLabel(item)
 				if label == "" {
 					label = optionValue
 				}
@@ -444,6 +588,50 @@ func pickerOptions(raw json.RawMessage) []domain.ActionOption {
 		return options
 	}
 	return nil
+}
+
+// pickerLabel 取候选项显示的文字。text 通常是字符串；需求这类候选的 text 是
+// {html: "<span …>SR</span> 8:标题"} 这样的对象，纯文字在 hint 里。都没有时
+// 退回 label，最后把 html 里的标记去掉。
+func pickerLabel(item map[string]any) string {
+	for _, key := range []string{"text", "label"} {
+		switch text := item[key].(type) {
+		case string:
+			if strings.TrimSpace(text) != "" {
+				return strings.TrimSpace(text)
+			}
+		case map[string]any:
+			if plain := strings.TrimSpace(scalarText(text["text"])); plain != "" {
+				return plain
+			}
+			if markup := strings.TrimSpace(scalarText(text["html"])); markup != "" {
+				return stripMarkup(markup)
+			}
+		}
+	}
+	if hint := strings.TrimSpace(scalarText(item["hint"])); hint != "" {
+		return hint
+	}
+	return ""
+}
+
+// stripMarkup 去掉 <…> 里的标签并还原实体，只要可见的文字。
+func stripMarkup(markup string) string {
+	var builder strings.Builder
+	inside := false
+	for _, symbol := range html.UnescapeString(markup) {
+		switch symbol {
+		case '<':
+			inside = true
+		case '>':
+			inside = false
+		default:
+			if !inside {
+				builder.WriteRune(symbol)
+			}
+		}
+	}
+	return strings.Join(strings.Fields(builder.String()), " ")
 }
 
 func scalarText(value any) string {
@@ -487,7 +675,7 @@ func (b *actionFieldBuilder) addDateWidget(node *html.Node, raw string) {
 	if json.Unmarshal([]byte(raw), &config) != nil || strings.TrimSpace(config.Name) == "" {
 		return
 	}
-	name := strings.TrimSpace(config.Name)
+	name := b.fieldName(config.Name)
 	if skipActionFieldName(name) {
 		return
 	}
@@ -498,7 +686,7 @@ func (b *actionFieldBuilder) addDateWidget(node *html.Node, raw string) {
 	}
 	b.add(domain.ActionField{
 		Name:        name,
-		Label:       actionFieldLabel(node, name),
+		Label:       b.label(node, name),
 		Kind:        domain.ActionFieldDate,
 		Value:       value,
 		Required:    config.Required || actionFieldRequired(node),
@@ -543,7 +731,10 @@ func pickerValueStrings(value any) []string {
 }
 
 func (b *actionFieldBuilder) add(field domain.ActionField) {
-	if field.Name == "" {
+	if field.Name == "" || skipActionField(field.Name, b.group) {
+		return
+	}
+	if skipActionFieldFor(b.objectType, actionFieldLabelKey(field.Name)) {
 		return
 	}
 	if index, exists := b.index[field.Name]; exists {
@@ -551,8 +742,78 @@ func (b *actionFieldBuilder) add(field domain.ActionField) {
 		_ = index
 		return
 	}
+	field.Group = b.group
+	// 「重复 Bug / 重复需求」只在解决方案（关闭原因）是「重复」时才校验，页面
+	// 却一律标成必填：照搬会挡住普通的解决、关闭。这里不当必填，留空提交；
+	// 原因为「重复」而没填时禅道会拒绝，原因显示在表单里。
+	if field.Name == "duplicateBug" || field.Name == "duplicateStory" {
+		field.Required = false
+	}
+	// 任务模式只在多人任务时有意义：编辑单人任务时页面不给默认值，照页面标成
+	// 必填会挡住普通的编辑。留空提交等于不改。
+	if field.Name == "mode" && strings.TrimSpace(field.Value) == "" {
+		field.Required = false
+	}
+	// 用例的「自动化」是默认不勾的勾选框，禅道却把它所在的行标成必填（22.7
+	// 实机）：照搬会让人必须勾上才提交得了。禅道对没勾的按「否」处理。
+	if b.objectType == "testcase" && field.Name == "auto" && field.Kind == domain.ActionFieldCheckbox {
+		field.Required = false
+	}
+	// 待办编辑页的「私人事务」勾选框没写 value（新建页是 on），禅道只认 on：勾
+	// 了却提交空值，待办不会变成私人事务。
+	if b.objectType == "todo" && field.Name == "private" && field.Kind == domain.ActionFieldCheckbox && len(field.Options) == 1 && field.Options[0].Value == "" {
+		field.Options[0].Value = "on"
+		for index, value := range field.Values {
+			if value == "" {
+				field.Values[index] = "on"
+			}
+		}
+	}
 	b.index[field.Name] = len(b.fields)
 	b.fields = append(b.fields, field)
+}
+
+// skipActionFieldFor 判断某个对象的这个字段该不该摆成可填项（按对象约定的
+// 那一部分，通用的见 skipActionField）：
+//
+//   - 禅道待办的 type：选了 Bug、任务、需求这类之后，页面会再让选关联的对象
+//     （由页面脚本按类型加载），这里没有那一步。应用里建的、改的待办一律是
+//     「自定义」：新建时通道按 custom 提交，编辑时带着页面预填的值。
+//   - 禅道待办的 cycle（周期）：勾上之后要填周期的配置（哪天、提前几天），
+//     那些控件在静态页面里是空白的隐藏域。
+func skipActionFieldFor(objectType, name string) bool {
+	if objectType != "todo" {
+		return false
+	}
+	switch name {
+	case "type", "cycle":
+		return true
+	}
+	return false
+}
+
+// skipActionField 判断字段该不该摆成可填项。状态由生命周期操作（开始、解决、
+// 关闭……）决定，不在表单里直接改；「任务的一生」这类分组是禅道只作展示的
+// 只读信息。跳过的字段不出现在字段清单里，预填值仍随表单原样提交。
+func skipActionField(name, group string) bool {
+	if actionFieldLabelKey(name) == "status" {
+		return true
+	}
+	return strings.HasSuffix(strings.TrimSpace(group), lifecycleGroupSuffix)
+}
+
+// actionFieldGroup 取控件所在分组的名字：禅道标在 form-group 的 group 属性上
+// （基本信息、工时信息、项目/研发需求/任务……），没有分组的旧页面返回空串。
+func actionFieldGroup(node *html.Node) string {
+	for current := node.Parent; current != nil; current = current.Parent {
+		if current.Data == "form" {
+			break
+		}
+		if hasClass(current, "form-group") {
+			return strings.TrimSpace(attr(current, "group"))
+		}
+	}
+	return ""
 }
 
 func hasActionOption(options []domain.ActionOption, value string) bool {
@@ -571,7 +832,14 @@ func skipActionFieldName(name string) bool {
 		// 否则空白的必填项会挡住普通的解决操作。
 		"buildname", "buildexecution", "createbuild",
 		// 联系人选择器是「抄送给」的隐藏辅助控件。
-		"contactlist", "color":
+		"contactlist", "color",
+		// 新建页上只管页面怎么跳、怎么显示的控件，不是事项的数据：保存后
+		// 回哪个列表（after）、模块下拉是否列全（isShowAllModule）、把需求
+		// 描述抄进任务（copyButton）、版本与指派人下拉是否列全（allBuilds、
+		// allUsers）、编辑页的模块下拉（showAllModule）。禅道给其中几个标了
+		// 必填，照搬会挡住提交；页面预填值仍随表单原样提交。（这里比对的是
+		// 小写后的名字。）
+		"after", "isshowallmodule", "showallmodule", "copybutton", "allbuilds", "allusers":
 		return true
 	}
 	return false

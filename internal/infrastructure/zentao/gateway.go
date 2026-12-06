@@ -51,6 +51,14 @@ func (g *Gateway) SetWebCheckFailureHandler(handler func(domain.ItemType, error)
 	g.onWebCheckFailure = handler
 }
 
+// SetReadOnly 打开或关闭这个实例的只读模式（见 Client.SetReadOnly）：API 与
+// 网页两条通道共用同一个开关，界面、CLI 自动处理这些入口不管走哪条路都
+// 拦得住。
+func (g *Gateway) SetReadOnly(readOnly bool) { g.web.client.SetReadOnly(readOnly) }
+
+// ReadOnly 表示这个实例当前是否只读。
+func (g *Gateway) ReadOnly() bool { return g.web.client.ReadOnly() }
+
 // Mode 返回本次会话探测到的指派分页通道；探测完成前为空串。
 func (g *Gateway) Mode() string {
 	g.mu.Lock()
@@ -320,6 +328,17 @@ func (g *Gateway) FetchCreatedBugs(ctx context.Context) ([]domain.Item, error) {
 	return items, nil
 }
 
+// FetchMyListView reads one of the 地盘 lists by view: created tasks, resolved
+// bugs, bugs I assigned, bugs waiting for my confirmation and so on.
+func (g *Gateway) FetchMyListView(ctx context.Context, view domain.MyListView) ([]domain.Item, error) {
+	items, err := g.web.FetchMyListView(ctx, view)
+	if err != nil {
+		return nil, err
+	}
+	g.resolvePlaceholderProjects(ctx, items)
+	return items, nil
+}
+
 // resolvePlaceholderProjects 把网页列表解析器留下的「产品 #12」这类占位换成
 // 目录里的真实名称。目录拿不到就保留占位，事项照常展示，不影响本轮结果。
 func (g *Gateway) resolvePlaceholderProjects(ctx context.Context, items []domain.Item) {
@@ -367,6 +386,11 @@ func (g *Gateway) AddCommentWithFiles(ctx context.Context, itemType domain.ItemT
 	return g.web.AddCommentWithFiles(ctx, itemType, id, comment, files)
 }
 
+// EditComment 修改一条自己写的备注，走网页表单。
+func (g *Gateway) EditComment(ctx context.Context, itemType domain.ItemType, actionID, comment string) error {
+	return g.web.EditComment(ctx, itemType, actionID, comment)
+}
+
 // RunItemAction 优先 API；只有路由不存在时才对该动作改用网页表单。
 func (g *Gateway) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
 	g.mu.Lock()
@@ -393,25 +417,65 @@ func (g *Gateway) FetchActionForm(ctx context.Context, itemType domain.ItemType,
 
 // RunItemActionWithFields 带用户填写的字段执行操作。API 动作接口只接受
 // 最小请求体，无法表达解决方案/备注等字段，因此有字段时改走网页表单；
-// 带详情页链接时同样走网页，链接里的执行、需求类型等参数只有网页认识。
-func (g *Gateway) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error {
-	if len(fields) > 0 || pagePath != "" {
-		return g.web.RunItemActionWithFields(ctx, itemType, id, action, fields, pagePath)
+// 带详情页链接或点中的提交按钮时同样走网页，链接里的执行、需求类型等
+// 参数和按钮的状态只有网页认识。submit 空表示主按钮。
+func (g *Gateway) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath, submit string) error {
+	if len(fields) > 0 || pagePath != "" || submit != "" {
+		return g.web.RunItemActionWithFields(ctx, itemType, id, action, fields, pagePath, submit)
 	}
 	return g.RunItemAction(ctx, itemType, id, action)
 }
 
+// RunItemActionWithFiles 带附件的操作：附件只能走网页表单（操作页附件栏的
+// files[]），与字段在同一个 multipart 表单里提交。没有附件时与
+// RunItemActionWithFields 相同。
+func (g *Gateway) RunItemActionWithFiles(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, files []domain.UploadFile, pagePath, submit string) error {
+	if len(files) == 0 {
+		return g.RunItemActionWithFields(ctx, itemType, id, action, fields, pagePath, submit)
+	}
+	return g.web.RunItemActionWithFiles(ctx, itemType, id, action, fields, files, pagePath, submit)
+}
+
+// FetchCreateScopes 读取新建的范围清单（任务的执行、需求与 Bug 的产品）。REST
+// API 没有对应的描述，新建一律走网页。
+func (g *Gateway) FetchCreateScopes(ctx context.Context, itemType domain.ItemType) ([]domain.CreateScope, error) {
+	return g.web.FetchCreateScopes(ctx, itemType)
+}
+
+// FetchCreateForm 读取新建页表单。createCtx 是新建的来路（从 Bug、需求来，
+// 或复制）。
+func (g *Gateway) FetchCreateForm(ctx context.Context, itemType domain.ItemType, scopeID string, createCtx domain.CreateContext) (domain.ActionForm, error) {
+	return g.web.FetchCreateForm(ctx, itemType, scopeID, createCtx)
+}
+
+// CreateItem 提交新建表单，返回新事项的编号。
+func (g *Gateway) CreateItem(ctx context.Context, itemType domain.ItemType, scopeID string, createCtx domain.CreateContext, fields map[string][]string, files []domain.UploadFile, submit string) (string, error) {
+	return g.web.CreateItem(ctx, itemType, scopeID, createCtx, fields, files, submit)
+}
+
+// RunBatchAction 多选后一次提交批量操作。REST API 没有对应的接口，批量一律
+// 走网页。
+func (g *Gateway) RunBatchAction(ctx context.Context, itemType domain.ItemType, action string, ids []string, params map[string]string) error {
+	return g.web.RunBatchAction(ctx, itemType, action, ids, params)
+}
+
 var (
-	_ application.ZentaoGateway       = (*Gateway)(nil)
-	_ application.ActionFormGateway   = (*Gateway)(nil)
-	_ application.CommentFilesGateway = (*Gateway)(nil)
-	_ application.RecentGateway       = (*Gateway)(nil)
-	_ application.PageGateway         = (*Gateway)(nil)
-	_ application.DetailGateway       = (*Gateway)(nil)
-	_ application.DashboardGateway    = (*Gateway)(nil)
-	_ application.MyWorkGateway       = (*Gateway)(nil)
-	_ application.ReviewGateway       = (*Gateway)(nil)
-	_ application.CreatedBugsGateway  = (*Gateway)(nil)
+	_ application.ZentaoGateway        = (*Gateway)(nil)
+	_ application.ActionFormGateway    = (*Gateway)(nil)
+	_ application.ActionFilesGateway   = (*Gateway)(nil)
+	_ application.CommentFilesGateway  = (*Gateway)(nil)
+	_ application.CommentEditorGateway = (*Gateway)(nil)
+	_ application.CreateGateway        = (*Gateway)(nil)
+	_ application.BatchGateway         = (*Gateway)(nil)
+	_ application.RecentGateway        = (*Gateway)(nil)
+	_ application.PageGateway          = (*Gateway)(nil)
+	_ application.DetailGateway        = (*Gateway)(nil)
+	_ application.DashboardGateway     = (*Gateway)(nil)
+	_ application.MyWorkGateway        = (*Gateway)(nil)
+	_ application.ReviewGateway        = (*Gateway)(nil)
+	_ application.CreatedBugsGateway   = (*Gateway)(nil)
+	_ application.MyListViewGateway    = (*Gateway)(nil)
+	_ application.ReadOnlyGateway      = (*Gateway)(nil)
 )
 
 // APIReport 是只读探测结果，供实机校验工具输出。

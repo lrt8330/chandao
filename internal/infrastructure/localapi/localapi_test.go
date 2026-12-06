@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"chandao/zentaotray/internal/domain"
@@ -17,6 +18,8 @@ type fakeBackend struct {
 	runID    string
 	lastType domain.ItemType
 	lastID   string
+	list     []domain.Item
+	lastView domain.MyListView
 }
 
 func (f *fakeBackend) AssignedItems(ctx context.Context, itemType, project string) ([]domain.Item, error) {
@@ -29,6 +32,11 @@ func (f *fakeBackend) ItemDetail(ctx context.Context, itemType domain.ItemType, 
 		return domain.ItemDetail{}, errors.New("not found")
 	}
 	return f.detail, nil
+}
+
+func (f *fakeBackend) MyList(_ context.Context, view domain.MyListView) ([]domain.Item, error) {
+	f.lastView = view
+	return f.list, nil
 }
 
 func (f *fakeBackend) ReportResult(ctx context.Context, itemType domain.ItemType, id, analysis, completion, result string) (string, error) {
@@ -87,6 +95,35 @@ func TestLocalAPIRejectsUnknownType(t *testing.T) {
 	client, _ := startTestAPI(t, backend)
 	if _, err := client.Detail(context.Background(), "epic", "1"); err == nil {
 		t.Fatal("unknown type accepted")
+	}
+}
+
+// 「我的」页的地盘列表：范围留空用默认范围，名字不分大小写；不认识的范围（或
+// 别的类型的范围）连同合法的名字一起拒绝。六类事项的类型都认。
+func TestLocalAPIMyList(t *testing.T) {
+	backend := &fakeBackend{list: []domain.Item{{ID: "5", Type: domain.ItemTodo, Title: "整理周报", Status: "wait"}}}
+	client, _ := startTestAPI(t, backend)
+	list, err := client.MyList(context.Background(), "todo", "")
+	if err != nil || list.Type != "todo" || list.Scope != "undone" || list.Label != "未完成" || list.Count != 1 || len(list.Items) != 1 {
+		t.Fatalf("default list = %+v, %v", list, err)
+	}
+	if want := (domain.MyListView{Source: domain.MyListTodo, Kind: domain.ItemTodo, BrowseType: "undone"}); backend.lastView != want {
+		t.Fatalf("view = %#v, want %#v", backend.lastView, want)
+	}
+	if list, err = client.MyList(context.Background(), "BUG", "Unconfirmed"); err != nil || list.Scope != "unconfirmed" || !backend.lastView.Unconfirmed {
+		t.Fatalf("unconfirmed bugs = %+v, %v (view %#v)", list, err, backend.lastView)
+	}
+	if _, err := client.MyList(context.Background(), "todo", "../../x"); err == nil || !strings.Contains(err.Error(), "undone") {
+		t.Fatalf("a made-up scope was accepted: %v", err)
+	}
+	if _, err := client.MyList(context.Background(), "task", "assigntome"); err == nil {
+		t.Fatal("a scope of another type was accepted")
+	}
+	if _, err := client.MyList(context.Background(), "ticket", ""); err == nil {
+		t.Fatal("an unknown type was accepted")
+	}
+	if detail, err := client.Detail(context.Background(), "testcase", "5"); err != nil || detail.Main != "" || backend.lastType != domain.ItemTestCase || backend.lastID != "5" {
+		t.Fatalf("detail of a case = %+v, %v (type %s id %s)", detail, err, backend.lastType, backend.lastID)
 	}
 }
 

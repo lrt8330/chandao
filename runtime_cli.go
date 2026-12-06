@@ -232,7 +232,12 @@ func (r *workbenchRuntime) startCLIFlow(item domain.Item) {
 }
 
 // runCLIFlow 跑一条流程；manual 为 true 表示用户手动触发（不受自动开关限制）。
+// 只读模式下不起流程：流程末尾要写回禅道（备注与操作），跑了也是白跑。
 func (r *workbenchRuntime) runCLIFlow(item domain.Item, manual bool) {
+	if r.readOnly() {
+		r.postNotice(readOnlyMessage)
+		return
+	}
 	if r.cliFlows.busy() {
 		r.postError("已有 CLI 任务在执行，请等它结束。", false)
 		return
@@ -263,6 +268,10 @@ func (r *workbenchRuntime) approveCLIFlow(itemKey string) {
 		defer r.guardPanic("CLI 批准方案")
 		record, ok := r.cliFlows.get(itemKey)
 		if !ok || record.Stage != autoflow.StagePlanReview {
+			return
+		}
+		if r.readOnly() {
+			r.postNotice(readOnlyMessage)
 			return
 		}
 		if r.cliFlows.busy() {
@@ -328,6 +337,10 @@ func (r *workbenchRuntime) notifyCLIFlowDone(item domain.Item, record autoflow.R
 func (r *workbenchRuntime) autoDiscoverCLI() {
 	settings := r.data.Get()
 	if !settings.CLI.Enabled || strings.TrimSpace(settings.CLI.Client) == "" {
+		return
+	}
+	// 只读模式下不自动起流程：末尾的写回会被拦下，跑完只会留下一串失败记录。
+	if settings.ReadOnly {
 		return
 	}
 	// 离线/未登录时不要把事项跑成「失败」——失败记录会被当作已处理，

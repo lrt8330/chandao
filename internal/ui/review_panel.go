@@ -14,13 +14,17 @@ import (
 // 提交操作、写备注、交给桌面智能体、在浏览器打开。操作页链接（pagePath）
 // 原样透传，任务指派、需求的评审这类地址才拼得对。
 type ReviewCallbacks struct {
-	LoadDetail     func(domain.Item, func(domain.ItemDetail, string))
-	LoadImage      func(string, func([]byte, string))
-	LoadActionForm func(domain.Item, string, string, func(domain.ActionForm, string))
-	RunAction      func(domain.Item, string, map[string][]string, string, func(string))
-	AddComment     func(domain.Item, string, []core.File, func(string))
-	DispatchAgent  func(domain.Item, func(string))
-	OpenURL        func(string)
+	LoadDetail         func(domain.Item, func(domain.ItemDetail, string))
+	LoadImage          func(string, func([]byte, string))
+	LoadActionForm     func(domain.Item, string, string, func(domain.ActionForm, string))
+	RunAction          ItemActionRunner
+	RunActionWithFiles ItemActionFilesRunner
+	AddComment         func(domain.Item, string, []core.File, func(string))
+	EditComment        func(domain.Item, string, string, func(string))
+	DispatchAgent      func(domain.Item, func(string))
+	OpenURL            func(string)
+	// ReadOnly 报当前禅道是否只读：只读时详情里不给禅道操作与备注。
+	ReadOnly func() bool
 }
 
 // reviewBody 是「待我评审」页：说明行、列表与带禅道操作的详情。内边距与
@@ -51,15 +55,19 @@ func reviewBody(cx *core.Scope, loadItems func(func([]domain.Item, string)), cal
 		return *value
 	}
 	props := WorkbenchProps{
-		OnLoadItemDetail:     callbacks.LoadDetail,
-		OnLoadImage:          callbacks.LoadImage,
-		OnLoadItemActionForm: callbacks.LoadActionForm,
-		OnRunItemAction:      callbacks.RunAction,
-		OnAddItemComment:     callbacks.AddComment,
-		OnOpenURL:            callbacks.OpenURL,
+		OnLoadItemDetail:         callbacks.LoadDetail,
+		OnLoadImage:              callbacks.LoadImage,
+		OnLoadItemActionForm:     callbacks.LoadActionForm,
+		OnRunItemAction:          callbacks.RunAction,
+		OnRunItemActionWithFiles: callbacks.RunActionWithFiles,
+		OnAddItemComment:         callbacks.AddComment,
+		OnEditItemComment:        callbacks.EditComment,
+		OnOpenURL:                callbacks.OpenURL,
 	}
 	// 操作控制器按这份 Items 判断事项是否仍在基线里：待我评审的列表就是它的基线。
-	props.DataFunc = func() WorkbenchData { return WorkbenchData{Connected: true, Items: rowsView()} }
+	props.DataFunc = func() WorkbenchData {
+		return WorkbenchData{Connected: true, ReadOnly: callbacks.ReadOnly != nil && callbacks.ReadOnly(), Items: rowsView()}
+	}
 	actions := newItemActionController(cx, props, selectedView, toaster, reload)
 
 	var request int

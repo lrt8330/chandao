@@ -112,6 +112,10 @@ func (a *APIClient) raw(ctx context.Context, method, path string, query url.Valu
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
+	// 只读模式：换 token 不算改动，其余的写请求在发出前拦下。
+	if a.client.readOnly.Load() && path != apiTokenPath && method != http.MethodGet && method != http.MethodHead {
+		return nil, 0, ErrReadOnly
+	}
 	target := a.client.BaseURL + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
@@ -840,8 +844,15 @@ func apiActionKey(kind domain.ItemType, action string) string { return string(ki
 
 // runAction 执行一条 API 动作。只有路由不存在才返回 errAPIRouteMissing。
 func (a *APIClient) runAction(ctx context.Context, kind domain.ItemType, id, action string) error {
+	if a.client.readOnly.Load() {
+		return ErrReadOnly
+	}
 	body, status, err := a.request(ctx, http.MethodPost, apiActionPath(kind, id, action), nil, []byte("{}"))
 	if err != nil {
+		if errors.Is(err, ErrReadOnly) {
+			// 只读模式：请求没发出去，禅道那什么都没发生，不是「结果未知」。
+			return err
+		}
 		if errors.Is(err, errAPIUnauthorized) {
 			return ErrSessionExpired
 		}

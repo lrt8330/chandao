@@ -30,6 +30,12 @@ func (fakeBackend) ReportResult(ctx context.Context, itemType domain.ItemType, i
 	return "20261130-120000", nil
 }
 
+func (fakeBackend) MyList(_ context.Context, view domain.MyListView) ([]domain.Item, error) {
+	return []domain.Item{
+		{ID: "5", Type: domain.ItemTodo, Title: "整理周报", Project: "禅道待办", Status: "wait", Deadline: "2026-12-06", Pri: 3, Private: true},
+	}, nil
+}
+
 // connectInMemory 起本机 API + MCP 服务，用 SDK 的内存传输做端到端调用。
 func connectInMemory(t *testing.T) *mcp.ClientSession {
 	t.Helper()
@@ -92,11 +98,42 @@ func TestListAssignedTool(t *testing.T) {
 	}
 }
 
+// 「我的」页的地盘列表：范围留空时答复里写明读的是哪一份；不认识的类型、不在
+// 清单里的范围都报错，错误里列出合法的范围。
+func TestListMyItemsTool(t *testing.T) {
+	session := connectInMemory(t)
+	value := structured(t, callTool(t, session, "zentao_list_my_items", map[string]any{"type": "todo"}))
+	if value["type"] != "todo" || value["scope"] != "undone" || value["label"] != "未完成" || value["count"].(float64) != 1 {
+		t.Fatalf("list = %v", value)
+	}
+	first := value["items"].([]any)[0].(map[string]any)
+	if first["id"] != "5" || first["deadline"] != "2026-12-06" || first["pri"].(float64) != 3 || first["private"] != true {
+		t.Fatalf("item = %v", first)
+	}
+	if result := callTool(t, session, "zentao_list_my_items", map[string]any{"type": "todo", "scope": "nope"}); !result.IsError {
+		t.Fatal("a made-up scope was accepted")
+	}
+	if result := callTool(t, session, "zentao_list_my_items", map[string]any{"type": "ticket"}); !result.IsError {
+		t.Fatal("an unknown type was accepted")
+	}
+}
+
 func TestGetItemTool(t *testing.T) {
 	session := connectInMemory(t)
 	value := structured(t, callTool(t, session, "zentao_get_item", map[string]any{"type": "bug", "id": "77"}))
 	if value["main"] != "详情正文" || value["side"] != "负责人 张三" {
 		t.Fatalf("detail = %v", value)
+	}
+	// 禅道待办、用例、测试单也能读详情。
+	for _, kind := range []string{"todo", "testcase", "testtask"} {
+		value := structured(t, callTool(t, session, "zentao_get_item", map[string]any{"type": kind, "id": "5"}))
+		if value["type"] != kind {
+			t.Fatalf("detail of a %s = %v", kind, value)
+		}
+	}
+	// 指派列表的快照里只有任务 / 需求 / Bug。
+	if result := callTool(t, session, "zentao_list_assigned", map[string]any{"type": "todo"}); !result.IsError {
+		t.Fatal("list_assigned accepted a type that is never in the snapshot")
 	}
 }
 

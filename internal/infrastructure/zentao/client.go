@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"chandao/zentaotray/internal/domain"
@@ -45,6 +46,9 @@ var (
 	// ErrParse 标记「页面结构与预期不符」这类解析失败，界面据此提示数据
 	// 解析异常而不是网络异常。
 	ErrParse = errors.New("zentao page parse failed")
+	// ErrReadOnly 这个禅道在应用里被设成了只读：会改动数据的请求在发出前
+	// 就被拦下，禅道那什么都没发生（与「结果未知」不同，可以放心重试）。
+	ErrReadOnly = errors.New("zentao instance is read only")
 
 	loginPathPattern = regexp.MustCompile(`(?i)user-login(?:-[a-z0-9+/]+={0,2})?\.html`)
 	recTotalPattern  = regexp.MustCompile(`(?i)data-rec-total=['"](\d+)`)
@@ -60,6 +64,9 @@ type Client struct {
 	MaxResponseBytes int64
 	RequestTimeout   time.Duration
 	Edition          string
+
+	// readOnly 是按实例打开的只读开关，见 SetReadOnly。
+	readOnly atomic.Bool
 
 	totalsMu sync.Mutex
 	totals   map[domain.ItemType]int
@@ -704,6 +711,52 @@ func (c *Client) reviewPageCandidates(pageID, recPerPage int) []assignedPathCand
 	return candidates
 }
 
+// myListStyleKey 是地盘某张列表（见 domain.MyListView）记住伪静态写法与总数用的键。
+func myListStyleKey(view domain.MyListView) string {
+	return "list:" + view.Key()
+}
+
+// myListViewCandidates 返回地盘某张列表带分页参数的候选路径。路由是
+// my::work / my::contribute（形参 mode、browseType、param、orderBy、recTotal、
+// recPerPage、pageID）：普通版按名字走查询串；企业版按位置写成
+// my-{栏目}-{类型}-{浏览方式}-0-id_desc-{recTotal}-{recPerPage}-{pageID}.html
+// （另一种写法没有 $param 位）。
+func (c *Client) myListViewCandidates(view domain.MyListView, pageID, recPerPage int) []assignedPathCandidate {
+	if view.Source == domain.MyListTodo {
+		// 待办是 my::todo(browseType, userID, status, orderBy, recTotal, recPerPage,
+		// pageID)：userID 给 0 表示当前账号。status 照地盘页签自己的链接给：未完成
+		// 是 undone，其余是 all（「指派给我」那页签禅道在服务端按未关闭筛）。
+		status := "all"
+		if view.BrowseType == "undone" {
+			status = "undone"
+		}
+		query := fmt.Sprintf("index.php?m=my&f=todo&browseType=%s&userID=0&status=%s&orderBy=id_desc&recTotal=0&recPerPage=%d&pageID=%d",
+			view.BrowseType, status, recPerPage, pageID)
+		if c.Edition != EditionEnterprise {
+			return []assignedPathCandidate{{path: query}}
+		}
+		// 企业版的伪静态路由按位置写（照 createLink 的规则，未在企业版实例上实测）。
+		pretty := fmt.Sprintf("my-todo-%s-0-%s-id_desc-0-%d-%d.html", view.BrowseType, status, recPerPage, pageID)
+		return []assignedPathCandidate{{path: pretty}, {path: query}}
+	}
+	if c.Edition != EditionEnterprise {
+		query := fmt.Sprintf("index.php?m=my&f=%s&mode=%s&browseType=%s&param=0&orderBy=id_desc&recTotal=0&recPerPage=%d&pageID=%d",
+			view.Source, view.Kind, view.BrowseType, recPerPage, pageID)
+		return []assignedPathCandidate{{path: query}}
+	}
+	key := myListStyleKey(view)
+	preferred := c.preferredPathStyle(key)
+	candidates := make([]assignedPathCandidate, 0, int(assignedPathStyleCount))
+	for offset := 0; offset < int(assignedPathStyleCount); offset++ {
+		style := assignedPathStyle((int(preferred) + offset) % int(assignedPathStyleCount))
+		candidates = append(candidates, assignedPathCandidate{
+			path:  c.listPagePathStyled(style, key, view.Source+"-"+string(view.Kind), view.BrowseType, "id_desc", pageID, recPerPage),
+			style: style,
+		})
+	}
+	return candidates
+}
+
 // assignedPageCandidates 按尝试顺序返回列表页路径：普通版只有 query 形态；
 // 企业版先试上次成功的那种写法，再试另一种。
 func (c *Client) assignedPageCandidates(objectType, orderBy string, pageID, recPerPage int) []assignedPathCandidate {
@@ -842,11 +895,78 @@ func (c *Client) request(ctx context.Context, method, path string, form url.Valu
 	return c.send(ctx, method, path, body, contentType)
 }
 
+// SetReadOnly 打开或关闭这个实例的只读模式。只读时除登录（换会话、换
+// token）外，会改动禅道数据的请求一律在发出前拦下（ErrReadOnly）：提交操作
+// 表单与备注这类 POST，以及禅道「confirm=yes」那种一点就执行的链接。读取
+// 不受影响。
+func (c *Client) SetReadOnly(readOnly bool) { c.readOnly.Store(readOnly) }
+
+// ReadOnly 表示这个实例当前是否只读。
+func (c *Client) ReadOnly() bool { return c.readOnly.Load() }
+
+// legacyLoginPath 是旧版禅道的登录接口（与 user-login.html 并列的另一个
+// 登录地址）。
+const legacyLoginPath = "index.php?m=user&f=login"
+
+// readAllowed 判断只读模式下这个请求还能不能发：登录可以，读取可以；其余
+// 的 POST 都是写。GET 里禅道「确认后执行」的链接（confirm=yes）也是写，还有
+// 请求即执行的那几个（task / bug 的 confirmStoryChange 不带 confirm 参数；
+// 禅道待办的开始 / 完成 / 激活 / 关闭）——只认得出查询串里的写法与伪静态
+// 地址里的方法名。
+func (c *Client) readAllowed(method, path string) bool {
+	if loginPathPattern.MatchString(path) || path == legacyLoginPath {
+		return true
+	}
+	if method != http.MethodGet && method != http.MethodHead {
+		return false
+	}
+	file, query, _ := strings.Cut(path, "?")
+	values, err := url.ParseQuery(query)
+	if err == nil && (strings.EqualFold(values.Get("confirm"), "yes") || strings.EqualFold(values.Get("f"), "confirmStoryChange") ||
+		todoExecutesOnOpenQuery(values)) {
+		return false
+	}
+	return !strings.Contains(strings.ToLower(file), "-confirmstorychange-") && !todoExecutesOnOpenPath(file)
+}
+
+// todoExecutesOnOpenQuery 判断查询串写法的地址是不是禅道待办那几个请求即执行
+// 的操作（m=todo&f=start|finish|activate|close）。任务、需求的同名方法是表单
+// 页，打开不写。
+func todoExecutesOnOpenQuery(values url.Values) bool {
+	return strings.EqualFold(values.Get("m"), "todo") && isDirectAction("todo", values.Get("f"))
+}
+
+// todoExecutesOnOpenPath 判断伪静态写法的地址（todo-finish-9.html）同理。
+func todoExecutesOnOpenPath(file string) bool {
+	file = strings.ToLower(file)
+	index := strings.LastIndex(file, "todo-")
+	if index < 0 || index > 0 && file[index-1] != '/' {
+		return false
+	}
+	name, _, _ := strings.Cut(file[index+len("todo-"):], "-")
+	return isDirectAction("todo", name)
+}
+
 // send 发出带请求体的请求并读回响应；request 是表单编码的常用形式，带附件
 // 的 multipart 请求直接调用这里。
 func (c *Client) send(ctx context.Context, method, path string, body io.Reader, contentType string) ([]byte, error) {
+	return c.sendRequest(ctx, method, path, body, contentType, method == http.MethodPost)
+}
+
+// ajaxGet 请求一条「点了就执行」的链接，带上页面脚本发 AJAX 时的请求头
+// （禅道页面上这类链接是 ajax-submit）。禅道只对 AJAX 请求回 JSON（result /
+// message）；普通 GET 回一段跳转脚本，或者光秃秃一个 success（22.7 实机：撤销
+// 评审），结果没法可靠判定。
+func (c *Client) ajaxGet(ctx context.Context, path string) ([]byte, error) {
+	return c.sendRequest(ctx, http.MethodGet, path, nil, "", true)
+}
+
+func (c *Client) sendRequest(ctx context.Context, method, path string, body io.Reader, contentType string, ajax bool) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if c.readOnly.Load() && !c.readAllowed(method, path) {
+		return nil, ErrReadOnly
 	}
 	timeout := c.RequestTimeout
 	if timeout <= 0 {
@@ -862,7 +982,7 @@ func (c *Client) send(ctx context.Context, method, path string, body io.Reader, 
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
-	if method == http.MethodPost {
+	if ajax {
 		req.Header.Set("Accept", "application/json, text/html;q=0.9, */*;q=0.8")
 		req.Header.Set("X-Requested-With", "XMLHttpRequest")
 		req.Header.Set("Referer", c.BaseURL+"index.php?m=user&f=login")

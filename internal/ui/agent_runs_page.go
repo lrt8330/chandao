@@ -20,13 +20,14 @@ type agentRunsPage struct {
 }
 
 func (p agentRunsPage) Render(cx *core.Scope) core.Node {
-	return agentRunsBody(cx, func() []AgentRunView { return p.props.data().AgentRuns },
+	return agentRunsBody(cx, func() []AgentRunView { return p.props.data().AgentRuns }, func() bool { return p.props.data().ReadOnly },
 		p.props.OnImportAgentResult, p.props.OnWriteBackComment, p.props.OnAgentRunDetail, p.onFocusItem, p.toaster)
 }
 
 // agentRunsBody 是「智能体」页的正文。runs 来自工作台数据，轮询更新时跟着
-// 变；选中的那一行与它的详情是页内状态。
-func agentRunsBody(cx *core.Scope, runs func() []AgentRunView,
+// 变；选中的那一行与它的详情是页内状态。写回禅道备注是写操作，只读模式
+// （readOnly）下不可用。
+func agentRunsBody(cx *core.Scope, runs func() []AgentRunView, readOnly func() bool,
 	onImport func(done func(message string)), onWriteBack func(done func(message string)),
 	onDetail func(dir string, done func(detail AgentRunDetailView, errMessage string)),
 	onFocusItem func(itemKey string), toaster *ui.Toaster) core.Node {
@@ -195,7 +196,7 @@ func agentRunsBody(cx *core.Scope, runs func() []AgentRunView,
 				},
 				ui.Button{
 					Text: "写回禅道备注", TestID: "writeback-agent-comment", Variant: ui.ButtonPrimary, Icon: lucide.MessageSquarePlus,
-					Disabled: func() bool { return onWriteBack == nil },
+					Disabled: func() bool { return onWriteBack == nil || readOnly() },
 					OnPress: func() {
 						if onWriteBack == nil {
 							return

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"chandao/zentaotray/internal/domain"
 )
@@ -67,11 +68,17 @@ func TestServiceFetchMyDashboardLoadsBlocks(t *testing.T) {
 			fmt.Fprint(w, projectListBlock22)
 		case query.Get("m") == "my" && query.Get("f") == "work" && query.Get("mode") == "task":
 			fmt.Fprint(w, myWorkList22(
-				`{"id":101,"title":"分页验证任务 1","status":"进行中","rawStatus":"doing"}`,
-				`{"id":102,"title":"分页验证任务 2","status":"未开始","rawStatus":"wait"}`,
+				`{"id":101,"title":"分页验证任务 1","status":"进行中","rawStatus":"doing","deadline":"2026-11-30"}`,
+				`{"id":102,"title":"分页验证任务 2","status":"未开始","rawStatus":"wait","deadline":null}`,
 			))
 		case query.Get("m") == "my" && query.Get("f") == "work" && query.Get("mode") == "bug":
-			fmt.Fprint(w, listRows22(domain.ItemBug, 5))
+			fmt.Fprint(w, myWorkList22(
+				`{"id":201,"title":"上周就该修的","status":"active","deadline":"2026-12-01"}`,
+				`{"id":202,"title":"没填截止日期","status":"active","deadline":""}`,
+				`{"id":203,"title":"零日期按没填算","status":"active","deadline":"0000-00-00"}`,
+				`{"id":204,"title":"已解决的过期 Bug 不算延期","status":"resolved","deadline":"2026-12-01"}`,
+				`{"id":205,"title":"截止日就是今天","status":"active","deadline":"2026-12-06"}`,
+			))
 		case query.Get("m") == "my" && query.Get("f") == "work" && query.Get("mode") == "story":
 			fmt.Fprint(w, myWorkList22(`{"id":8,"title":"全链路自动调度测试需求","status":"激活","rawStatus":"active"}`))
 		default:
@@ -84,8 +91,10 @@ func TestServiceFetchMyDashboardLoadsBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	client.Edition = EditionStandard
+	service := NewService(client)
+	service.now = func() time.Time { return time.Date(2026, 12, 6, 10, 0, 0, 0, time.Local) }
 
-	dashboard, err := NewService(client).FetchMyDashboard(context.Background())
+	dashboard, err := service.FetchMyDashboard(context.Background())
 	if err != nil {
 		t.Fatalf("FetchMyDashboard: %v", err)
 	}
@@ -94,6 +103,11 @@ func TestServiceFetchMyDashboardLoadsBlocks(t *testing.T) {
 	}
 	if dashboard.TaskCount != 2 || dashboard.BugCount != 5 || dashboard.StoryCount != 1 {
 		t.Fatalf("counts = %#v, want the list lengths 2 / 5 / 1", dashboard)
+	}
+	// 22 的欢迎总览没有「已延期」：按禅道旧版欢迎总览的口径从列表里数——截止
+	// 日期早于今天的未开始/进行中的任务（1 条）加激活的 Bug（1 条）。
+	if dashboard.Overdue != 2 || !dashboard.OverdueKnown {
+		t.Fatalf("overdue = %d, known = %v, want 2", dashboard.Overdue, dashboard.OverdueKnown)
 	}
 	if len(dashboard.Projects) != 2 || dashboard.Projects[0].Name != "企业管理系统" || dashboard.Projects[0].Owner != "项目经理" {
 		t.Fatalf("projects = %#v", dashboard.Projects)
@@ -113,6 +127,54 @@ func TestServiceFetchMyDashboardLoadsBlocks(t *testing.T) {
 		if (*requests)[index] != want[index] {
 			t.Fatalf("request %d = %q, want %q", index, (*requests)[index], want[index])
 		}
+	}
+}
+
+// 「已延期」要从任务与 Bug 两张列表里数：有一张读不到就数不出来（未知，界面
+// 显示「—」），不拿 0 冒充；需求列表读不到不影响——需求没有截止日期。
+func TestServiceFetchMyDashboardKeepsOverdueUnknownWhenListFails(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		broken    string
+		wantKnown bool
+	}{
+		{"Bug 列表读不到", "bug", false},
+		{"任务列表读不到", "task", false},
+		{"需求列表读不到", "story", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := myWorkRequests(t, func(w http.ResponseWriter, r *http.Request, page, perPage int) {
+				query := r.URL.Query()
+				switch {
+				case query.Get("m") == "my" && query.Get("f") == "index":
+					fmt.Fprint(w, blockDashboard22())
+				case query.Get("m") == "block" && query.Get("id") == "16":
+					fmt.Fprint(w, welcomeBlock22With(welcomeNumber22("task", "任务数", "1", true)))
+				case query.Get("m") == "block" && query.Get("id") == "20":
+					fmt.Fprint(w, projectListBlock22)
+				case query.Get("f") == "work" && query.Get("mode") == tc.broken, r.URL.Path == "/biz/my-work-"+tc.broken+".html":
+					// 带分页参数的路径失败后客户端会退回不带参数的首页：一样读不到。
+					http.Error(w, "boom", http.StatusInternalServerError)
+				case query.Get("m") == "my" && query.Get("f") == "work":
+					fmt.Fprint(w, listRows22(domain.ItemType(query.Get("mode")), 1))
+				default:
+					t.Errorf("unexpected request: %s", r.URL.RequestURI())
+					http.NotFound(w, r)
+				}
+			})
+			client, err := New(server.URL+"/biz/", "test-user", "test-password")
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.Edition = EditionStandard
+			dashboard, err := NewService(client).FetchMyDashboard(context.Background())
+			if err != nil {
+				t.Fatalf("FetchMyDashboard: %v", err)
+			}
+			if dashboard.OverdueKnown != tc.wantKnown || dashboard.Overdue != 0 {
+				t.Fatalf("overdue = %d, known = %v, want 0 and known = %v", dashboard.Overdue, dashboard.OverdueKnown, tc.wantKnown)
+			}
+		})
 	}
 }
 

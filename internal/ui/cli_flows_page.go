@@ -21,14 +21,15 @@ type cliFlowDetailState struct {
 type cliFlowsPage struct{ props WorkbenchProps }
 
 func (p cliFlowsPage) Render(cx *core.Scope) core.Node {
-	return cliFlowsBody(cx, func() []CLIFlowView { return p.props.data().CLIFlows },
+	return cliFlowsBody(cx, func() []CLIFlowView { return p.props.data().CLIFlows }, func() bool { return p.props.data().ReadOnly },
 		p.props.OnApproveCLIFlow, p.props.OnRejectCLIFlow, p.props.OnRetryCLIFlow, p.props.OnCLIFlowDetail)
 }
 
 // cliFlowsBody 展示 CLI 自动处理的记录：分诊结论、待审方案、执行结果与
 // 审核意见，待审方案可以在这里直接批准或驳回；失败记录可以重试，任意记录
-// 都能展开查看每步的真实命令与输出。
-func cliFlowsBody(cx *core.Scope, flows func() []CLIFlowView, onApprove, onReject, onRetry func(string), onDetail func(string, func(CLIFlowDetailView, string))) core.Node {
+// 都能展开查看每步的真实命令与输出。批准与重试会接着跑流程并写回禅道，
+// 只读模式（readOnly）下不给这两个入口。
+func cliFlowsBody(cx *core.Scope, flows func() []CLIFlowView, readOnly func() bool, onApprove, onReject, onRetry func(string), onDetail func(string, func(CLIFlowDetailView, string))) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	selected := core.NewSignal(cx, "")
@@ -71,6 +72,9 @@ func cliFlowsBody(cx *core.Scope, flows func() []CLIFlowView, onApprove, onRejec
 				pending++
 			}
 		}
+		if readOnly() {
+			return fmt.Sprintf("共 %d 条记录；禅道是只读模式，不批准、不重试", len(list))
+		}
 		if pending > 0 {
 			return fmt.Sprintf("共 %d 条记录，%d 条方案待批准", len(list), pending)
 		}
@@ -92,7 +96,7 @@ func cliFlowsBody(cx *core.Scope, flows func() []CLIFlowView, onApprove, onRejec
 				}
 				rows := make([]core.Node, 0, len(list))
 				for _, flow := range list {
-					rows = append(rows, cliFlowRow(cx, flow, onApprove, onReject, onRetry, toggleDetail))
+					rows = append(rows, cliFlowRow(cx, flow, readOnly, onApprove, onReject, onRetry, toggleDetail))
 					if selected.Get() == flow.ItemKey {
 						rows = append(rows, cliFlowDetailPanel(cx, detail))
 					}
@@ -105,7 +109,7 @@ func cliFlowsBody(cx *core.Scope, flows func() []CLIFlowView, onApprove, onRejec
 	}
 }
 
-func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry, onDetail func(string)) core.Node {
+func cliFlowRow(cx *core.Scope, flow CLIFlowView, readOnly func() bool, onApprove, onReject, onRetry, onDetail func(string)) core.Node {
 	colors := ui.ColorsOf(cx)
 	details := []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
@@ -129,13 +133,19 @@ func cliFlowRow(cx *core.Scope, flow CLIFlowView, onApprove, onReject, onRetry, 
 	}
 	actions := make([]core.Node, 0, 3)
 	key := flow.ItemKey
+	// 批准与重试都会接着跑流程并写回禅道：只读模式下不给入口。驳回只改本地
+	// 记录，照常可用。
 	if flow.AwaitingApproval() && onApprove != nil && onReject != nil {
+		if !readOnly() {
+			actions = append(actions,
+				ui.Button{Text: "批准并执行", TestID: "approve-" + key, Variant: ui.ButtonOutline, OnPress: func() { onApprove(key) }},
+			)
+		}
 		actions = append(actions,
-			ui.Button{Text: "批准并执行", TestID: "approve-" + key, Variant: ui.ButtonOutline, OnPress: func() { onApprove(key) }},
 			ui.Button{Text: "驳回", TestID: "reject-" + key, Variant: ui.ButtonGhost, OnPress: func() { onReject(key) }},
 		)
 	}
-	if flow.Stage == "failed" && onRetry != nil {
+	if flow.Stage == "failed" && onRetry != nil && !readOnly() {
 		actions = append(actions,
 			ui.Button{Text: "重试", TestID: "retry-" + key, Variant: ui.ButtonOutline, OnPress: func() { onRetry(key) }},
 		)

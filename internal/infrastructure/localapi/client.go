@@ -80,7 +80,7 @@ func (c *Client) Items(ctx context.Context, itemType, project string) ([]domain.
 	return items, err
 }
 
-// Detail 读取完整详情。
+// Detail 读取完整详情（任务、需求、Bug、禅道待办、用例、测试单）。
 func (c *Client) Detail(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {
 	var detail domain.ItemDetail
 	err := c.post(ctx, "/api/item", itemRequest{Type: string(itemType), ID: id}, &detail)
@@ -94,4 +94,11 @@ func (c *Client) Report(ctx context.Context, itemType domain.ItemType, id, analy
 	}
 	err := c.post(ctx, "/api/report", reportRequest{Type: string(itemType), ID: id, Analysis: analysis, Completion: completion, Result: result}, &response)
 	return response.RunID, err
+}
+
+// MyList 现读「我的」页的一张地盘列表；scope 留空用这类事项的默认范围。
+func (c *Client) MyList(ctx context.Context, itemType, scope string) (MyListResponse, error) {
+	var response MyListResponse
+	err := c.post(ctx, "/api/my-list", myListRequest{Type: itemType, Scope: scope}, &response)
+	return response, err
 }

@@ -79,6 +79,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	agentExePath := core.NewSignal(cx, props.data().Agent.ExePath)
 	agentWindowTitle := core.NewSignal(cx, props.data().Agent.WindowTitle)
 	autoStart := core.NewSignal(cx, props.data().StartupLaunch)
+	readOnlyError := core.NewSignal(cx, "")
 	agentMode := core.NewSignal(cx, modeText(props.data().Agent.Mode))
 	agentSendKey := core.NewSignal(cx, sendKeyText(props.data().Agent.SendKey))
 	// 项目代码路径：禅道项目名 → 本地代码目录。打开设置时按现有映射与当前
@@ -325,6 +326,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		newProjectPath.Set("")
 		validationError.Set("")
 		popupError.Set("")
+		readOnlyError.Set("")
 	})
 
 	return ui.Dialog{
@@ -490,6 +492,40 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 									core.Text{Content: "开机启动", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 									core.Text{Content: "登录 Windows 后自动运行禅道助手（默认开启，关闭一次即记住）", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 								}},
+							},
+						},
+					}),
+					// 只读模式切换后立即生效（不必点保存）：勾选状态读的是工作台数据，
+					// 保存失败时开关自己弹回去。
+					settingsGroup(cx, []core.Node{
+						core.View{
+							Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+							Children: []core.Node{
+								ui.Switch{
+									TestID: "readonly-mode", Label: "只读模式", Checked: func() bool { return props.data().ReadOnly },
+									OnChange: func(on bool) {
+										readOnlyError.Set("")
+										if props.OnReadOnly == nil {
+											readOnlyError.Set("当前版本不支持只读开关")
+											return
+										}
+										props.OnReadOnly(on, func(message string) { readOnlyError.Set(message) })
+									},
+								},
+								core.Text{Content: "只读模式", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+							},
+						},
+						core.Text{TestID: "readonly-mode-hint", ContentFunc: func() string {
+							if props.data().ReadOnly {
+								return "已打开：这个禅道只看不改，不提交禅道操作和备注，CLI 自动处理与写回也不可用。"
+							}
+							return "打开后这个禅道只看不改：不提交禅道操作和备注，CLI 自动处理与写回也不可用。"
+						}, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{Content: "按禅道服务器保存，换账号、重启都生效；切换后立即生效", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Show{
+							When: func() bool { return readOnlyError.Get() != "" },
+							Then: func(cx *core.Scope) core.Node {
+								return settingsError(cx, readOnlyError.Get, "readonly-error")
 							},
 						},
 					}),

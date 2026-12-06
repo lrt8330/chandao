@@ -24,6 +24,7 @@ func singleViewLink(raw string) string {
 func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(string), close func(), actions *itemActionController, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, loadDetail func(domain.Item, func(domain.ItemDetail, string)), loadImage func(string, func([]byte, string)), addComment func(domain.Item, string, []core.File, func(string)), reload *core.Signal[int]) core.Node {
 	detail, loading, errMessage := newDetailState(cx, item, loadDetail, reload)
 	commentOpen := core.NewSignal(cx, false)
+	editor := newCommentEditor(cx)
 	// 详情关掉后，挂在它上面的备注弹窗也一起收起来。
 	cx.Effect(func() {
 		if item().ID == "" && commentOpen.Get() {
@@ -43,11 +44,12 @@ func itemDetailDialog(cx *core.Scope, item func() domain.Item, onOpenURL func(st
 		StyleFunc: func() core.Style { return detailDialogChrome(cx) },
 		Children: []core.Node{
 			detailIdentity(cx, item), detailTitle(item), itemDetailBody(cx, item),
-			detailScroll(cx, detail, loading, errMessage, loadImage),
+			detailScroll(cx, detail, loading, errMessage, loadImage, detailOpeners{item: actions.props.OnOpenItemByID, url: onOpenURL, toaster: actions.toaster}),
 			itemCommentDialog(cx, item, commentOpen, addComment, toaster, actions.bumpReload),
+			editor.dialog(cx, item, detail, actions.props.OnEditItemComment, toaster, actions.bumpReload),
 		},
 		Footer: []core.Node{
-			detailActionRow(cx, item, detail, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, close, core.JustifyEnd),
+			detailActionRow(cx, item, detail, actions, editor, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, close, core.JustifyEnd),
 		},
 	}
 }
@@ -69,6 +71,7 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 		Children: []core.Node{
 			core.Each(selected.Get, domain.Item.Key, func(rowCx *core.Scope, current func() domain.Item, _ func() int) core.Node {
 				commentOpen := core.NewSignal(rowCx, false)
+				editor := newCommentEditor(rowCx)
 				detail, loading, errMessage := newDetailState(rowCx, current, loadDetail, reload)
 				return core.View{
 					TestID: "item-detail",
@@ -80,14 +83,15 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 							ui.IconButton{Icon: lucide.X, Label: "收起详情", Size: 24, IconSize: 13, Tint: colors.Muted, TestID: "close-item-detail", OnPress: close},
 						}},
 						detailTitle(current), detailMetaLine(rowCx, current),
-						detailScroll(rowCx, detail, loading, errMessage, loadImage),
+						detailScroll(rowCx, detail, loading, errMessage, loadImage, detailOpeners{item: actions.props.OnOpenItemByID, url: onOpenURL, toaster: actions.toaster}),
 						// 操作区压一条细线与正文分开，长文滚动时它始终留在栏底。
 						core.View{Style: core.Style{Borders: core.Edges{Top: 1}, Padding: core.Edges{Top: 10}}, StyleFunc: func() core.Style {
 							return core.Style{BorderColor: colors.Border()}
 						}, Children: []core.Node{
-							detailActionRow(rowCx, current, detail, actions, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, nil, core.JustifyStart),
+							detailActionRow(rowCx, current, detail, actions, editor, commentOpen, addComment, onOpenURL, exportItem, dispatchItem, dispatchLabel, toaster, nil, core.JustifyStart),
 						}},
 						itemCommentDialog(rowCx, current, commentOpen, addComment, toaster, actions.bumpReload),
+						editor.dialog(rowCx, current, detail, actions.props.OnEditItemComment, toaster, actions.bumpReload),
 					},
 				}
 			}),
@@ -98,22 +102,29 @@ func itemDetailPane(cx *core.Scope, item func() domain.Item, onOpenURL func(stri
 
 // detailScroll 是可滚动的禅道正文。边缘渐隐铺白卡底色，而不是画布底色，
 // 否则白卡上下会各露出一道偏蓝的带子。
-func detailScroll(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, loadImage func(string, func([]byte, string))) core.Node {
+func detailScroll(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, loadImage func(string, func([]byte, string)), open detailOpeners) core.Node {
 	colors := ui.ColorsOf(cx)
 	return ui.ScrollView{Style: ui.FillRest, EdgeColor: colors.Surface, ContentStyle: core.Style{Gap: 12}, Children: []core.Node{
-		zentaoDetailSections(cx, detail, loading, errorMessage, loadImage),
+		zentaoDetailSections(cx, detail, loading, errorMessage, loadImage, open),
 	}}
 }
 
 // detailActionRow 是详情底部的操作区：禅道操作、备注与链接，放不下时自动
 // 换行。弹窗靠右对齐并在链接前带一个「关闭」；详情栏从左排起，收起按钮在
-// 右上角，所以 close 传 nil。禅道操作按钮按 detail 里的操作栏链接补充。
-func detailActionRow(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail, actions *itemActionController, commentOpen *core.Signal[bool], addComment func(domain.Item, string, []core.File, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
+// 右上角，所以 close 传 nil。禅道操作按钮按 detail 里的操作栏链接补充；
+// editor 是「修改备注」，只在禅道允许修改时出现。
+func detailActionRow(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail, actions *itemActionController, editor *commentEditor, commentOpen *core.Signal[bool], addComment func(domain.Item, string, []core.File, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
 	children := []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item, detail) }),
-		ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
-			Disabled: func() bool { return addComment == nil },
-			OnPress:  func() { commentOpen.Set(true) }},
+		// 只读模式下不给备注入口：运行时也会拒掉，这里直接不显示。
+		core.Show{When: func() bool { return !actions.readOnly() }, Then: func(*core.Scope) core.Node {
+			return ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
+				Disabled: func() bool { return addComment == nil },
+				OnPress:  func() { commentOpen.Set(true) }}
+		}},
+	}
+	if editor != nil {
+		children = append(children, editor.button(actions, detail))
 	}
 	if close != nil {
 		children = append(children, ui.Button{Text: "关闭", TestID: "close-item-detail", Variant: ui.ButtonOutline, OnPress: close})
@@ -258,7 +269,9 @@ func detailField(cx *core.Scope, label string, value func() string, testID strin
 	}}
 }
 
-func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, loadImage func(string, func([]byte, string))) core.Node {
+// zentaoDetailSections 是详情的正文，自上而下：图片、详细描述、分好组的字段
+// 与相关记录（没有分组时是侧栏的整段文字）、附件、历史记录。
+func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loading func() bool, errorMessage func() string, loadImage func(string, func([]byte, string)), open detailOpeners) core.Node {
 	colors := ui.ColorsOf(cx)
 	return core.View{TestID: "item-detail-content", Style: core.Style{Gap: 10}, Children: []core.Node{
 		core.Show{When: loading, Then: func(*core.Scope) core.Node {
@@ -285,15 +298,36 @@ func zentaoDetailSections(cx *core.Scope, detail func() domain.ItemDetail, loadi
 					TestID: "detail-main", Style: core.Style{FontSize: 13, LineHeight: 20}, StyleFunc: ui.Colored(colors.Text)},
 			}}
 		}},
-		core.Show{When: func() bool { return detail().Side != "" }, Then: func(*core.Scope) core.Node {
+		// 22.7 的详情页有分组（基本信息、工时信息、相关记录……）就按组显示；
+		// 旧版页面没有，退回侧栏的整段文字。
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			current := detail()
+			if grouped := detailStructured(cx, current, open); grouped != nil {
+				return grouped
+			}
+			if current.Side == "" {
+				return core.View{}
+			}
 			return core.View{Style: core.Style{Gap: 6, Padding: core.All(10)}, StyleFunc: func() core.Style {
 				return core.Style{Background: colors.Inset(), CornerRadius: 8}
 			}, Children: []core.Node{
 				core.Text{Content: "基本信息", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Muted)},
-				core.Text{ContentFunc: func() string { return detail().Side }, Selectable: core.SelectableOn,
+				core.Text{Content: current.Side, Selectable: core.SelectableOn,
 					TestID: "detail-side", Style: core.Style{FontSize: 12, LineHeight: 18}, StyleFunc: ui.Colored(colors.Text)},
 			}}
-		}},
+		}),
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			if attachments := detail().Attachments; len(attachments) > 0 {
+				return detailAttachmentGroup(cx, attachments, open, loadImage)
+			}
+			return core.View{}
+		}),
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			if history := detail().History; len(history) > 0 {
+				return detailHistoryGroup(cx, history)
+			}
+			return core.View{}
+		}),
 	}}
 }
 

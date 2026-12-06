@@ -97,9 +97,12 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		return "交给桌面智能体"
 	}
 	serverPaged := props.OnLoadPage != nil
-	// filterActive 表示当前有项目或搜索条件；useFullSet 表示这次筛选已经
-	// 拿到全量集，可以跨页统计与翻页。
-	filterActive := func() bool { return browse.project.Get() != "" || browse.query.Get() != "" }
+	// filterActive 表示当前有项目、搜索或「筛选与排序」的条件；useFullSet 表示
+	// 这次筛选已经拿到全量集，可以跨页统计与翻页。筛选和排序只对整份列表
+	// 有意义，所以它们一出现也按需拉全量。
+	filterActive := func() bool {
+		return browse.project.Get() != "" || browse.query.Get() != "" || browse.options.Get().Active()
+	}
 	useFullSet := func() bool { return serverPaged && filterActive() && props.data().AllLoaded }
 	// 「其它」是一个独立范围：本机基线里已不在当前指派中的记录，与「全部
 	// 指派」「本轮变化」互斥。localPaging 表示列表走本地分页（全量筛选或
@@ -113,9 +116,11 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		query, project := browse.query.Get(), browse.project.Get()
 		kind, onlyChanged := filter.Get(), changesOnly.Get()
 		others := othersOnly.Get()
-		// 按页模式下，项目/搜索必须覆盖全部未完成指派，而不是只看已加载
-		// 的那一页；全量集就绪后本地筛选，翻页也走本地。
-		useAll := serverPaged && (project != "" || query != "") && data.AllLoaded
+		options := browse.options.Get()
+		today := time.Now()
+		// 按页模式下，项目/搜索/筛选必须覆盖全部未完成指派，而不是只看已
+		// 加载的那一页；全量集就绪后本地筛选，翻页也走本地。
+		useAll := serverPaged && filterActive() && data.AllLoaded
 		changedKeys := make(map[string]struct{}, len(data.Changes))
 		for _, change := range data.Changes {
 			changedKeys[change.Item.Key()] = struct{}{}
@@ -155,14 +160,18 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 			if project != "" && projectName(item.Project) != project {
 				continue
 			}
+			if !options.matches(item, today) {
+				continue
+			}
 			if (kind == itemFilterAll || string(item.Type) == string(kind)) && matchesLocalQuery(item, query) {
 				visible = append(visible, item)
 			}
 		}
-		// 「其它」也排成列表顺序；projectEntries 会把同一项目的记录收进同一个
-		// 分组头，所以项目按各自最新记录的先后出现。
-		if useAll || others {
-			SortItemsForList(visible)
+		// 「其它」与全量筛选也排成列表顺序；projectEntries 会把同一项目的
+		// 记录收进同一个分组头，所以项目按各自最新记录的先后出现。选了排序
+		// 时不论哪种取数方式都按它排。
+		if useAll || others || options.sort != sortDefault {
+			sortListItems(visible, options.sort)
 		}
 		return visible
 	}, slices.Equal)
@@ -240,6 +249,7 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		othersOnly.Get()
 		browse.query.Get()
 		browse.project.Get()
+		browse.options.Get()
 		page.Set(1)
 	})
 	// 全量集就绪/失效是「切换分页口径」的时刻，只在跳变时处理：
@@ -347,6 +357,20 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	}).Get
 	detailReload := core.NewSignal(cx, 0)
 	actions := newItemActionController(cx, props, selectedItem, toaster, detailReload)
+	// 新建任务、需求、Bug：自己的一个操作表单控制器，不跟着选中事项走。详情里
+	// 的转化入口（转需求、建任务、复制）也从它走。
+	create := newItemCreateController(cx, props, toaster)
+	actions.convert = create.convert
+	// 列表的多选与批量操作：勾的是列表里显示的事项（不含分组头）。
+	batch := newBatchController(cx, props, toaster, func() []domain.Item {
+		var items []domain.Item
+		for _, entry := range listEntries.Get() {
+			if !entry.header && entry.item.ID != "" {
+				items = append(items, entry.item)
+			}
+		}
+		return items
+	})
 	// 按页模式才需要按需拉全量；全量快照模式直接统计已加载事项。
 	var requestAll func()
 	if serverPaged && props.OnLoadAll != nil {
@@ -360,16 +384,20 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 		},
 		Children: []core.Node{
 			settingsDialog(cx, props, settingsOpen),
+			listOptionsDialog(cx, browse),
 			commandDialog(cx, props, panel, settingsOpen, changesOnly, othersOnly, paletteOpen),
 			actions.confirmDialog(cx),
 			actions.formDialog(cx),
+			create.dialog(cx),
+			create.form.formDialog(cx),
+			batch.dialog(cx),
 			browse.overview(cx, props.data, requestAll),
 			WindowFrameGlow(cx),
 			core.Show{
 				When: func() bool { return props.data().NeedsLogin },
 				Then: func(cx *core.Scope) core.Node { return loginShell(cx, props, settingsOpen) },
 				Else: func(cx *core.Scope) core.Node {
-					return workbenchBody(cx, props, kpis.Get, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, othersOnly, settingsOpen, actions, browse, exportItem, dispatchItem, dispatchLabel, focusAgentRunItem, toaster, &listRef, useFullSet, localPaging, otherItems.Get, othersCounts.Get, detailReload, panel)
+					return workbenchBody(cx, props, kpis.Get, listEntries.Get, totalItems, loadPage, page, pageSize, selection, onSelectionChange, selectedKey, filter, changesOnly, othersOnly, settingsOpen, actions, create, batch, browse, exportItem, dispatchItem, dispatchLabel, focusAgentRunItem, toaster, &listRef, useFullSet, localPaging, otherItems.Get, othersCounts.Get, detailReload, panel)
 				},
 			},
 			TopToasts(toaster, "workbench-toasts"),
@@ -488,10 +516,13 @@ type workbenchModel struct {
 	settingsOpen      *core.Signal[bool]
 	pickerOpen        *core.Signal[bool]
 	actions           *itemActionController
-	browse            *localBrowse
-	exportItem        func(domain.Item)
-	dispatchItem      func(domain.Item)
-	dispatchLabel     func() string
+	// create 是列表工具栏上「新建」的两步对话框；batch 是列表的多选与批量操作。
+	create        *itemCreateController
+	batch         *batchController
+	browse        *localBrowse
+	exportItem    func(domain.Item)
+	dispatchItem  func(domain.Item)
+	dispatchLabel func() string
 	// focusAgentRunItem 是智能体页「打开事项确认执行」的出口：内容区回到
 	// 指派列表并定位到那个事项。
 	focusAgentRunItem func(itemKey string)
@@ -515,7 +546,7 @@ type workbenchModel struct {
 	panel         *core.Signal[workbenchPanel]
 }
 
-func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly, othersOnly, settingsOpen *core.Signal[bool], actions *itemActionController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, focusAgentRunItem func(string), toaster *ui.Toaster, listRef *core.Ref, useFullSet, localPaging func() bool, others func() []domain.Item, othersCounts func() othersKpis, reload *core.Signal[int], panel *core.Signal[workbenchPanel]) core.Node {
+func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, entries func() []listEntry, totalItems func() int, loadPage func(int, int), page, pageSize *core.Signal[int], selection *ui.Selection, onSelectionChange func(*ui.Selection), selectedKey *core.Signal[string], filter *core.Signal[itemFilter], changesOnly, othersOnly, settingsOpen *core.Signal[bool], actions *itemActionController, create *itemCreateController, batch *batchController, browse *localBrowse, exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, focusAgentRunItem func(string), toaster *ui.Toaster, listRef *core.Ref, useFullSet, localPaging func() bool, others func() []domain.Item, othersCounts func() othersKpis, reload *core.Signal[int], panel *core.Signal[workbenchPanel]) core.Node {
 	selectedItem := actions.selected
 	closeDetail := func() {
 		selection.Clear()
@@ -532,6 +563,9 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, 
 		case othersOnly.Get():
 			return "本机快照里没有其它记录"
 		case useFullSet():
+			if browse.options.Get().filtered() {
+				return "没有符合筛选条件的未完成记录"
+			}
 			return "没有符合项目/搜索条件的未完成记录"
 		}
 		if loadPage == nil && len(props.data().Items) == 0 || loadPage != nil && totalItems() == 0 {
@@ -573,13 +607,20 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, 
 	model := &workbenchModel{
 		props: props, kpis: kpis, entries: entries, totalItems: totalItems, loadPage: loadPage,
 		page: page, pageSize: pageSize, selection: selection, onSelectionChange: onSelectionChange, selectedKey: selectedKey,
-		filter: filter, changesOnly: changesOnly, othersOnly: othersOnly, settingsOpen: settingsOpen, actions: actions, browse: browse, pickerOpen: projectPickerOpen,
+		filter: filter, changesOnly: changesOnly, othersOnly: othersOnly, settingsOpen: settingsOpen, actions: actions, create: create, batch: batch, browse: browse, pickerOpen: projectPickerOpen,
 		exportItem: exportItem, dispatchItem: dispatchItem, dispatchLabel: dispatchLabel, focusAgentRunItem: focusAgentRunItem, toaster: toaster,
 		listRef: listRef, useFullSet: useFullSet, localPaging: localPaging, others: others, othersCounts: othersCounts,
 		reload: reload, view: view, split: split.Get,
 		sidebarShown: sidebarShown.Get, sidebarPinned: sidebarPinned, detailWidth: detailWidth.Get,
 		emptyMessage: emptyMessage, initialLoad: initialLoad, closeDetail: closeDetail, panel: panel,
 	}
+	// 「其它」是本机基线里已不在当前指派中的记录，状态复核不了：进这个范围就
+	// 离开多选模式。
+	cx.Effect(func() {
+		if othersOnly.Get() {
+			batch.exit()
+		}
+	})
 	sidebar := sidebarModel{
 		props: props, kpis: kpis, browse: browse, changesOnly: changesOnly, othersOnly: othersOnly, settingsOpen: settingsOpen,
 		pickerOpen: projectPickerOpen, panel: panel, others: others,
@@ -677,28 +718,38 @@ type reviewPage struct{ props WorkbenchProps }
 
 func (p reviewPage) Render(cx *core.Scope) core.Node {
 	return reviewBody(cx, p.props.OnLoadReviewItems, ReviewCallbacks{
-		LoadDetail:     p.props.OnLoadItemDetail,
-		LoadImage:      p.props.OnLoadImage,
-		LoadActionForm: p.props.OnLoadItemActionForm,
-		RunAction:      p.props.OnRunItemAction,
-		AddComment:     p.props.OnAddItemComment,
-		DispatchAgent:  p.props.OnDispatchAgent,
-		OpenURL:        p.props.OnOpenURL,
+		LoadDetail:         p.props.OnLoadItemDetail,
+		LoadImage:          p.props.OnLoadImage,
+		LoadActionForm:     p.props.OnLoadItemActionForm,
+		RunAction:          p.props.OnRunItemAction,
+		RunActionWithFiles: p.props.OnRunItemActionWithFiles,
+		AddComment:         p.props.OnAddItemComment,
+		EditComment:        p.props.OnEditItemComment,
+		DispatchAgent:      p.props.OnDispatchAgent,
+		OpenURL:            p.props.OnOpenURL,
+		ReadOnly:           func() bool { return p.props.data().ReadOnly },
 	})
 }
 
-// myDashboardPage 是「我的」：/my 概览与我的任务、研发需求、Bug、我创建的
-// Bug。「我创建的 Bug」页签的详情带禅道操作与备注，走主工作台同一套回调。
+// myDashboardPage 是「我的」：/my 概览与地盘的各张列表（我的任务、研发需求、
+// Bug，按范围切换的我创建的、我解决的、我指派的……，以及禅道待办、用例、测试单）。
+// 详情里的禅道操作与备注走主工作台同一套回调；配了新建的回调时，能新建的那几类
+// 页签上有「新建」，详情里的转化入口（Bug 转需求、转用例）也能用。
 type myDashboardPage struct{ props WorkbenchProps }
 
 func (p myDashboardPage) Render(cx *core.Scope) core.Node {
-	return myDashboardBody(cx, p.props.OnLoadMyDashboard, p.props.OnLoadMyDashboardItems, p.props.OnLoadItemDetail,
-		p.props.OnLoadImage, p.props.OnExportItem, p.props.OnDispatchAgent, p.props.OnOpenURL, myCreatedBugs{
-			LoadItems:      p.props.OnLoadCreatedBugs,
-			LoadActionForm: p.props.OnLoadItemActionForm,
-			RunAction:      p.props.OnRunItemAction,
-			AddComment:     p.props.OnAddItemComment,
-		})
+	return myDashboardBody(cx, p.props.OnLoadMyDashboard, myListViews{
+		Load:               p.props.OnLoadMyListView,
+		LoadActionForm:     p.props.OnLoadItemActionForm,
+		RunAction:          p.props.OnRunItemAction,
+		RunActionWithFiles: p.props.OnRunItemActionWithFiles,
+		AddComment:         p.props.OnAddItemComment,
+		EditComment:        p.props.OnEditItemComment,
+		ReadOnly:           func() bool { return p.props.data().ReadOnly },
+		OnLoadCreateScopes: p.props.OnLoadCreateScopes,
+		OnLoadCreateForm:   p.props.OnLoadCreateForm,
+		OnCreateItem:       p.props.OnCreateItem,
+	}, p.props.OnLoadItemDetail, p.props.OnLoadImage, p.props.OnExportItem, p.props.OnDispatchAgent, p.props.OnOpenURL)
 }
 
 // reportPage 是「报表」：待办跟踪与变化趋势。
@@ -756,6 +807,9 @@ func (m *workbenchModel) scopeSubtitle() string {
 	}
 	if query := m.browse.query.Get(); query != "" {
 		parts = append(parts, "搜索："+query)
+	}
+	if options := m.browse.options.Get(); options.Active() {
+		parts = append(parts, "筛选："+strings.Join(options.describe(), "、"))
 	}
 	if m.loadPage != nil {
 		switch {
@@ -854,8 +908,8 @@ func workbenchSearchRow(cx *core.Scope, m *workbenchModel) core.Node {
 	}}
 }
 
-// workbenchToolbar 是筛选行：类型胶囊、「本轮变化」、已选项目，右侧是
-// 「列表 / 分栏」视图切换（窗口放得下分栏时才出现）。
+// workbenchToolbar 是筛选行：类型胶囊、「本轮变化」、筛选与排序、「新建」、
+// 已选项目，右侧是「列表 / 分栏」视图切换（窗口放得下分栏时才出现）。
 func workbenchToolbar(cx *core.Scope, m *workbenchModel) core.Node {
 	// 「本轮变化」与「其它」是互斥的范围；类型胶囊在哪个范围里都生效。
 	toggle := func() {
@@ -899,6 +953,15 @@ func workbenchToolbar(cx *core.Scope, m *workbenchModel) core.Node {
 		filterChip(cx, "filter-bug", "Bug", typeCount(itemFilterBug), func() bool { return m.filter.Get() == itemFilterBug },
 			func() { m.filter.Set(itemFilterBug) }),
 		filterChip(cx, "changes-only", "本轮变化", func() int { return len(m.props.data().Changes) }, m.changesOnly.Get, toggle),
+		listOptionsChip(cx, m),
+	}
+	// 新建入口：列表正按一种类型筛选时预选那种对象。
+	if m.create.available() {
+		nodes = append(nodes, core.Dynamic(func(cx *core.Scope) core.Node { return m.create.button(m.filter.Get()) }))
+	}
+	// 多选模式：进去后每行前面有勾选框，表头下面是批量栏。
+	if m.batch.available() && !m.othersOnly.Get() {
+		nodes = append(nodes, m.batch.button())
 	}
 	if project := m.browse.project.Get(); project != "" {
 		nodes = append(nodes, projectChip(cx, project, func() {
@@ -1048,7 +1111,7 @@ func workbenchListCard(cx *core.Scope, m *workbenchModel) core.Node {
 func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 	colors := ui.ColorsOf(cx)
 	data := m.props.data
-	entries, filter, changesOnly, browse := m.entries, m.filter, m.changesOnly, m.browse
+	entries, filter, changesOnly, browse, batch := m.entries, m.filter, m.changesOnly, m.browse, m.batch
 	return core.View{
 		TestID: "list-panel",
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
@@ -1062,25 +1125,33 @@ func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 					Background: colors.Inset(), BorderColor: colors.Line(), Borders: core.Edges{Bottom: 1},
 				},
 				Children: []core.Node{
+					// 多选模式下表头第一格是全选框。
+					core.Show{When: batch.active.Get, Then: func(cx *core.Scope) core.Node { return batch.checkAllBox(cx) }},
 					core.Text{Content: "事项", MaxLines: 1, Style: core.Style{FontSize: 12, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Accent)},
 					core.View{Style: core.Style{FlexGrow: 1}},
 					core.Text{Content: "状态 / 更新", MaxLines: 1, Style: core.Style{FontSize: 12, FontWeight: ui.Semibold}, StyleFunc: ui.Colored(colors.Muted)},
 				},
 			},
+			core.Show{When: batch.active.Get, Then: func(cx *core.Scope) core.Node {
+				return core.Dynamic(func(cx *core.Scope) core.Node { return batch.bar(cx) })
+			}},
 			core.Show{When: func() bool { return data().PageLoading }, Then: func(*core.Scope) core.Node {
 				return core.Text{Content: "正在加载分页数据…", TestID: "page-loading", MaxLines: 1,
 					Style:     core.Style{FontSize: 11.5, Padding: core.Edges{Left: 18, Top: 8}},
 					StyleFunc: ui.Colored(colors.Muted)}
 			}},
 			core.Show{When: func() bool {
-				return m.loadPage != nil && (browse.project.Get() != "" || browse.query.Get() != "" || m.othersOnly.Get()) && data().AllError != "" && !data().AllLoading
+				return m.loadPage != nil && (browse.project.Get() != "" || browse.query.Get() != "" || browse.options.Get().Active() || m.othersOnly.Get()) && data().AllError != "" && !data().AllLoading
 			}, Then: func(*core.Scope) core.Node {
 				// 全量集失败后不自动重试（避免反复打服务端），这里给一个明确的
 				// 重试入口。「其它」分不出哪些记录还在指派里，退回列出本机全部
 				// 记录，这里把口径说清楚。
 				note, retry := "全部记录加载失败，项目/搜索仅筛选当前页", "重试完整筛选"
-				if m.othersOnly.Get() {
+				switch {
+				case m.othersOnly.Get():
 					note, retry = "全部未完成指派加载失败，暂时列出本机全部记录（含仍在指派里的）", "重试"
+				case browse.options.Get().Active():
+					note = "全部记录加载失败，筛选与排序只在已加载的这一页上生效"
 				}
 				return core.View{TestID: "full-filter-error", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Wrap: core.Wrap,
 					Padding: core.Symmetric(6, 18)}, Children: []core.Node{
@@ -1114,7 +1185,7 @@ func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 					if m.initialLoad() {
 						return loadingState(cx)
 					}
-					clearFilters := filter.Get() != itemFilterAll || changesOnly.Get() || m.othersOnly.Get() || browse.query.Get() != "" || browse.project.Get() != ""
+					clearFilters := filter.Get() != itemFilterAll || changesOnly.Get() || m.othersOnly.Get() || browse.query.Get() != "" || browse.project.Get() != "" || browse.options.Get().Active()
 					clear := func() {
 						filter.Set(itemFilterAll)
 						changesOnly.Set(false)
@@ -1122,6 +1193,7 @@ func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 						browse.draft.Set("")
 						browse.query.Set("")
 						browse.project.Set("")
+						browse.options.Set(listOptions{})
 					}
 					reference, hasReference := itemReferenceOf(browse.query.Get(), filter.Get())
 					return core.View{TestID: "empty-state", Style: core.Style{Padding: core.All(24), Gap: 10, AlignItems: core.AlignCenter}, Children: []core.Node{
@@ -1153,7 +1225,8 @@ func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 						if entry.item.ID == "" {
 							return core.View{}
 						}
-						return listItemRow(cx, entry.item, filter.Get() == itemFilterAll)
+						lead := core.Show{When: batch.active.Get, Then: func(cx *core.Scope) core.Node { return batch.rowCheck(entry.item) }}
+						return listItemRow(cx, entry.item, filter.Get() == itemFilterAll, lead)
 					})
 				},
 			},
@@ -1166,13 +1239,20 @@ func workbenchListPart(cx *core.Scope, m *workbenchModel) core.Node {
 	}
 }
 
-// listItemRow 是列表里的一条事项：禅道 ID 与标题同一行（ID 在左），状态
-// 徽标与更新时间在下一行；「全部」视图在行尾保留类型标签。
-func listItemRow(cx *core.Scope, item domain.Item, allFilter bool) core.Node {
+// listItemRow 是列表里的一条事项：禅道 ID 与标题同一行（ID 在左），优先级、
+// 截止日期、状态徽标与更新时间在下一行；「全部」视图在行尾保留类型标签。
+// lead 是行首的附加内容（多选模式下的勾选框），可以为空。
+func listItemRow(cx *core.Scope, item domain.Item, allFilter bool, lead core.Node) core.Node {
 	colors := ui.ColorsOf(cx)
 	// 状态为 active 是最常见的默认态，逐行重复没有信息量；其它状态
 	// （doing/wait/closed…）仍保留徽标。
-	meta := make([]core.Node, 0, 2)
+	meta := make([]core.Node, 0, 4)
+	if item.PriorityLabel() != "" {
+		meta = append(meta, listPriorityBadge(cx, item))
+	}
+	if item.Deadline != "" {
+		meta = append(meta, listDeadline(cx, item))
+	}
 	if strings.ToLower(strings.TrimSpace(item.Status)) != "active" {
 		meta = append(meta, statusBadge(cx, func() string { return item.Status }))
 	}
@@ -1190,7 +1270,50 @@ func listItemRow(cx *core.Scope, item domain.Item, allFilter bool) core.Node {
 	if allFilter {
 		children = append(children, typePill(cx, item.Type))
 	}
+	if lead != nil {
+		children = append([]core.Node{lead}, children...)
+	}
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), Cursor: core.CursorPointer}, Children: children}
+}
+
+// listPriorityBadge 是列表行里的优先级：P1、P2 用醒目的颜色，P3、P4 是常规色。
+func listPriorityBadge(cx *core.Scope, item domain.Item) core.Node {
+	ink := ui.ColorsOf(cx).Muted
+	switch item.Pri {
+	case 1:
+		ink = ui.ColorsOf(cx).Danger
+	case 2:
+		ink = ui.ColorsOf(cx).Warn
+	}
+	return core.View{
+		TestID: "item-pri", Label: "优先级 " + item.PriorityLabel(),
+		Style:     core.Style{Padding: core.Edges{Top: 0.5, Bottom: 0.5, Left: 4, Right: 4}, CornerRadius: 4, BorderWidth: 1},
+		StyleFunc: func() core.Style { return core.Style{BorderColor: ink(), Background: ui.Alpha(ink(), 0.08)} },
+		Children: []core.Node{core.Text{Content: item.PriorityLabel(), MaxLines: 1,
+			Style: ui.TypeCaption.Merge(core.Style{FontSize: 10, FontWeight: ui.Semibold}), StyleFunc: ui.Colored(ink)}},
+	}
+}
+
+// listDeadline 是列表行里的截止日期：当年的省掉年份；已延期的标红，一周内
+// 到期的用提醒色。
+func listDeadline(cx *core.Scope, item domain.Item) core.Node {
+	ink := ui.ColorsOf(cx).Muted
+	switch {
+	case item.Overdue(time.Now()):
+		ink = ui.ColorsOf(cx).Danger
+	case item.DueSoon(time.Now()):
+		ink = ui.ColorsOf(cx).Warn
+	}
+	return core.Text{Content: "截止 " + shortDeadline(item.Deadline, time.Now()), TestID: "item-deadline", MaxLines: 1,
+		Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(ink)}
+}
+
+// shortDeadline 把当年的截止日期省成「月-日」，别的年份写全。
+func shortDeadline(deadline string, today time.Time) string {
+	if len(deadline) == len(domain.DateLayout) && strings.HasPrefix(deadline, strconv.Itoa(today.Year())+"-") {
+		return deadline[5:]
+	}
+	return deadline
 }
 
 // workbenchFooter 是内容区底部的状态栏：左侧账号、连接状态与上次刷新，右侧
@@ -1494,6 +1617,8 @@ func statusBadge(cx *core.Scope, status func() string) core.Node {
 			return ui.Badge{TextFunc: status, Variant: ui.BadgeWarn}
 		case "closed", "done", "completed", "cancelled", "resolved", "fixed":
 			return ui.Badge{TextFunc: status, Variant: ui.BadgeSuccess}
+		case "blocked":
+			return ui.Badge{TextFunc: status, Variant: ui.BadgeDanger}
 		}
 		return ui.Badge{TextFunc: status}
 	})
@@ -1706,12 +1831,20 @@ func formatUpdatedAt(value string) string {
 	return value
 }
 
+// itemTypeLabel 是事项类型在界面上的名字。禅道自己的「待办」叫「禅道待办」：
+// 这个应用把指派给我的任务、需求、 Bug 也叫待办（待办列表），两个词要分得开。
 func itemTypeLabel(itemType domain.ItemType) string {
 	switch itemType {
 	case domain.ItemBug:
 		return "Bug"
 	case domain.ItemStory:
 		return "需求"
+	case domain.ItemTodo:
+		return "禅道待办"
+	case domain.ItemTestCase:
+		return "用例"
+	case domain.ItemTestTask:
+		return "测试单"
 	}
 	return "任务"
 }

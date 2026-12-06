@@ -35,17 +35,21 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   字段（解决方案、解决版本、指派给、备注、工时等），在原生表单里改完再
   提交，未改动的字段保持页面默认值；地址优先用详情页操作栏里的链接（禅道
   按权限与状态生成）。不在列表里的事项（消息弹窗点开的、按编号打开的、
-  待我评审的、「我创建的 Bug」里的）同样可以操作
+  待我评审的、「我的」各张列表里的）同样可以操作
+- **新建、转化与批量**：新建任务 / 需求 / Bug / 禅道待办 / 用例；Bug 转需求 /
+  转任务 / 转用例，需求建任务，复制任务 / 需求 / Bug；指派列表里多选后批量
+  指派 / 关闭 / 取消（任务）、指派 / 确认 / 解决 / 关闭（Bug）、指派 / 评审
+  （需求），禅道跳过的原样转述
 - **统一导航**：左侧导航栏点谁，右侧内容区就显示谁。「全部指派 / 本轮变化 /
   其它 / 项目」是指派列表的不同范围；「待我评审」「我的」「报表」「智能体」
   「CLI 流程」「通知」「日志」各是一页，不再弹独立窗口（只剩「设置」和项目
   两个面板还是弹窗）；切走再回来，列表的筛选和选中都还在
 - **待我评审**：列出等我评审的需求，选中后在详情里直接评审，评审完自动移出
   列表
-- **我的**：地盘概览（日期、问候、三类数量与未完成的项目），加上我的任务、
-  研发需求、Bug、我创建的 Bug 与项目。「我创建的 Bug」读禅道「地盘 → 贡献 →
-  Bug」（含已解决、已关闭的），点开后在详情里直接指派、解决、关闭、激活、编辑
-  或写备注
+- **我的**：地盘概览（日期、问候、三类数量与未完成的项目），加上任务、研发
+  需求、Bug、我创建的 Bug、禅道待办、用例、测试单与项目。任务 / 需求 / Bug 按
+  范围切换（指派给我、我创建的、需要我确认的 Bug……），禅道待办有 未完成 /
+  今日 / 本周 / 本月 / 待定，点开后在详情里直接做禅道操作、写备注、新建与转化
 - **备注**：详情里直接写备注，文字按 HTML 写入禅道（换行保留，支持粗体、
   代码、列表、链接），可带附件（单个 ≤ 20 MB、一条最多 10 个）
 - **数据通道**：任务、需求和 Bug 独立探测 REST API。指派分页和轮询优先使用能返回当前账号记录与总数的接口，缺少能力或读取失败的类别使用网页。
@@ -64,7 +68,10 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   正文 + 禅道链接」注入 ZCode / Qoder 客户端窗口；结果经 result.md / 回传 API / 剪贴板导入
   记录到 runs 目录（设计见 docs/plans/2026-11-29-agent-dispatch.md）
 - **MCP 直连**：`禅道助手.exe --mcp` 以 stdio MCP 服务启动，桌面端智能体
-  （ZCode/Qoder 等）可直接调用工具读指派事项/详情、回报结论，无需窗口注入
+  （ZCode/Qoder 等）可直接调用工具读指派事项、「我的」地盘列表、详情并回报
+  结论，无需窗口注入
+- **应用内更新**：托盘菜单「检查更新…」，有新版本时提示更新；发布件每天在
+  后台看一次 GitHub 最新发布
 - **运行基础**：托盘常驻、开机启动（默认开启）、单实例聚焦、应用日志、
   命令面板 `Ctrl+K`、`Ctrl+R` 立即刷新
 
@@ -89,9 +96,21 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
 ```sh
 go test ./...                            # 回归
 go test -race ./internal/...             # 竞态检查（逐包）
-go tool nsgo build -target windows_x64   # 产出 dist\
+go run ./cmd/release -build              # 发布件：带应用内更新，产出 dist\
+                                         # （等同于 go tool nsgo build，私钥见下）
+go run ./cmd/release -verify dist/releases   # 发布前核对 appcast 的哈希与签名
 go tool nsgo dev                         # 开发调试（native 目标 + 热重载）
 ```
+
+发布件（安装包、`.sha256`、`appcast-windows_x64.xml`）在 `dist/releases`，
+连同 `docs/releases/<版本>.md` 写的更新说明一起发到
+[GitHub Releases](https://github.com/lrt8330/chandao/releases)（标签 `v<版本>`），
+应用从那里检查更新。安装包用 `nsgo.yaml` 里 `updates.key` 对应的私钥签名，
+私钥保存在 Windows 凭据管理器（`go run ./cmd/release -init` 生成，目标名
+`dev.chandao.zentaotray/updates-key`），构建时由 `cmd/release` 放进子进程的环境
+变量 `NSGO_UPDATES_KEY`；别的系统或 CI 直接设置这个环境变量。打包更新功能要
+用到的 WinSparkle 第一次构建时从 GitHub 下载（校验 SHA-256 后缓存在
+`%LOCALAPPDATA%\nsgo\downloads`）。发布流程见 docs/features.md 3.13。
 
 安装版日常使用的位置在 `%LOCALAPPDATA%\Programs\禅道助手\`（即
 `%USERPROFILE%\AppData\Local\Programs\禅道助手\`；`%USERPROFILE%` 会解析为当前
@@ -99,8 +118,9 @@ Windows 用户的个人目录，因此不同用户各自安装），**改代码�
 排障一节）：
 
 ```sh
-cp dist/禅道助手-0.1.0-windows_x64/禅道助手.exe \
-   "$LOCALAPPDATA/Programs/禅道助手/禅道助手.exe"
+cp dist/禅道助手-0.2.0-windows_x64/禅道助手.exe \
+   dist/禅道助手-0.2.0-windows_x64/WinSparkle.dll \
+   "$LOCALAPPDATA/Programs/禅道助手/"
 ```
 
 ## 首次使用

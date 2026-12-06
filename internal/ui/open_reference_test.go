@@ -41,7 +41,7 @@ func TestWorkbenchOpensItemByReferenceFromEmptyState(t *testing.T) {
 				formLoads++
 				done(domain.ActionForm{Action: action, Fields: []domain.ActionField{{Name: "comment", Label: "备注", Kind: domain.ActionFieldTextarea}}}, "")
 			},
-			OnRunItemAction: func(domain.Item, string, map[string][]string, string, func(string)) {},
+			OnRunItemAction: func(domain.Item, string, map[string][]string, string, string, func(string)) {},
 		})
 	}, workbenchTestOptions()...)
 
@@ -77,7 +77,6 @@ func TestWorkbenchOpensItemByReferenceFromEmptyState(t *testing.T) {
 	}
 	// 不在列表里的事项同样有操作：按它打开时读到的状态给按钮。
 	app.Find("id:item-action-resolve")
-	app.Find("id:item-action-close")
 	app.Press("id:item-action-resolve")
 	app.Settle()
 	if formLoads != 1 {

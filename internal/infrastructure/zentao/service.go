@@ -39,43 +39,71 @@ var (
 // Service aggregates all assigned task and bug pages into one snapshot.
 type Service struct {
 	client *Client
+	// now 是取「今天」的时钟：数「已延期」要拿截止日期和今天比。测试里换成
+	// 固定的日期。
+	now func() time.Time
 }
 
 // NewService creates a Zentao gateway backed by client.
 func NewService(client *Client) *Service {
-	return &Service{client: client}
+	return &Service{client: client, now: time.Now}
 }
 
 // FetchActionForm 读取操作页的字段清单（下拉选项、备注、工时等），供
 // 界面渲染成原生表单。只读，不提交任何数据。pagePath 是详情页操作栏里
 // 该操作的链接，为空时按「对象-方法-ID」规则拼。
 func (s *Service) FetchActionForm(ctx context.Context, itemType domain.ItemType, id, action, pagePath string) (domain.ActionForm, error) {
+	if isDirectAction(string(itemType), action) {
+		// 请求即执行的操作没有表单页，读它等于替用户点了确认。
+		return domain.ActionForm{}, fmt.Errorf("%w: %s %s", ErrActionExecutesOnOpen, itemType, action)
+	}
 	body, err := s.client.fetchActionPage(ctx, string(itemType), action, id, pagePath)
 	if err != nil {
 		return domain.ActionForm{}, serviceError(err)
 	}
-	fields, err := ParseActionFields(body, string(itemType))
+	form, err := parseActionFormFields(body, string(itemType))
 	if err != nil {
 		return domain.ActionForm{}, serviceError(err)
 	}
-	return domain.ActionForm{Action: action, Fields: fields}, nil
+	form.Action = action
+	return form, nil
 }
 
 // RunItemAction 以当前会话执行一条事项操作（开始/完成/解决/关闭等）：
-// 抓取操作页表单、回填隐藏字段与预填值后原样提交。
+// 抓取操作页表单、回填隐藏字段与预填值后原样提交，相当于点了页面上的主
+// 按钮。
 func (s *Service) RunItemAction(ctx context.Context, itemType domain.ItemType, id, action string) error {
-	return s.runItemAction(ctx, itemType, id, action, nil, "")
+	return s.runItemAction(ctx, itemType, id, action, nil, nil, "", "")
 }
 
 // RunItemActionWithFields 在操作页预填值之上应用用户填写的字段再提交，
 // 等价于在禅道弹窗里改完表单点确定。fields 里值为 nil 的键会从提交
 // 内容里移除（取消勾选/清空多选）。pagePath 同 FetchActionForm；带链接
 // 时即使没有字段也走网页表单，因为链接里的参数只有网页认识。
-func (s *Service) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error {
-	return s.runItemAction(ctx, itemType, id, action, fields, pagePath)
+//
+// submit 是点中的提交按钮（操作表单 Submits 项的 Status，如需求变更的
+// 「保存暂不提交」），空表示主按钮；见 submitStatus。
+func (s *Service) RunItemActionWithFields(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath, submit string) error {
+	return s.runItemAction(ctx, itemType, id, action, fields, nil, pagePath, submit)
 }
 
-func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, pagePath string) error {
+// RunItemActionWithFiles 与 RunItemActionWithFields 相同，另外随表单上传附件
+// （操作页附件栏的 files[]）：与字段在同一个 multipart 表单里提交。
+func (s *Service) RunItemActionWithFiles(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, files []domain.UploadFile, pagePath, submit string) error {
+	return s.runItemAction(ctx, itemType, id, action, fields, files, pagePath, submit)
+}
+
+func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, id, action string, fields map[string][]string, files []domain.UploadFile, pagePath, submit string) error {
+	// 确认研发需求变动、撤销评审、待办的开始 / 完成 / 关闭 / 激活：地址一被请求就
+	// 执行，没有表单可读。
+	if isDirectAction(string(itemType), action) {
+		return s.runDirectAction(ctx, itemType, id, action, pagePath)
+	}
+	// 只读模式不去读操作表单，直接拒绝：读请求发得出去，提交也会在发出前
+	// 被拦下（见 Client.SetReadOnly），这里只是省掉一次读取。
+	if s.client.ReadOnly() {
+		return ErrReadOnly
+	}
 	form, err := s.client.fetchActionForm(ctx, string(itemType), action, id, pagePath)
 	if err != nil {
 		return serviceError(err)
@@ -97,10 +125,106 @@ func (s *Service) runItemAction(ctx context.Context, itemType domain.ItemType, i
 			overrides.Set("resolvedBuild", "trunk")
 		}
 	}
+	status, ok, err := submitStatus(itemType, action, form, overrides, submit)
+	if err != nil {
+		return serviceError(err)
+	}
+	if ok {
+		overrides.Set("status", status)
+	}
+	// 22.7 操作页的备注是 HTML 编辑器：与添加备注一样先转成 HTML，换行才留得住。
+	// 旧版的纯文本备注框按原文提交。
+	if values := overrides["comment"]; len(values) > 0 && !form.plainTextComment {
+		overrides["comment"] = []string{commentHTML(values[0])}
+	}
+	// 任务描述、重现步骤这些富文本字段：填的是纯文字就转成 HTML，带着原有
+	// 内容改的（已经是 HTML）不动。
+	encodeEditors(form, overrides)
+	if len(files) > 0 {
+		if _, err := s.client.SubmitActionWithFiles(ctx, form, overrides, files); err != nil {
+			return serviceError(err)
+		}
+		return nil
+	}
 	if _, err := s.client.SubmitAction(ctx, form, overrides); err != nil {
 		return serviceError(err)
 	}
 	return nil
+}
+
+// ErrActionSubmitUnknown 表示点中的提交按钮不在操作页的表单里（表单在填写
+// 期间变了）。不猜一个按钮提交：两种按钮提交后的状态不同，猜错等于替用户
+// 做了没选的操作。
+var ErrActionSubmitUnknown = errors.New("zentao action form has no such submit button")
+
+// submitStatus 复现禅道页面脚本在提交前对状态字段的改写，返回要写进
+// status 的值；ok 为 false 表示这个表单不涉及。
+//
+// 需求的新建、变更页带两个提交按钮：「保存」data-status=active，「存为草稿 /
+// 保存暂不提交」data-status=draft。点击时页面脚本 clickSubmit 按点中的按钮
+// 和表单里的评审人改写隐藏的 status 再提交：
+//
+//	保存（active）：选了评审人且没勾「不需要评审」→ reviewing，否则 active
+//	保存暂不提交 / 存为草稿（draft）：变更页 → changing
+//
+// 页面预填的 status 是需求当前的状态。不照做、按预填值提交时，禅道认为需求
+// 保持激活并清空评审人——变更之后评审被静默跳过（22.7 实机）。submit 是点中
+// 的按钮在表单 Submits 里的 Status，空表示主按钮。
+func submitStatus(itemType domain.ItemType, action string, form *ActionForm, overrides url.Values, submit string) (string, bool, error) {
+	if itemType != domain.ItemStory || form == nil || len(form.Submits) == 0 {
+		return "", false, nil
+	}
+	button := form.Submits[0].Status
+	if submit != "" {
+		button = ""
+		for _, candidate := range form.Submits {
+			if candidate.Status == submit {
+				button = submit
+			}
+		}
+		if button == "" {
+			return "", false, fmt.Errorf("%w: %q", ErrActionSubmitUnknown, submit)
+		}
+	}
+	if button == "active" && action != "batchcreate" {
+		values, err := actionFormValues(form, overrides)
+		if err != nil {
+			return "", false, err
+		}
+		if reviewerSelected(values) && !needNotReviewChecked(values) {
+			return "reviewing", true, nil
+		}
+		return "active", true, nil
+	}
+	if button == "draft" && (action == "change" || action == "edit" && form.Fields.Get("status") == "changing") {
+		return "changing", true, nil
+	}
+	return button, true, nil
+}
+
+// needNotReviewChecked 判断提交内容里有没有勾「不需要评审」。页面除了勾选框
+// （值为 1）还带一个隐藏的 needNotReview=0：没勾时是 0 或没有这个字段，不能
+// 当成勾了。
+func needNotReviewChecked(values url.Values) bool {
+	for _, value := range values["needNotReview"] {
+		if value == "1" || strings.EqualFold(value, "on") {
+			return true
+		}
+	}
+	return false
+}
+
+// reviewerSelected 判断提交内容里有没有选评审人。禅道按数组读，空串的值
+// （多选控件没选时的占位）不算。
+func reviewerSelected(values url.Values) bool {
+	for _, name := range []string{"reviewer[]", "reviewer"} {
+		for _, value := range values[name] {
+			if strings.TrimSpace(value) != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // myWorkRecPerPage 是「我的」列表每页请求的行数：服务端默认 20 行，按 100 行
@@ -186,6 +310,90 @@ func (s *Service) fetchCreatedBugFirstPage(ctx context.Context, parse assignedPa
 		return nil, serviceError(err)
 	}
 	return parseFirstPage(body, s.client.BaseURL+"my-contribute-bug.html", createdBugLabel, "created-bug", parse)
+}
+
+// FetchMyListView 读取地盘里的一张列表（见 domain.MyListView）：我创建的任务、
+// 我解决的 Bug、我指派的……「需要我确认的 Bug」、禅道待办、用例与测试单，按页
+// 取到 recTotal 为止。
+// 与「我创建的 Bug」一样，这些列表不在指派基线里，调用方要拿它的结果另记一份
+// 基线，详情里的操作才复核得了状态。
+func (s *Service) FetchMyListView(ctx context.Context, view domain.MyListView) ([]domain.Item, error) {
+	if !view.Validate() {
+		return nil, fmt.Errorf("invalid zentao list view %#v", view)
+	}
+	switch {
+	case view.Source == domain.MyListWork && view.BrowseType == "assignedTo":
+		items, err := s.FetchMyWorkItems(ctx, view.Kind)
+		if err != nil || !view.Unconfirmed {
+			return items, err
+		}
+		// 禅道没有「未确认」这种浏览方式：从「指派给我」里筛，分页照旧按整表读。
+		return onlyUnconfirmedBugs(items), nil
+	case view.Source == domain.MyListContribute && view.Kind == domain.ItemBug && view.BrowseType == "openedBy":
+		return s.FetchCreatedBugs(ctx)
+	case view.Source == domain.MyListTodo:
+		// 禅道待办是地盘「待办」栏目的列表，不走「待处理 / 贡献」那两个路由。
+		return s.fetchTodos(ctx, view)
+	}
+	// 其余列表（我创建的任务 / 需求、我解决的、我指派的……）没有单独的首页可以
+	// 退回：带分页参数的路径换不来列表时照常报错，不拿默认浏览方式的首页充数。
+	return s.collectPages(ctx, func(ctx context.Context, pageID, perPage int) (assignedPageResult, error) {
+		return s.fetchPageCandidates(ctx, "list:"+view.Key(), pageID, "my list "+view.Key(),
+			fmt.Sprintf("my-list-%s-%s-%s-p%d", view.Source, view.Kind, view.BrowseType, pageID),
+			s.client.myListViewCandidates(view, pageID, perPage), func(body []byte, pageURL string) ([]domain.Item, error) {
+				return parseMyListPage(body, pageURL, view.Kind, view.Source)
+			})
+	}, "my list "+view.Key(), myWorkRecPerPage, true)
+}
+
+// fetchTodos 读取地盘「待办」里的一张列表：undone 是未完成的（未开始、进行
+// 中），all 是未关闭的（含已完成）。与其它地盘列表一样按页取到 recTotal 为止。
+func (s *Service) fetchTodos(ctx context.Context, view domain.MyListView) ([]domain.Item, error) {
+	return s.collectPages(ctx, func(ctx context.Context, pageID, perPage int) (assignedPageResult, error) {
+		return s.fetchPageCandidates(ctx, "list:"+view.Key(), pageID, "my list "+view.Key(),
+			fmt.Sprintf("my-list-todo-%s-p%d", view.BrowseType, pageID),
+			s.client.myListViewCandidates(view, pageID, perPage), func(body []byte, pageURL string) ([]domain.Item, error) {
+				return ParseMyTodos(body, pageURL)
+			})
+	}, "my list "+view.Key(), myWorkRecPerPage, true)
+}
+
+// onlyUnconfirmedBugs 留下还没确认的 Bug（禅道的 confirmed=0）。
+func onlyUnconfirmedBugs(items []domain.Item) []domain.Item {
+	kept := make([]domain.Item, 0, len(items))
+	for _, item := range items {
+		if item.Unconfirmed {
+			kept = append(kept, item)
+		}
+	}
+	return kept
+}
+
+// parseMyListPage 按类别与栏目解析地盘列表页。「贡献」的列表（我创建的、我完成
+// 的……）里有已完结的事项，照常保留；「待处理」的列表只留未完结的。
+func parseMyListPage(body []byte, pageURL string, kind domain.ItemType, source string) ([]domain.Item, error) {
+	switch kind {
+	// 用例（指派给我评审的、我创建的）与测试单（待我测的、我执行的）在两个
+	// 栏目里是同一种行。
+	case domain.ItemTestCase:
+		return ParseMyTestCases(body, pageURL)
+	case domain.ItemTestTask:
+		return ParseMyTestTasks(body, pageURL)
+	case domain.ItemTodo:
+		return ParseMyTodos(body, pageURL)
+	}
+	if source == domain.MyListContribute {
+		switch kind {
+		case domain.ItemTask:
+			return ParseContributeTasks(body, pageURL)
+		case domain.ItemBug:
+			return ParseMyWorkBugs(body, pageURL)
+		case domain.ItemStory:
+			return ParseContributeStories(body, pageURL)
+		}
+		return nil, fmt.Errorf("invalid list item type %q", kind)
+	}
+	return parseMyWorkPage(body, pageURL, kind)
 }
 
 // parseMyWorkPage 按类别解析「我的」列表页。
@@ -308,6 +516,10 @@ func (s *Service) fetchDashboardBlocks(ctx context.Context, blocks []dashboardBl
 // countMyWork 用三类「我的」列表的实际条数覆盖概览里的数量。22 的欢迎总览
 // 里数字取自度量库，实例没跑定时任务时全是 0，和列表对不上。列表读不到时
 // 保留区块里的数字，列表页签自己会再报错；只有会话失效要照常报出来。
+//
+// 22 的欢迎总览不再有「已延期」：概览没给这个数时，从指派给我的任务与 Bug
+// 里数（见 domain.Item.Overdue）。这两张列表有一张读不到就数不出来，保持
+// 未知，界面显示「—」。
 func (s *Service) countMyWork(ctx context.Context, dashboard domain.MyDashboard) (domain.MyDashboard, error) {
 	counts := []struct {
 		kind  domain.ItemType
@@ -317,15 +529,27 @@ func (s *Service) countMyWork(ctx context.Context, dashboard domain.MyDashboard)
 		{domain.ItemBug, &dashboard.BugCount},
 		{domain.ItemStory, &dashboard.StoryCount},
 	}
+	today, countable, overdue := s.now(), !dashboard.OverdueKnown, 0
 	for _, entry := range counts {
 		items, err := s.FetchMyWorkItems(ctx, entry.kind)
 		if err != nil {
 			if errors.Is(err, ErrSessionExpired) || errors.Is(err, application.ErrSessionExpired) {
 				return domain.MyDashboard{}, err
 			}
+			if entry.kind != domain.ItemStory {
+				countable = false
+			}
 			continue
 		}
 		*entry.count = len(items)
+		for _, item := range items {
+			if item.Overdue(today) {
+				overdue++
+			}
+		}
+	}
+	if countable {
+		dashboard.Overdue, dashboard.OverdueKnown = overdue, true
 	}
 	return dashboard, nil
 }
@@ -648,4 +872,5 @@ var (
 	_ application.ZentaoGateway      = (*Service)(nil)
 	_ application.DetailGateway      = (*Service)(nil)
 	_ application.CreatedBugsGateway = (*Service)(nil)
+	_ application.MyListViewGateway  = (*Service)(nil)
 )

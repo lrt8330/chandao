@@ -119,16 +119,16 @@ func TestTrayMenuReflectsWorkbenchState(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			menu := buildTrayMenu(tc.data, func() {}, func() {}, func(int, bool, int) {}, func() {})
-			if len(menu) != 5 {
-				t.Fatalf("menu has %d items, want 5", len(menu))
+			menu := buildTrayMenu(tc.data, func() {}, func() {}, func(int, bool, int) {}, func() {}, func() {})
+			if len(menu) != 6 {
+				t.Fatalf("menu has %d items, want 6", len(menu))
 			}
-			for i, want := range []string{"打开工作台", "立即刷新", "", "消息弹窗", "退出"} {
+			for i, want := range []string{"打开工作台", "立即刷新", "", "消息弹窗", "检查更新…", "退出"} {
 				if menu[i].Label != want {
 					t.Errorf("menu[%d].Label = %q, want %q", i, menu[i].Label, want)
 				}
 			}
-			if !menu[2].Separator || menu[0].Separator || menu[1].Separator || menu[3].Separator || menu[4].Separator {
+			if !menu[2].Separator || menu[0].Separator || menu[1].Separator || menu[3].Separator || menu[4].Separator || menu[5].Separator {
 				t.Fatal("tray menu separator is not between refresh and notifications")
 			}
 			if got, want := menu[1].Disabled, tc.data.Loading || tc.data.NeedsLogin; got != want {
@@ -137,7 +137,7 @@ func TestTrayMenuReflectsWorkbenchState(t *testing.T) {
 			if !menu[3].Checkable || menu[3].Checked != tc.data.NotificationsEnabled {
 				t.Errorf("notification item checkable/checked = %v/%v, want true/%v", menu[3].Checkable, menu[3].Checked, tc.data.NotificationsEnabled)
 			}
-			for _, i := range []int{0, 1, 3, 4} {
+			for _, i := range []int{0, 1, 3, 4, 5} {
 				if menu[i].OnSelect == nil {
 					t.Errorf("menu[%d] has no action", i)
 				}
@@ -153,20 +153,23 @@ func TestTrayMenuActionsUseCurrentSettings(t *testing.T) {
 			var gotPollSeconds int
 			var gotNotifications bool
 			var gotPopupSeconds int
+			var checked int
 			menu := buildTrayMenu(ui.WorkbenchData{PollSeconds: 75, NotificationsEnabled: enabled, PopupSeconds: 12},
 				func() { opened++ },
 				func() { refreshed++ },
 				func(pollSeconds int, notifications bool, popupSeconds int) {
 					gotPollSeconds, gotNotifications, gotPopupSeconds = pollSeconds, notifications, popupSeconds
 				},
+				func() { checked++ },
 				func() { quit++ },
 			)
 			menu[0].OnSelect()
 			menu[1].OnSelect()
 			menu[3].OnSelect()
 			menu[4].OnSelect()
-			if opened != 1 || refreshed != 1 || quit != 1 {
-				t.Fatalf("open/refresh/quit calls = %d/%d/%d, want 1/1/1", opened, refreshed, quit)
+			menu[5].OnSelect()
+			if opened != 1 || refreshed != 1 || checked != 1 || quit != 1 {
+				t.Fatalf("open/refresh/check/quit calls = %d/%d/%d/%d, want 1/1/1/1", opened, refreshed, checked, quit)
 			}
 			if gotPollSeconds != 75 || gotNotifications == enabled || gotPopupSeconds != 12 {
 				t.Fatalf("settings callback = (%d, %v, %d), want (75, %v, 12)", gotPollSeconds, gotNotifications, gotPopupSeconds, !enabled)
@@ -475,6 +478,11 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 		{name: "cancelled", err: fmt.Errorf("refresh: %w", context.Canceled), want: cancelledMessage},
 		{name: "network", err: errors.New("private transport detail"), want: networkMessage},
 		{name: "unknown", err: errors.New("private implementation detail"), want: networkMessage},
+		{name: "batch unsupported", err: fmt.Errorf("batch review task: %w", zentao.ErrBatchUnsupported), want: batchUnsupportedMessage},
+		{name: "batch channel unsupported", err: application.ErrBatchUnsupported, want: batchUnsupportedMessage},
+		{name: "batch empty", err: application.ErrBatchEmpty, want: batchEmptyMessage},
+		{name: "batch invalid", err: fmt.Errorf("batch assignTo task: %w", zentao.ErrBatchInvalid), want: batchInvalidMessage},
+		{name: "batch skipped without detail", err: fmt.Errorf("batch close bug: %w", zentao.ErrBatchSkipped), want: batchSkippedMessage},
 		{name: "none", want: ""},
 	}
 	for _, tc := range tests {
@@ -483,6 +491,25 @@ func TestUserMessageSanitizesFailures(t *testing.T) {
 				t.Fatalf("userMessage() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// 批量操作的文案：提交前复核出对不上基线的事项时一条都没提交，把这几条都
+// 报出来（界面上的名字）；禅道跳过了一部分按「没有处理全部」转述，不按
+// 「未接受此操作」说，免得用户整批重做。
+func TestBatchMessage(t *testing.T) {
+	stale := &application.BatchStaleError{Keys: []string{"task:28", "bug:108"}, Err: application.ErrItemChanged}
+	if got, want := batchMessage(fmt.Errorf("batch close task: %w", stale)), "任务 28、Bug 108"+batchStaleMessage; got != want {
+		t.Fatalf("batchMessage(stale) = %q, want %q", got, want)
+	}
+	if got := batchMessage(fmt.Errorf("batch close bug: %w", zentao.ErrBatchSkipped)); got != batchSkippedMessage {
+		t.Fatalf("batchMessage(skipped) = %q", got)
+	}
+	if got := batchMessage(fmt.Errorf("batch cancel task: %w", zentao.ErrReadOnly)); got != readOnlyMessage {
+		t.Fatalf("batchMessage(read only) = %q", got)
+	}
+	if got := batchMessage(nil); got != "" {
+		t.Fatalf("batchMessage(nil) = %q", got)
 	}
 }
 

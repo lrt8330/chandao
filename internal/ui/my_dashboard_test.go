@@ -13,22 +13,22 @@ import (
 func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 	summary := domain.MyDashboard{
 		Greeting: "示例用户，中午好！", Date: "2026年11月30日",
-		TaskCount: 1, BugCount: 1, StoryCount: 1, Overdue: "已延期 1",
+		TaskCount: 1, BugCount: 1, StoryCount: 1, Overdue: 1, OverdueKnown: true,
 		Projects: []domain.DashboardProject{{Name: "示例项目", Owner: "负责人", Status: "进行中", People: "16", Consumed: "0h", RemainingStory: 1}},
 	}
-	loadItems := func(kind domain.ItemType, done func([]domain.Item, string)) {
+	loadItems := func(view domain.MyListView, done func([]domain.Item, string)) {
 		items := map[domain.ItemType][]domain.Item{
 			domain.ItemTask:  {{ID: "1", Type: domain.ItemTask, Title: "示例任务", Project: "示例项目", Status: "doing"}},
 			domain.ItemStory: {{ID: "2", Type: domain.ItemStory, Title: "示例需求", Project: "示例项目", Status: "active"}},
 			domain.ItemBug:   {{ID: "3", Type: domain.ItemBug, Title: "示例缺陷", Project: "示例项目", Status: "active"}},
 		}
-		done(items[kind], "")
+		done(items[view.Kind], "")
 	}
 	loadDetail := func(item domain.Item, done func(domain.ItemDetail, string)) {
 		done(domain.ItemDetail{Main: "浏览器同款详细描述", Side: "所属产品 示例项目"}, "")
 	}
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, loadItems, loadDetail, nil, nil, nil, nil, myCreatedBugs{})
+		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) { done(summary, "") }, myListViews{Load: loadItems}, loadDetail, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 
 	app.Find("id:my-dashboard")
@@ -62,15 +62,38 @@ func TestMyDashboardWindowTablesAndTabs(t *testing.T) {
 	}
 }
 
+// 「已延期」数不出来时显示「—」，不拿 0 冒充；数得出来时显示数量，真是 0
+// 才显示 0。
+func TestMyDashboardOverdueTile(t *testing.T) {
+	var summary *core.Signal[*domain.MyDashboard]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		summary = core.NewSignal(cx, &domain.MyDashboard{})
+		return myDashboardWindowSummary(cx, func() domain.MyDashboard { return *summary.Get() }, false, "", func(myDashboardTab) {}, nil)
+	}, workbenchTestOptions()...)
+	if got := app.Find("id:my-overdue-value").Text; got != "—" {
+		t.Fatalf("unknown overdue = %q, want —", got)
+	}
+	app.Post(func() { summary.Set(&domain.MyDashboard{Overdue: 3, OverdueKnown: true}) })
+	app.Settle()
+	if got := app.Find("id:my-overdue-value").Text; got != "3" {
+		t.Fatalf("overdue = %q, want 3", got)
+	}
+	app.Post(func() { summary.Set(&domain.MyDashboard{OverdueKnown: true}) })
+	app.Settle()
+	if got := app.Find("id:my-overdue-value").Text; got != "0" {
+		t.Fatalf("zero overdue = %q, want 0", got)
+	}
+}
+
 func TestMyDashboardIgnoresOlderResponses(t *testing.T) {
 	var summaryDone func(domain.MyDashboard, string)
 	var requests []func([]domain.Item, string)
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return myDashboardBody(cx, func(done func(domain.MyDashboard, string)) {
 			summaryDone = done
-		}, func(_ domain.ItemType, done func([]domain.Item, string)) {
+		}, myListViews{Load: func(_ domain.MyListView, done func([]domain.Item, string)) {
 			requests = append(requests, done)
-		}, nil, nil, nil, nil, nil, myCreatedBugs{})
+		}}, nil, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 	app.Press("id:my-tab-task")
 	app.Press("id:my-tab-bug")
@@ -102,22 +125,22 @@ func TestMyDashboardRetriesAndPagesLocally(t *testing.T) {
 				return
 			}
 			done(domain.MyDashboard{TaskCount: 21}, "")
-		}, func(kind domain.ItemType, done func([]domain.Item, string)) {
+		}, myListViews{Load: func(view domain.MyListView, done func([]domain.Item, string)) {
 			listCalls++
 			if listCalls == 1 {
 				done(nil, "列表读取超时")
 				return
 			}
-			if kind == domain.ItemBug {
+			if view.Kind == domain.ItemBug {
 				done(nil, "")
 				return
 			}
 			var items []domain.Item
 			for i := 1; i <= 21; i++ {
-				items = append(items, domain.Item{ID: fmt.Sprint(i), Type: kind, Title: fmt.Sprintf("任务 %d", i)})
+				items = append(items, domain.Item{ID: fmt.Sprint(i), Type: view.Kind, Title: fmt.Sprintf("任务 %d", i)})
 			}
 			done(items, "")
-		}, nil, nil, nil, nil, nil, myCreatedBugs{})
+		}}, nil, nil, nil, nil, nil)
 	}, workbenchTestOptions()...)
 	app.Find("id:my-summary-error")
 	// 概览读不到：数量卡不显示空数据，但列表照常读——整页不能只剩一条错误。

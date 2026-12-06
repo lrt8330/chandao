@@ -732,7 +732,7 @@ func TestWorkbenchShellShowsSidebarHeaderAndStatus(t *testing.T) {
 		},
 	}, OnRefresh: func() { refreshed = true }}
 	props.OnLoadMyDashboard = func(func(domain.MyDashboard, string)) {}
-	props.OnLoadMyDashboardItems = func(domain.ItemType, func([]domain.Item, string)) {}
+	props.OnLoadMyListView = func(domain.MyListView, func([]domain.Item, string)) {}
 	props.OnLoadLogs = func(func([]LogEntryView, string)) {}
 	app := startWorkbench(t, props)
 

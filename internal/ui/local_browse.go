@@ -17,10 +17,18 @@ type localBrowse struct {
 	draft, query, project *core.Signal[string]
 	projectsOpen          *core.Signal[bool]
 	toaster               *ui.Toaster
+	// options 是列表的筛选与排序（已延期、优先级、截止日期、排序）；optionsOpen
+	// 是它的对话框开着没有。
+	options     *core.Signal[listOptions]
+	optionsOpen *core.Signal[bool]
 }
 
 func newLocalBrowse(cx *core.Scope, toaster *ui.Toaster) *localBrowse {
-	return &localBrowse{core.NewSignal(cx, ""), core.NewSignal(cx, ""), core.NewSignal(cx, ""), core.NewSignal(cx, false), toaster}
+	return &localBrowse{
+		draft: core.NewSignal(cx, ""), query: core.NewSignal(cx, ""), project: core.NewSignal(cx, ""),
+		projectsOpen: core.NewSignal(cx, false), toaster: toaster,
+		options: core.NewSignal(cx, listOptions{}), optionsOpen: core.NewSignal(cx, false),
+	}
 }
 
 func projectName(name string) string {

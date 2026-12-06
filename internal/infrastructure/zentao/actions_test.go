@@ -462,7 +462,8 @@ func TestActionPagePathRejectsMethodsMissingInZentao227(t *testing.T) {
 		{"task", "delete", "108"},
 		{"story", "restart", "108"},
 		{"bug", "review", "108"},
-		{"story", "recall", "108"},
+		{"bug", "recall", "108"},
+		{"task", "confirmStoryChange", "0"},
 		{"user", "start", "108"},
 		{"task", "start", "0"},
 		{"task", "start", "108 OR 1=1"},
@@ -490,13 +491,19 @@ func TestActionPageFromLinkAcceptsServerBuiltLinks(t *testing.T) {
 		{"story", "review", "2340", "story-review-2340-product-requirement.html", "story-review-2340-product-requirement.html"},
 		{"story", "close", "2340", "story-close-2340--story.html", "story-close-2340--story.html"},
 		{"story", "close", "2340", "story-close-2340.html", "story-close-2340.html"},
-		{"task", "assignTo", "108", "/biz/index.php?m=task&f=assignTo&execution=57&taskID=108", "index.php?execution=57&f=assignTo&m=task&taskID=108"},
-		{"task", "start", "108", "index.php?m=task&f=start&taskID=108&zentaosid=secret", "index.php?f=start&m=task&taskID=108"},
+		// 普通版按位置绑定参数：查询串保持链接里原来的顺序，只把 m 写到最前、
+		// 去掉会话参数。需求的评审是「需求编号、来源、需求类型」，排序会把 from
+		// 的值当成需求编号。
+		{"task", "assignTo", "108", "/biz/index.php?m=task&f=assignTo&execution=57&taskID=108", "index.php?m=task&f=assignTo&execution=57&taskID=108"},
+		{"task", "start", "108", "index.php?m=task&f=start&taskID=108&zentaosid=secret", "index.php?m=task&f=start&taskID=108"},
+		{"story", "review", "2340", "index.php?m=story&f=review&storyID=2340&from=my&storyType=story", "index.php?m=story&f=review&storyID=2340&from=my&storyType=story"},
+		{"story", "assignTo", "2340", "index.php?m=story&f=assignTo&storyID=2340&kanbanGroup=default&from=&storyType=story", "index.php?m=story&f=assignTo&storyID=2340&kanbanGroup=default&from=&storyType=story"},
+		{"story", "edit", "2340", "index.php?m=story&f=edit&storyID=2340&kanbanGroup=default&storyType=story", "index.php?m=story&f=edit&storyID=2340&kanbanGroup=default&storyType=story"},
 		// 别名：企业版的「确认 Bug」是 confirmBug，旧版的记录工时是 recordEstimate。
 		// 请求仍用链接里原来的方法名，那个服务器只认它自己的叫法。
 		{"bug", "confirm", "109", "/biz/bug-confirmBug-109.html?onlybody=yes", "bug-confirmBug-109.html"},
 		{"task", "recordWorkhour", "108", "task-recordEstimate-108.html", "task-recordEstimate-108.html"},
-		{"bug", "confirm", "109", "index.php?m=bug&f=confirmBug&bugID=109", "index.php?bugID=109&f=confirmBug&m=bug"},
+		{"bug", "confirm", "109", "index.php?m=bug&f=confirmBug&bugID=109", "index.php?m=bug&f=confirmBug&bugID=109"},
 	} {
 		got, err := client.ActionPageFromLink(tc.object, tc.action, tc.id, tc.link)
 		if err != nil || got != tc.want {

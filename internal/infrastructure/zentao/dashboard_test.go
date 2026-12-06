@@ -54,8 +54,8 @@ func TestParseMyDashboardSummaryAndProjects(t *testing.T) {
 	if dashboard.TaskCount != 1 || dashboard.BugCount != 0 || dashboard.StoryCount != 2 {
 		t.Fatalf("counts = %#v", dashboard)
 	}
-	if dashboard.Overdue != "已延期 1" {
-		t.Fatalf("overdue = %q", dashboard.Overdue)
+	if dashboard.Overdue != 1 || !dashboard.OverdueKnown {
+		t.Fatalf("overdue = %d, known = %v", dashboard.Overdue, dashboard.OverdueKnown)
 	}
 	if len(dashboard.Projects) != 1 {
 		t.Fatalf("projects = %#v", dashboard.Projects)
@@ -71,6 +71,30 @@ func TestParseMyDashboardSummaryAndProjects(t *testing.T) {
 func TestParseMyDashboardRejectsUnrelatedPage(t *testing.T) {
 	if _, err := ParseMyDashboard([]byte(`<html><body><main>首页</main></body></html>`)); err == nil {
 		t.Fatal("unrelated page parsed as dashboard")
+	}
+}
+
+// 旧版欢迎总览的「已延期 N」只在 N 大于 0 时才显示，任务、Bug 各一条：数量
+// 相加；一条都没有就是 0（已知），不是数不出来。
+func TestParseMyDashboardSumsDelayedLabels(t *testing.T) {
+	page := strings.Replace(inlineDashboardPage, `<div class='tile-amount'>0</div>`,
+		`<div class='tile-amount'>2</div><div class='tile-info'><span class='label label-danger label-outline'>已延期 3</span></div>`, 1)
+	dashboard, err := ParseMyDashboard([]byte(page))
+	if err != nil {
+		t.Fatalf("ParseMyDashboard: %v", err)
+	}
+	if dashboard.Overdue != 4 || !dashboard.OverdueKnown || dashboard.BugCount != 2 {
+		t.Fatalf("overdue = %d, known = %v, bugs = %d, want task 1 + bug 3 = 4", dashboard.Overdue, dashboard.OverdueKnown, dashboard.BugCount)
+	}
+
+	page = strings.Replace(inlineDashboardPage,
+		`<div class='tile-info'><span class='label label-danger label-outline'>已延期 1</span></div>`, "", 1)
+	dashboard, err = ParseMyDashboard([]byte(page))
+	if err != nil {
+		t.Fatalf("ParseMyDashboard: %v", err)
+	}
+	if dashboard.Overdue != 0 || !dashboard.OverdueKnown {
+		t.Fatalf("overdue = %d, known = %v, want a known 0 when the page shows no label", dashboard.Overdue, dashboard.OverdueKnown)
 	}
 }
 

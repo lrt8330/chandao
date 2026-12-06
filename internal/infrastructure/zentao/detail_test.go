@@ -168,7 +168,9 @@ func TestParseItemDetailCollectsActionLinks(t *testing.T) {
 			},
 		},
 		{
-			name:     "普通版查询串，参数按名字传",
+			// 普通版按位置绑定参数，查询串保持页面里原来的顺序（禅道自己把编号放在
+			// m、f 之后）。
+			name:     "普通版查询串，保持原来的顺序",
 			itemType: domain.ItemTask,
 			id:       "108",
 			body: `<div id="mainContent"><div class="detail-main"><div class="article">正文</div>
@@ -178,12 +180,33 @@ func TestParseItemDetailCollectsActionLinks(t *testing.T) {
 			</div></div>`,
 			pageURL: "https://zentao.example/biz/index.php?m=task&f=view&taskID=108",
 			want: map[string]string{
-				"assignTo": "index.php?execution=57&f=assignTo&m=task&taskID=108",
-				"start":    "index.php?f=start&m=task&taskID=108",
+				"assignTo": "index.php?m=task&f=assignTo&execution=57&taskID=108",
+				"start":    "index.php?m=task&f=start&taskID=108",
 			},
 		},
 		{
-			name:     "需求的评审带来源与需求类型，撤回不是表单不收",
+			// 22.7 普通版详情页里需求的操作链接：需求编号之后是来源、看板分组、
+			// 需求类型。实机核对过，顺序打乱后评审页报「暂时没有研发需求」。
+			name:     "普通版需求的操作链接，编号后面跟着来源与需求类型",
+			itemType: domain.ItemStory,
+			id:       "2340",
+			body: `<div id="mainContent"><div class="detail-main"><div class="article">正文</div>
+			<a href="/biz/index.php?m=story&amp;f=review&amp;storyID=2340&amp;from=my&amp;storyType=story">评审</a>
+			<a href="/biz/index.php?m=story&amp;f=assignTo&amp;storyID=2340&amp;kanbanGroup=default&amp;from=&amp;storyType=story">指派</a>
+			<a href="/biz/index.php?m=story&amp;f=close&amp;storyID=2340&amp;from=&amp;storyType=story">关闭</a>
+			<a href="/biz/index.php?m=story&amp;f=recall&amp;storyID=2340&amp;from=view&amp;confirm=no&amp;storyType=story">撤回</a>
+			</div></div>`,
+			pageURL: "https://zentao.example/biz/index.php?m=story&f=view&storyID=2340&storyType=story",
+			want: map[string]string{
+				"review":   "index.php?m=story&f=review&storyID=2340&from=my&storyType=story",
+				"assignTo": "index.php?m=story&f=assignTo&storyID=2340&kanbanGroup=default&from=&storyType=story",
+				"close":    "index.php?m=story&f=close&storyID=2340&from=&storyType=story",
+				// 撤销评审是请求即执行的链接：原样收下，执行时再把 confirm 换成 yes。
+				"recall": "index.php?m=story&f=recall&storyID=2340&from=view&confirm=no&storyType=story",
+			},
+		},
+		{
+			name:     "需求的评审带来源与需求类型，撤销评审也收",
 			itemType: domain.ItemStory,
 			id:       "2340",
 			body: `<div id="mainContent"><div class="detail-main"><div class="article">正文</div>
@@ -197,6 +220,7 @@ func TestParseItemDetailCollectsActionLinks(t *testing.T) {
 				"review":   "story-review-2340-product-requirement.html",
 				"assignTo": "story-assignTo-2340-default--requirement.html",
 				"close":    "story-close-2340--requirement.html",
+				"recall":   "story-recall-2340-view-no-requirement.html",
 			},
 		},
 	} {
@@ -269,12 +293,15 @@ func TestParseItemDetailReadsTitleStatusAndURL(t *testing.T) {
 	}
 }
 
-// 事项不存在或没有权限时，禅道 22.7 的 view() 不渲染页面，只回一段 JSON
-// 提示。按「找不到」报，不能混进「页面结构变了」的解析失败。
+// 事项不存在或没有权限时，禅道 22.7 的 view() 不渲染页面：或回一段 JSON
+// 提示，或只回一句 alert 脚本加跳转（开源版 22.7 实机）。按「找不到」报，
+// 不能混进「页面结构变了」的解析失败。
 func TestServiceFetchItemDetailReportsMissingItem(t *testing.T) {
 	for _, reply := range []string{
 		`{"result":"success","load":{"alert":"访问的对象不存在","locate":"\/qa\/index.html"}}`,
 		`{"result":"fail","message":"你无权访问该执行","locate":"\/execution\/all.html"}`,
+		"<html><meta charset='utf-8'/><style>body{background:white}</style><script>window.alert('抱歉，您访问的对象不存在！')\n</script>\n" +
+			"<html><meta charset='utf-8'/><style>body{background:white}</style><script>self.location='/biz/index.php?m=execution&f=all';\n</script>\n",
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, reply)

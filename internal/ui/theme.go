@@ -11,7 +11,8 @@ import (
 // 侧栏与卡面、松绿主操作与胶囊、深松色标题卡。
 // 参考应用跟随系统外观；这里的窗口金线、消息弹窗都按浅色绘制，因此把浅色
 // 调色板同时应用到 Light 和 Dark 外观，应用不随系统深色模式变黑。
-// 事项类型（任务 / Bug / 需求）另有各自的识别色，与主色无关。
+// 事项类型（任务 / Bug / 需求，以及「我的」页里的禅道待办 / 用例 / 测试单）另有
+// 各自的识别色，与主色无关。
 const (
 	pageCanvas   = 0xF3F5F1
 	surfaceWhite = 0xFFFFFF
@@ -45,6 +46,17 @@ const (
 	storyInk      = 0x24675C
 	storySoftFill = 0xE5F3ED
 	storySoftLine = 0xA2C9BB
+	// 禅道待办用藕紫、用例用赭黄、测试单用青蓝，与前三类（任务蓝、Bug 红棕、
+	// 需求松绿）都分得开，饱和度压到同一档。
+	todoInk          = 0x6A4E9E
+	todoSoftFill     = 0xF2EDF9
+	todoSoftLine     = 0xD2C3E6
+	caseInk          = 0x8A5A12
+	caseSoftFill     = 0xFBF2DF
+	caseSoftLine     = 0xE3CFA2
+	testtaskInk      = 0x2F6788
+	testtaskSoftFill = 0xE8F1F7
+	testtaskSoftLine = 0xB4CEDF
 
 	// champagneLine 是「尊贵」描边用的香槟金：比纯金灰一点，压在白卡上不刺眼。
 	champagneLine = 0xDCC49A
@@ -62,6 +74,12 @@ func itemTone(kind domain.ItemType) chipTone {
 		return chipTone{storySoftFill, storySoftLine, storyInk}
 	case domain.ItemBug:
 		return chipTone{bugSoftFill, bugSoftLine, bugInk}
+	case domain.ItemTodo:
+		return chipTone{todoSoftFill, todoSoftLine, todoInk}
+	case domain.ItemTestCase:
+		return chipTone{caseSoftFill, caseSoftLine, caseInk}
+	case domain.ItemTestTask:
+		return chipTone{testtaskSoftFill, testtaskSoftLine, testtaskInk}
 	default:
 		return chipTone{taskSoftFill, taskSoftLine, taskInk}
 	}

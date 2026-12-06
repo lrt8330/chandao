@@ -21,6 +21,7 @@ import (
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
 	"chandao/zentaotray/internal/infrastructure/applock"
 	"chandao/zentaotray/internal/infrastructure/applog"
+	"chandao/zentaotray/internal/infrastructure/desktopshortcut"
 	"chandao/zentaotray/internal/infrastructure/localapi"
 	"chandao/zentaotray/internal/infrastructure/security"
 	"chandao/zentaotray/internal/infrastructure/zentao"
@@ -900,7 +901,28 @@ func (r *workbenchRuntime) start() {
 	}
 	go r.watchShowSignal()
 	go r.ensureAutoStart()
+	go r.ensureDesktopShortcut()
 	go r.loadSavedCredentials()
+}
+
+// ensureDesktopShortcut 落实「安装后桌面有图标」：安装版启动时发现桌面没有
+// 「禅道助手」就补建一个（安装程序静默安装时一律不建）。用户手动删过的不再建。
+func (r *workbenchRuntime) ensureDesktopShortcut() {
+	defer r.guardPanic("桌面图标")
+	exe, err := os.Executable()
+	if err != nil {
+		r.log.Errorf("桌面图标检查失败: %v", err)
+		return
+	}
+	result, err := desktopshortcut.Ensure(desktopshortcut.Options{DataDir: r.dataDir, ExePath: exe, Name: trayTooltip})
+	switch {
+	case err != nil:
+		r.log.Errorf("桌面图标检查失败: %v", err)
+	case result == desktopshortcut.ResultCreated:
+		r.log.Infof("桌面图标已创建")
+	case result == desktopshortcut.ResultRepaired:
+		r.log.Infof("桌面图标已改为指向当前程序")
+	}
 }
 
 // watchShowSignal 监听二次启动留下的聚焦信号：把已有窗口带到前台。

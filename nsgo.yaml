@@ -1,6 +1,6 @@
 name: 禅道助手
 id: dev.chandao.zentaotray
-version: 0.2.0
+version: 0.2.1
 
 icon:
   windows: assets/IconWindows.png

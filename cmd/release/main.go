@@ -13,7 +13,7 @@
 //	go run ./cmd/release -verify dist/releases/appcast-windows_x64.xml
 //	                               发布前核对：appcast 里每个安装包的 SHA-256 与
 //	                               EdDSA 签名都对得上，签名的公钥就是 updates.key
-//	go run ./cmd/release -build -- -release-notes docs/releases/0.2.0.md
+//	go run ./cmd/release -build -- -release-notes docs/releases/0.2.1.md
 //	                               带着 NSGO_UPDATES_KEY 运行 go tool nsgo build，
 //	                               -- 之后是它的参数
 //

@@ -28,7 +28,7 @@ func New(dir string) *mcp.Server {
 		Name:        "zentao-assistant",
 		Title:       "禅道助手",
 		Description: "读取禅道指派事项与「我的」地盘列表，把处理结论登记回禅道助手",
-		Version:     "0.2.0",
+		Version:     "0.2.1",
 	}, nil)
 
 	mcp.AddTool(server, &mcp.Tool{

@@ -72,6 +72,8 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   结论，无需窗口注入
 - **应用内更新**：托盘菜单「检查更新…」，有新版本时提示更新；发布件每天在
   后台看一次 GitHub 最新发布
+- **桌面图标**：安装后桌面有「禅道助手」图标。安装程序静默安装时不建，应用
+  第一次启动时补上；手动删掉后不再自动出现
 - **运行基础**：托盘常驻、开机启动（默认开启）、单实例聚焦、应用日志、
   命令面板 `Ctrl+K`、`Ctrl+R` 立即刷新
 
@@ -118,8 +120,8 @@ Windows 用户的个人目录，因此不同用户各自安装），**改代码�
 排障一节）：
 
 ```sh
-cp dist/禅道助手-0.2.0-windows_x64/禅道助手.exe \
-   dist/禅道助手-0.2.0-windows_x64/WinSparkle.dll \
+cp dist/禅道助手-0.2.1-windows_x64/禅道助手.exe \
+   dist/禅道助手-0.2.1-windows_x64/WinSparkle.dll \
    "$LOCALAPPDATA/Programs/禅道助手/"
 ```
 
@@ -156,12 +158,13 @@ cp dist/禅道助手-0.2.0-windows_x64/禅道助手.exe \
 ## MCP 直连
 
 GUI 运行时会在 `127.0.0.1` 随机端口启动本机 API，并把地址与随机 token
-写入数据目录 `localapi.json`。`--mcp` 子进程读取该文件，向智能体提供三个
+写入数据目录 `localapi.json`。`--mcp` 子进程读取该文件，向智能体提供四个
 工具（不持有禅道凭据）：
 
 | 工具 | 作用 |
 |---|---|
 | `zentao_list_assigned` | 列出指派事项，可按 `type`（task/bug/story）或 `project` 过滤 |
+| `zentao_list_my_items` | 现读「我的」地盘列表：按 `type` + `scope` 读某一类事项的某一份（我创建的任务、需要我确认的 Bug、未完成的禅道待办……） |
 | `zentao_get_item` | 读取完整详情（正文、侧栏、历史、附件清单） |
 | `zentao_report_result` | 把结论登记为运行记录（来源 mcp），可在应用内查看并写回禅道备注 |
 
@@ -197,6 +200,7 @@ Windows 下为 `%APPDATA%\dev.chandao.zentaotray\`（NSGo `cx.DataDir()`）：
 | `localapi.json` | MCP 子进程发现文件，GUI 退出时删除 |
 | `app.lock` / `show.signal` | 单实例锁的持有者 PID（仅供排障）与二次启动聚焦信号 |
 | `autostart.optout` | 用户明确关闭过开机启动的标记 |
+| `desktop-shortcut.created` | 桌面图标建过的标记（图标被删后不再自动建） |
 
 ## 代码结构
 
@@ -207,12 +211,13 @@ internal/application/          控制器：轮询、增量/对账、操作、详
 internal/infrastructure/zentao/          禅道客户端与解析、REST API 适配、通道网关
 internal/infrastructure/agentdispatch/   桌面智能体调度（项目目录、prompt、注入、回传、runs）
 internal/infrastructure/localapi/        GUI 本机 HTTP API（MCP 子进程通道）
-internal/mcpserver/                      --mcp stdio MCP 服务（三个工具）
+internal/mcpserver/                      --mcp stdio MCP 服务（四个工具）
 internal/infrastructure/notifyhistory/   SQLite 通知历史与报表快照
 internal/infrastructure/storage/         state.json 快照仓库
 internal/infrastructure/security/        凭据管理器适配
 internal/infrastructure/applock/         单实例锁
 internal/infrastructure/applog/          应用日志
+internal/infrastructure/desktopshortcut/ 安装版的桌面图标（Windows）
 internal/ui/                   工作台、详情、待我评审 / 我的 / 报表 / 智能体 / CLI 流程 / 通知 / 日志页面、弹窗、命令面板、设置
 cmd/zentaoctl/                 禅道实机校验工具
 projects/                      智能体项目目录（模板 / 对照表 / 各项目上下文）

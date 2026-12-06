@@ -25,6 +25,7 @@ internal/infrastructure/storage/      state.json 快照仓库
 internal/infrastructure/security/     凭据管理器适配
 internal/infrastructure/applock/      单实例锁
 internal/infrastructure/applog/       应用日志
+internal/infrastructure/desktopshortcut 安装版的桌面图标（Windows，COM 写 .lnk）
 cmd/zentaoctl/                        实机校验工具（-api 只读探测 API 能力）
 projects/                             智能体项目目录：模板、项目对照表、各项目上下文
 ```
@@ -324,6 +325,24 @@ projects/                             智能体项目目录：模板、项目对
   Run key）；界面显示系统实际生效状态（被策略/启动应用禁用时显示关）
 - 启动时落实默认值：无 opt-out 标记 → 自动注册
 
+### 3.8.1 桌面图标
+
+- 安装后桌面有「禅道助手」图标。NSGo 的安装程序只在交互安装勾选
+  「Create a desktop shortcut」时才建桌面图标，静默安装（`install.ps1`、
+  应用内更新的 `/S /RELAUNCH`、手工 `/S`）一律不建，也没有配置项；所以由
+  应用启动时自己补（`runtime.start` → `ensureDesktopShortcut` →
+  `desktopshortcut.Ensure`）
+- 规则：程序目录里有安装程序留下的 `Uninstall.exe` 才算安装版，开发调试与
+  测试进程不动桌面。桌面没有图标就建一个指向当前程序（工作目录是程序目录、
+  图标取程序自带，与安装程序建的一致，卸载时一并删掉），并在数据目录写
+  `desktop-shortcut.created`；图标已在且指向正确就不动；图标还指着上一次的
+  安装位置（重装到了别的目录）就改指过来。桌面目录问资源管理器
+  （`SHGetFolderPathW`），不拼 `%USERPROFILE%\Desktop`（桌面可能被重定向到
+  别的盘）
+- 用户删过就不再建：标记在、图标不在就是不想要。想找回：运行安装程序并
+  勾选桌面图标，或者手动建。标记与 `autostart.optout` 一样放在数据目录顶层、
+  卸载不清，所以卸载后保留数据目录重装，也不会自动再建
+
 ### 3.9 MCP 直连（`--mcp`）
 
 - GUI 进程启动时在 127.0.0.1 随机端口起本地 API（每次启动随机 token，
@@ -370,6 +389,7 @@ server.txt                         当前禅道服务地址
 localapi.json                      MCP 子进程发现文件（GUI 退出删除）
 app.lock / show.signal             单实例锁持有者 PID（诊断）/ 二次启动聚焦信号
 autostart.optout                   用户关闭过开机启动的标记
+desktop-shortcut.created            桌面图标建过的标记（图标被删后不再自动建）
 logs/app.log(.1)                   应用日志（2 MiB 轮转一代）
 profiles/<实例地址哈希>/<账号哈希>/state.json     快照与设置
 profiles/<实例地址哈希>/<账号哈希>/notify.db     通知历史与报表
@@ -428,6 +448,11 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
   GUI 子系统，版本资源 0.2.0；随包的 `WinSparkle.dll` 与官方 0.9.4 x64 版逐
   字节一致；程序里编进了 appcast 文件名、公钥和发布地址；用临时数据目录启动
   过一次（不登录禅道）：进程稳定，`WinSparkle.dll` 已加载。
+- **2026-12-06 核对**（0.2.1）：`-verify` 通过；静默覆盖安装后桌面上没有图标，
+  启动一次后 2 秒内出现 `禅道助手.lnk`，目标、工作目录、图标都是安装目录里的
+  程序，数据目录写了标记，日志记「桌面图标已创建」。这次启动用的是真实配置，
+  设置里开着的「CLI 自动处理」跟着自动跑了一条（3.12）：做这类验证先用临时
+  数据目录。
 
 ## 4. 核心数据模型（`domain`）
 
@@ -453,18 +478,20 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 我的:   OnLoadMyListView → runtime.loadMyListView → Gateway.FetchMyListView → Controller.SetListBaseline
 新建:   OnCreateItem → Controller.CreateItem → Gateway.CreateItem（读禅道新建页，按 JSON 视图提交）
 MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI /api/items|item|report
+桌面图标: runtime.start → ensureDesktopShortcut → desktopshortcut.Ensure（非安装版跳过；COM 写 .lnk）
 ```
 
 ## 6. 测试地图
 
 | 包 | 覆盖 |
 |---|---|
-| 根包 | 窗口/托盘装配（含「检查更新…」）、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射、「我创建的 Bug」基线登记、本机 API 读「我的」列表时的基线登记 |
+| 根包 | 窗口/托盘装配（含「检查更新…」）、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射、「我创建的 Bug」基线登记、本机 API 读「我的」列表时的基线登记、桌面图标检查不动非安装版（`desktopshortcut_runtime_test.go`） |
 | application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体设置校验/事件回调、评审与各张列表的额外基线、新建、批量 |
 | infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、备注 HTML 与附件、附件下载、22.7 端点、地盘概览、「我创建的 Bug」列表（分页、回退首页、会话失效）；禅道待办 / 用例 / 测试单的列表（含按用例合并）、详情与状态推断、操作地址与请求即执行、只读判断、新建待办 / 用例、Bug 转用例、评审表单（`other_objects_test.go`） |
 | cmd/release | 构建命令只把私钥放进环境变量、先用环境变量再去凭据管理器、appcast 核对（哈希 / 签名 / 公钥 / 安装包在不在） |
 | infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键 |
 | infrastructure/localapi | Bearer 鉴权、items/detail/report/my-list（默认范围、非法范围连同合法名字一起拒绝）、发现文件与错误 |
+| infrastructure/desktopshortcut | 用真实的 COM 在临时目录里跑：新建、保留、改指新的安装位置、认领安装程序建的图标、尊重用户删除（含换了安装位置之后）、非安装版跳过、参数校验、桌面目录存在（`desktop_windows_test.go`） |
 | mcpserver | 四个工具的输入校验与本地 API 调用（内存传输端到端） |
 | ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / CLI 流程 / 通知 / 日志页面与导航切换、按编号打开、「我的」页的范围切换、各页签带操作的详情与新建、禅道待办 / 用例 / 测试单页签与 Bug 转用例（`other_objects_test.go`）、标题卡动效插画 |
 
@@ -508,6 +535,8 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
     测试单、用例的操作只认详情页给出的链接（权限因组而异）；「指派给我」的
     用例按用例合并；私人事务的标记只有列表行里有。三类都没有批量操作，
     企业版的地址未实测。
+13. 桌面图标（3.8.1）只在 Windows 安装版上建；卸载后保留数据目录重装，已删掉的
+    图标不会自动再建（分不清是用户删的还是卸载删的）。
 
 ### 3.12 CLI 自动处理（实验，`autoflow` + `agentcli`）
 

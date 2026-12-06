@@ -124,9 +124,9 @@ func (s Snapshot) Validate() error {
 	return nil
 }
 
-// CLISettings 是「CLI 自动处理」的配置：发现待办后调用桌面智能体的命令行
-// 版本执行、审核，通过后写回禅道。默认关闭，只有 AutoProjects 里的项目才
-// 跳过方案审核全自动跑。
+// CLISettings 是「处理流程」用到的 CLI 配置：梳理与执行交给桌面智能体的
+// 命令行版本，方案要人批准、结果要人确认，之后才由人决定写不写回禅道。
+// 默认关闭；打开后事项详情页才有「生成修复方案」入口。
 type CLISettings struct {
 	Enabled bool   `json:"enabled"`
 	Client  string `json:"client"` // "" 未配置 / workbuddy / zcode / qoder
@@ -136,14 +136,12 @@ type CLISettings struct {
 	Model    string   `json:"model"`
 	Thinking string   `json:"thinking"`
 	Context  string   `json:"context"`
-	// ReviewModel 是审核那一步用的模型，留空与 Model 相同。
-	ReviewModel    string   `json:"reviewModel,omitempty"`
-	TimeoutMinutes int      `json:"timeoutMinutes"`
-	MaxRetries     int      `json:"maxRetries"`
-	AutoProjects   []string `json:"autoProjects,omitempty"`
+	// ReviewModel 是独立审核那一步用的模型，留空与 Model 相同。
+	ReviewModel    string `json:"reviewModel,omitempty"`
+	TimeoutMinutes int    `json:"timeoutMinutes"`
 }
 
-// Validate 检查 CLI 配置；未启用且未配置时不校验其余字段。
+// Validate 检查 CLI 配置。
 func (c CLISettings) Validate() error {
 	switch c.Client {
 	case "", "workbuddy", "zcode", "qoder":
@@ -153,38 +151,15 @@ func (c CLISettings) Validate() error {
 	if c.TimeoutMinutes < 0 || c.TimeoutMinutes > 240 {
 		return fmt.Errorf("CLI 超时必须是 0 到 240 分钟，收到 %d", c.TimeoutMinutes)
 	}
-	if c.MaxRetries < 0 || c.MaxRetries > 5 {
-		return fmt.Errorf("审核重做次数必须是 0 到 5，收到 %d", c.MaxRetries)
-	}
 	return nil
 }
 
-// Normalized 返回补齐默认值的副本：超时默认 30 分钟、重做默认 2 次。
+// Normalized 返回补齐默认值的副本：超时默认 30 分钟。
 func (c CLISettings) Normalized() CLISettings {
 	if c.TimeoutMinutes <= 0 {
 		c.TimeoutMinutes = 30
 	}
-	if c.MaxRetries < 0 {
-		c.MaxRetries = 0
-	}
-	if c.MaxRetries == 0 {
-		c.MaxRetries = 2
-	}
 	return c
-}
-
-// AutoProject 判断某个禅道项目是否允许跳过方案审核、全自动执行。
-func (c CLISettings) AutoProject(project string) bool {
-	project = strings.TrimSpace(project)
-	if project == "" {
-		return false
-	}
-	for _, name := range c.AutoProjects {
-		if strings.EqualFold(strings.TrimSpace(name), project) {
-			return true
-		}
-	}
-	return false
 }
 
 // SidebarSettings 是左侧导航栏的个性化设置。Projects 是用户在「选择显示的

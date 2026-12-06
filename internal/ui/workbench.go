@@ -361,6 +361,8 @@ func Workbench(cx *core.Scope, props WorkbenchProps) core.Node {
 	// 的转化入口（转需求、建任务、复制）也从它走。
 	create := newItemCreateController(cx, props, toaster)
 	actions.convert = create.convert
+	// 详情里发起处理流程后，内容区切到「处理流程」页。
+	actions.showFlows = func() { panel.Set(panelFlows) }
 	// 列表的多选与批量操作：勾的是列表里显示的事项（不含分组头）。
 	batch := newBatchController(cx, props, toaster, func() []domain.Item {
 		var items []domain.Item
@@ -425,18 +427,18 @@ const (
 
 // workbenchPanel 是右侧内容区当前显示的那一页。左侧导航栏是统一的路由：
 // 「全部指派 / 本轮变化 / 其它 / 项目」都是指派列表的不同范围，其余各页
-// （待我评审、我的、报表、智能体、CLI 流程、通知、日志）各有自己的内容。
+// （待我评审、我的、报表、智能体、处理流程、通知、日志）各有自己的内容。
 type workbenchPanel string
 
 const (
-	panelList     workbenchPanel = "list"
-	panelReview   workbenchPanel = "review"
-	panelMine     workbenchPanel = "mine"
-	panelReport   workbenchPanel = "report"
-	panelAgents   workbenchPanel = "agents"
-	panelCLIFlows workbenchPanel = "cli-flows"
-	panelNotify   workbenchPanel = "notify"
-	panelLogs     workbenchPanel = "logs"
+	panelList   workbenchPanel = "list"
+	panelReview workbenchPanel = "review"
+	panelMine   workbenchPanel = "mine"
+	panelReport workbenchPanel = "report"
+	panelAgents workbenchPanel = "agents"
+	panelFlows  workbenchPanel = "cli-flows"
+	panelNotify workbenchPanel = "notify"
+	panelLogs   workbenchPanel = "logs"
 )
 
 const (
@@ -644,7 +646,7 @@ func workbenchBody(cx *core.Scope, props WorkbenchProps, kpis func() kpiCounts, 
 }
 
 // workbenchContent 是右侧内容区：顶上是错误横幅，下面按左侧导航选中的那一页
-// 显示——指派列表、待我评审、我的、报表、智能体、CLI 流程、通知或日志；
+// 显示——指派列表、待我评审、我的、报表、智能体、处理流程、通知或日志；
 // 「选择显示的项目」面板盖在上面。
 func workbenchContent(cx *core.Scope, m *workbenchModel) core.Node {
 	return core.View{
@@ -678,8 +680,8 @@ func workbenchContent(cx *core.Scope, m *workbenchModel) core.Node {
 					return reportPage{props: m.props}
 				case panelAgents:
 					return agentRunsPage{props: m.props, toaster: m.toaster, onFocusItem: m.focusAgentRunItem}
-				case panelCLIFlows:
-					return cliFlowsPage{props: m.props}
+				case panelFlows:
+					return flowsPage{props: m.props, toaster: m.toaster}
 				case panelNotify:
 					return notifyHistoryPage{props: m.props}
 				case panelLogs:

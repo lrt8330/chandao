@@ -42,6 +42,9 @@ type Spec struct {
 	Executable string
 	// Args 是默认参数模板，支持的占位符见 Expand 的说明。
 	Args []string
+	// ReadOnlyArgs 是只读调用时追加在参数末尾的开关（见 Options.ReadOnly）；
+	// CLI 没有只读模式时为空。
+	ReadOnlyArgs []string
 	// ModelHint 等只用于界面提示，不参与执行。
 	ModelHint    string
 	ThinkingHint string
@@ -67,6 +70,12 @@ func Specs() []Spec {
 			ModelHint:    "如 provider/model，留空用 CLI 默认",
 			ThinkingHint: "如 low / medium / high / xhigh / max，留空用 CLI 默认",
 			ContextHint:  "ZCode CLI 不支持上下文参数，留空",
+			// 只读用 --mode build：无界面（-p）模式下没有审批通道，改文件的工具
+			// 和会改动东西的命令一律被 CLI 自己拒绝（实测 sed -i、git commit、
+			// gofmt -w、go test 都跑不了），只读命令（git log、grep、读文件）
+			// 照常可用。0.17.0 的 -p 模式不接受 --help 里列出的 plan（报
+			// "Unsupported --mode value: plan"），而 --mode 的默认值是 yolo。
+			ReadOnlyArgs: []string{"--mode", "build"},
 		},
 		{
 			Kind: KindQoder, Label: "Qoder CLI", Executable: "qoder",
@@ -96,6 +105,9 @@ type Options struct {
 	Thinking string
 	Context  string
 	Timeout  time.Duration
+	// ReadOnly 表示这次调用只读不改：CLI 自己有只读模式时用 Spec.ReadOnlyArgs
+	// 打开它。调用方仍要在调用后核对工作目录没有改动。
+	ReadOnly bool
 }
 
 // Result 是一次 CLI 调用的结果，失败时也返回（便于界面展示命令与输出）。
@@ -112,6 +124,9 @@ type Runner struct {
 	// NewCommand 默认 exec.CommandContext。
 	NewCommand func(ctx context.Context, name string, args ...string) *exec.Cmd
 }
+
+// lookPath 是 exec.LookPath；测试里替换，免得结果取决于本机装了哪些 CLI。
+var lookPath = exec.LookPath
 
 func (r Runner) command(ctx context.Context, name string, args ...string) *exec.Cmd {
 	if r.NewCommand != nil {
@@ -179,6 +194,13 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	if exe == "" {
 		return Result{}, errors.New("未配置 CLI 可执行文件")
 	}
+	// 只写了名字（zcode）时先找出它的完整路径：Windows 上 npm 装的 CLI 是
+	// .cmd 垫片，交给 cmd.exe 转手会把多行的提示词拆坏，认出垫片才能直接起 node。
+	if !filepath.IsAbs(exe) {
+		if resolved, err := lookPath(exe); err == nil {
+			exe = resolved
+		}
+	}
 	promptFile, err := writePromptFile(prompt)
 	if err != nil {
 		return Result{}, err
@@ -195,6 +217,9 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	})
 	if err != nil {
 		return Result{}, err
+	}
+	if opts.ReadOnly {
+		args = append(args, spec.ReadOnlyArgs...)
 	}
 
 	timeout := opts.Timeout
@@ -240,9 +265,9 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	}
 	if runErr != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
-			return result, fmt.Errorf("CLI 超时（%s）：%s", timeout, tail(result.Stderr))
+			return result, fmt.Errorf("CLI 超时（%s）：%s", timeout, failureSummary(result.Stdout, result.Stderr))
 		}
-		return result, fmt.Errorf("CLI 执行失败（退出码 %d）：%s", result.ExitCode, tail(result.Stderr))
+		return result, fmt.Errorf("CLI 执行失败（退出码 %d）：%s", result.ExitCode, failureSummary(result.Stdout, result.Stderr))
 	}
 	return result, nil
 }
@@ -331,18 +356,66 @@ func writePromptFile(prompt string) (string, error) {
 	return file.Name(), nil
 }
 
-// tail 取错误输出的末尾，错误信息里不塞整段日志。
-func tail(value string) string {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return "无输出"
+// errorLine 匹配 CLI 输出里像一行错误的话：Error: … / error: … / TypeError … /
+// APICallError …，名字里带 Error 的也算。调用前先滤掉堆栈帧（见 failureSummary）。
+var errorLine = regexp.MustCompile(`(?i)(^|\s)[\w.:-]*(error|exception|failed|fatal|错误|失败)(\b|：|:)`)
+
+// stackFrame 匹配 JS 堆栈的一帧（"    at fn (file:1:2)"），里面常有
+// handleFetchError 这样的名字，不是错误本身。
+var stackFrame = regexp.MustCompile(`^at\s`)
+
+// failureSummary 从 CLI 的输出里挑出失败原因，错误信息里不塞整段日志。
+//
+// 取「第一行错误」而不是末尾几行：CLI 失败时常在标准错误里刷一大段堆栈
+// （对象都印成 [Object]），末尾看不出原因，开头那行才是「连不上模型」
+// 「参数不对」这类能照着处理的话。最后一行如果还是另一句错误（多数 CLI
+// 把结论放在最后），一并带上。一行里连续的空白压成一个空格。
+func failureSummary(stdout, stderr string) string {
+	var cause, conclusion, seen string
+	for _, line := range outputLines(stderr) {
+		seen = line
+		if stackFrame.MatchString(line) || !errorLine.MatchString(line) {
+			continue
+		}
+		if cause == "" {
+			cause = line
+		}
+		conclusion = line
 	}
-	const limit = 400
-	runes := []rune(value)
-	if len(runes) > limit {
-		return "…" + string(runes[len(runes)-limit:])
+	if cause == "" {
+		if seen == "" {
+			for _, line := range outputLines(stdout) {
+				seen = line
+			}
+		}
+		if seen == "" {
+			return "无输出"
+		}
+		return clipLine(seen, 300)
 	}
-	return value
+	if conclusion != cause && !strings.Contains(conclusion, cause) {
+		return clipLine(cause, 300) + "；" + clipLine(conclusion, 300)
+	}
+	return clipLine(cause, 300)
+}
+
+// outputLines 按行切开输出，去掉空行，把一行里连续的空白压成一个空格。
+func outputLines(value string) []string {
+	var lines []string
+	for _, line := range strings.Split(value, "\n") {
+		if line = strings.Join(strings.Fields(line), " "); line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+func clipLine(line string, limit int) string {
+	runes := []rune(line)
+	if len(runes) <= limit {
+		return line
+	}
+	return string(runes[:limit]) + "…"
 }
 
 // limitedBuffer 是有上限的输出缓冲：超过上限后继续丢弃，但保留已写入内容。

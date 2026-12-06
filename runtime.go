@@ -19,6 +19,7 @@ import (
 	"chandao/zentaotray/internal/domain"
 	"chandao/zentaotray/internal/infrastructure/agentcli"
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
+	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"chandao/zentaotray/internal/infrastructure/applock"
 	"chandao/zentaotray/internal/infrastructure/applog"
 	"chandao/zentaotray/internal/infrastructure/desktopshortcut"
@@ -42,9 +43,16 @@ type workbenchRuntime struct {
 	// openedItems 是本次会话里按编号打开的事项，详情页每读一次就更新其中的
 	// 标题与状态：界面据此给出操作按钮，控制器据此复核提交。
 	openedItems *core.Signal[*[]domain.Item]
-	// cliFlows 保存 CLI 自动处理的记录与单并发状态。
-	cliFlows   *cliFlowState
-	showWindow func()
+	// flows 保存处理流程的记录与单并发状态。
+	flows *flowState
+	// flowReminded 记已经提醒过的待办（见 remindFlowCandidates），只在 flowLoop
+	// 的协程里读写。
+	flowReminded map[string]bool
+	// 下面三项是处理流程的依赖，测试里替换；留空用真实的。
+	flowCli           agentflow.Runner
+	flowVerifyCommand agentflow.CommandRunner
+	flowFetchDetail   func(item domain.Item) (domain.ItemDetail, error)
+	showWindow        func()
 	// viewSession selects which account's history the workbench mounts. It is
 	// written only from the UI goroutine.
 	viewSession *core.Signal[*accountSession]
@@ -96,7 +104,7 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		selectedKey: selectedKey,
 		focusedItem: core.NewSignal[domain.Item](cx, domain.Item{}),
 		openedItems: core.NewSignal(cx, &[]domain.Item{}),
-		cliFlows:    &cliFlowState{},
+		flows:       &flowState{},
 		showWindow:  showWindow,
 		viewSession: core.NewSignal[*accountSession](cx, nil),
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
@@ -109,8 +117,8 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		cancel:      cancel,
 		agent:       agentdispatch.NewService(),
 	}
-	r.loadCLIFlows()
-	go r.cliLoop(ctx)
+	r.loadFlows()
+	go r.flowLoop(ctx)
 	// Windows 11 的窗口边框由 DWM 画，应用主题改不到；这里直接改成流动的香槟金。
 	// 减弱动效的设置在界面线程里读：Untracked 会动当前运行时的依赖记录，
 	// 放到别的协程上就和界面线程抢了。
@@ -334,6 +342,8 @@ func (r *workbenchRuntime) submitItemAction(item domain.Item, action string, fie
 				done(userMessage(err))
 				return
 			}
+			// 这条事项的处理流程若停在「写回待定」，把这次操作记进它的写回记录。
+			r.noteItemWriteback(item, agentflow.Writeback{Kind: agentflow.WritebackStatus, Summary: "已执行：" + writebackActionLabel(action)})
 			r.refresh()
 			done("")
 		})
@@ -564,6 +574,7 @@ func (r *workbenchRuntime) addItemComment(item domain.Item, comment string, file
 				done(userMessage(err))
 				return
 			}
+			r.noteItemWriteback(item, agentflow.Writeback{Kind: agentflow.WritebackComment, Summary: "已在详情页写备注"})
 			r.refresh()
 			done("")
 		})
@@ -1262,9 +1273,9 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 				next.Loading = true
 			}
 			r.data.Set(next)
-			// 启动时 loadCLIFlows 先于账号会话建立，activate 会整体重置
-			// WorkbenchData；这里把已加载的 CLI 处理记录重新推回界面。
-			r.publishCLIFlows()
+			// 启动时 loadFlows 先于账号会话建立，activate 会整体重置
+			// WorkbenchData；这里把已加载的处理流程记录重新推回界面。
+			r.publishFlows()
 			r.viewSession.Set(s)
 			// 上次退出时尚未确认的提醒在这里补弹，点击或关闭后才从快照清除。
 			if changes := s.controller.PendingNotifications(application.PendingNotificationMaxAge); len(changes) > 0 && next.NotificationsEnabled {
@@ -1484,7 +1495,7 @@ func (r *workbenchRuntime) setReadOnly(readOnly bool, done func(errorMessage str
 	}()
 }
 
-// updateCLISettings 保存「CLI 自动处理」配置。
+// updateCLISettings 保存「处理流程」的 CLI 配置。
 func (r *workbenchRuntime) updateCLISettings(cli application.CLISettings) {
 	go func() {
 		r.opMu.Lock()

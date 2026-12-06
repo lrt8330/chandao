@@ -9,6 +9,7 @@ import (
 
 	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -2234,43 +2235,48 @@ func TestSettingsSendKeyOption(t *testing.T) {
 	}
 }
 
-// 导航栏「处理」分组里的「CLI 流程」带着待批数量，点下去右侧内容区换成
-// CLI 自动处理页，待审方案与批准按钮都在页面上。
-func TestSidebarOpensCLIFlowsPage(t *testing.T) {
+// 导航栏「处理」分组里的「处理流程」带着等人数，点下去右侧内容区换成处理
+// 流程页：方案确认面板与批准按钮都在页面上，没人点就不会往下走。
+func TestSidebarOpensFlowsPage(t *testing.T) {
 	initial := WorkbenchData{
 		Connected: true, NeedsLogin: false, Account: "alice",
 		Items: []domain.Item{{ID: "312130", Type: domain.ItemBug, Title: "复杂 Bug", Project: "p", Status: "active"}},
-		CLIFlows: []CLIFlowView{{
-			ItemKey: "bug:312130", Title: "复杂 Bug", Project: "p",
-			Stage: "plan_review", StageLabel: "待审方案", Complexity: "complex",
-			Plan: "1. 新增 parser 2. 补测试",
+		Flows: []agentflow.Record{{
+			ID: "20261206-100000", ItemKey: "bug:312130", ItemType: "bug", ItemID: "312130", Title: "复杂 Bug", Project: "p",
+			Stage: agentflow.StagePlanReview, UpdatedAt: time.Now(),
+			Report: agentflow.Report{Sections: map[string]string{"方案": "1. 新增 parser 2. 补测试", "验收标准": "- 测试通过"}},
 		}},
 	}
+	var approved string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		data := core.NewSignalFunc(cx, initial, nil)
 		return Workbench(cx, WorkbenchProps{
-			DataFunc:         data.Get,
-			OnStartCLIFlow:   func(domain.Item) {},
-			OnApproveCLIFlow: func(string) {},
-			OnRejectCLIFlow:  func(string) {},
+			DataFunc: data.Get,
+			Flow: FlowHandlers{
+				Start:   func(domain.Item, func(string)) {},
+				Approve: func(key string, _ agentflow.Plan, done func(string)) { approved = key; done("") },
+			},
 		})
 	}, workbenchTestOptions()...)
 
-	// 待批数量在行内最后一个文本。
-	cli := app.Find("id:nav-cli-flows")
-	if got := cli.Children[len(cli.Children)-1].Text; got != "1" {
-		t.Fatalf("CLI 流程 pending count = %q, want 1", got)
+	// 等人数在行内最后一个文本。
+	nav := app.Find("id:nav-flows")
+	if got := nav.Children[len(nav.Children)-1].Text; got != "1" {
+		t.Fatalf("处理流程 waiting count = %q, want 1", got)
 	}
-	app.Press("id:nav-cli-flows")
+	app.Press("id:nav-flows")
 	app.Settle()
-	app.Find("id:cli-flows")
-	app.Find("text:待审方案")
-	app.Find("text:方案：1. 新增 parser 2. 补测试")
-	app.Find("id:approve-bug:312130")
-	if !app.Find("id:nav-cli-flows").Props.Selected {
-		t.Fatal("「CLI 流程」is not marked selected on its page")
+	app.Find("id:flows")
+	app.Find("id:flow-plan")
+	app.Find("id:flow-approve")
+	if !app.Find("id:nav-flows").Props.Selected {
+		t.Fatal("「处理流程」is not marked selected on its page")
 	}
-	if app.Exists("id:workbench-list") || app.Exists("id:close-cli-flows") {
-		t.Fatal("the CLI flows page must replace the list and have no close button")
+	if app.Exists("id:workbench-list") {
+		t.Fatal("the flows page must replace the list")
+	}
+	// 没人点批准之前，运行时不会收到任何动作。
+	if approved != "" {
+		t.Fatal("the flow advanced without a click")
 	}
 }

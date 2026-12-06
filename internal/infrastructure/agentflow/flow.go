@@ -1,0 +1,1093 @@
+package agentflow
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentcli"
+	"chandao/zentaotray/internal/infrastructure/gitrepo"
+)
+
+// Stage 是流程所处阶段。
+type Stage string
+
+const (
+	StageInvestigating  Stage = "investigating"   // 梳理中
+	StagePlanReview     Stage = "plan_review"     // 方案待确认（等人）
+	StageBaseline       Stage = "baseline"        // 基线验证中
+	StageBaselineFailed Stage = "baseline_failed" // 基线验证未通过（等人）
+	StageExecuting      Stage = "executing"       // 执行中
+	StageVerifying      Stage = "verifying"       // 整体验证中
+	StageExecFailed     Stage = "exec_failed"     // 执行失败（等人）
+	StageResultReview   Stage = "result_review"   // 结果待确认（等人）
+	StageWriteback      Stage = "writeback"       // 写回待定（等人）
+	StageArchived       Stage = "archived"        // 已归档
+	StageRejected       Stage = "rejected"        // 方案已驳回
+	StageAbandoned      Stage = "abandoned"       // 已放弃
+)
+
+// Waiting 报告这个阶段是不是在等人。
+func (s Stage) Waiting() bool {
+	switch s {
+	case StagePlanReview, StageBaselineFailed, StageExecFailed, StageResultReview, StageWriteback:
+		return true
+	}
+	return false
+}
+
+// Finished 报告流程是不是已经停下，不会再推进。
+func (s Stage) Finished() bool {
+	switch s {
+	case StageArchived, StageRejected, StageAbandoned:
+		return true
+	}
+	return false
+}
+
+// Busy 报告工具是不是正在推进。
+func (s Stage) Busy() bool {
+	switch s {
+	case StageInvestigating, StageBaseline, StageExecuting, StageVerifying:
+		return true
+	}
+	return false
+}
+
+// Label 是阶段在界面上的叫法。
+func (s Stage) Label() string {
+	switch s {
+	case StageInvestigating:
+		return "梳理中"
+	case StagePlanReview:
+		return "方案待确认"
+	case StageBaseline:
+		return "基线验证中"
+	case StageBaselineFailed:
+		return "基线验证未通过"
+	case StageExecuting:
+		return "执行中"
+	case StageVerifying:
+		return "整体验证中"
+	case StageExecFailed:
+		return "执行失败"
+	case StageResultReview:
+		return "结果待确认"
+	case StageWriteback:
+		return "写回待定"
+	case StageArchived:
+		return "已归档"
+	case StageRejected:
+		return "方案已驳回"
+	case StageAbandoned:
+		return "已放弃"
+	}
+	return string(s)
+}
+
+var (
+	// ErrWrongStage 表示这个动作在当前阶段做不了。
+	ErrWrongStage = errors.New("流程当前不在这个阶段")
+	// ErrLimit 表示重查、重试或重做的次数已用完。
+	ErrLimit = errors.New("已达到次数上限")
+)
+
+const (
+	// maxOutputInRecord 是写进 flow.json 的输出末尾长度；全文另存。
+	maxOutputInRecord = 6000
+	// maxPatchBytes 是存盘的差异上限。
+	maxPatchBytes = 8 << 20
+	// maxVerifyBytes 是读进内存的验证输出上限。
+	maxVerifyBytes = 8 << 20
+)
+
+// 失败发生的位置（Record.FailedAt），也是重试回到的位置。
+const (
+	// FailedAtInvestigate：梳理这一步没走完。
+	FailedAtInvestigate = "investigate"
+	// FailedAtExecute：执行这一步没走完。
+	FailedAtExecute = "execute"
+	// FailedAtVerify：整体验证没跑完。
+	FailedAtVerify = "verify"
+)
+
+// QA 是「需要你确认」里的一问一答。
+type QA struct {
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}
+
+// Plan 是人批准的方案。
+type Plan struct {
+	// Text 是方案正文（人可以改过）。
+	Text string `json:"text"`
+	// Acceptance 是验收标准，每条一行。
+	Acceptance []string `json:"acceptance"`
+	// Constraints 是人追加的约束。
+	Constraints string `json:"constraints,omitempty"`
+	// ProtectedPaths 是人在方案里追加的不许改动的路径，和项目配置里的一起
+	// 机械检查。
+	ProtectedPaths []string `json:"protectedPaths,omitempty"`
+	// Answers 是人对「需要你确认」各条的回答。
+	Answers []QA `json:"answers,omitempty"`
+}
+
+// Normalized 去掉空白与空条目。
+func (p Plan) Normalized() Plan {
+	p.Text = strings.TrimSpace(p.Text)
+	p.Constraints = strings.TrimSpace(p.Constraints)
+	p.Acceptance = cleanLines(p.Acceptance)
+	p.ProtectedPaths = normalizePaths(p.ProtectedPaths)
+	var answers []QA
+	for _, qa := range p.Answers {
+		qa.Question, qa.Answer = strings.TrimSpace(qa.Question), strings.TrimSpace(qa.Answer)
+		if qa.Question != "" {
+			answers = append(answers, qa)
+		}
+	}
+	p.Answers = answers
+	return p
+}
+
+// Validate 要求有方案正文和至少一条验收标准。
+func (p Plan) Validate() error {
+	if p.Text == "" {
+		return errors.New("方案正文是空的")
+	}
+	if len(p.Acceptance) == 0 {
+		return errors.New("至少要留一条验收标准")
+	}
+	return nil
+}
+
+func cleanLines(lines []string) []string {
+	var kept []string
+	for _, line := range lines {
+		if line = strings.TrimSpace(line); line != "" {
+			kept = append(kept, line)
+		}
+	}
+	return kept
+}
+
+// RunResult 是一次验证命令的结果。
+type RunResult struct {
+	Command  string `json:"command"`
+	OK       bool   `json:"ok"`
+	ExitCode int    `json:"exitCode"`
+	// Output 是输出的末尾；全文在 File 里。
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated,omitempty"`
+	// Err 是超时或没能启动时的说明。
+	Err             string    `json:"err,omitempty"`
+	DurationSeconds int       `json:"durationSeconds"`
+	At              time.Time `json:"at"`
+	File            string    `json:"file"`
+}
+
+// Step 是一次 CLI 调用（梳理、执行、重试、重做）的记录。
+type Step struct {
+	Seq     int    `json:"seq"`
+	Name    string `json:"name"`
+	Label   string `json:"label"`
+	Command string `json:"command,omitempty"`
+	// Output 是输出的末尾；全文、提示词、命令各自存在 steps/ 下。
+	Output    string `json:"output,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+	ExitCode  int    `json:"exitCode"`
+	// Err 是这次调用没跑完的原因。
+	Err string `json:"err,omitempty"`
+	// From、To 是这一步前后的快照编号，差异就从它们之间算。
+	From      string           `json:"from,omitempty"`
+	To        string           `json:"to,omitempty"`
+	Changes   []gitrepo.Change `json:"changes,omitempty"`
+	PatchFile string           `json:"patchFile,omitempty"`
+	// Protected 是这一步碰到的不允许改动的路径。
+	Protected []string `json:"protected,omitempty"`
+	// Violations 是这一步违反硬约束的事实（提交被改了、切了分支）。
+	Violations []string `json:"violations,omitempty"`
+	// Outcome 是结尾的结构化结论（只有执行步骤有）。
+	Outcome    Outcome   `json:"outcome"`
+	StartedAt  time.Time `json:"startedAt"`
+	FinishedAt time.Time `json:"finishedAt"`
+}
+
+// 写回的两类。
+const (
+	WritebackComment = "comment"
+	WritebackStatus  = "status"
+)
+
+// Writeback 是一项人工触发的写回。
+type Writeback struct {
+	// Kind 是 WritebackComment（写备注）或 WritebackStatus（改状态）。
+	Kind    string    `json:"kind"`
+	Summary string    `json:"summary"`
+	Err     string    `json:"err,omitempty"`
+	At      time.Time `json:"at"`
+}
+
+// Record 是一条流程的完整记录，落在记录目录的 flow.json 里。
+type Record struct {
+	ID       string `json:"id"`
+	ItemKey  string `json:"itemKey"`
+	ItemType string `json:"itemType"`
+	ItemID   string `json:"itemId"`
+	Title    string `json:"title"`
+	Project  string `json:"project"`
+
+	Repo           string   `json:"repo"`
+	VerifyCommand  string   `json:"verifyCommand"`
+	ProtectedPaths []string `json:"protectedPaths,omitempty"`
+
+	Stage Stage `json:"stage"`
+	// Error 是给界面看的说明：失败原因，或者驳回、放弃的理由。
+	Error string `json:"error,omitempty"`
+	// FailedAt 记最近一次失败发生在哪一步（investigate / execute / verify），
+	// 重试据此回到正确的位置。
+	FailedAt string `json:"failedAt,omitempty"`
+	// Pending 是正在进行的那一步：CLI 开跑前就记下，程序中途退出后由 Recover
+	// 收尾。
+	Pending *Step `json:"pending,omitempty"`
+
+	// Branch、BaseCommit、Dirty、Log 是起点；BaselineTree 是起点的工作目录快照。
+	Branch       string   `json:"branch,omitempty"`
+	BaseCommit   string   `json:"baseCommit,omitempty"`
+	Dirty        []string `json:"dirty,omitempty"`
+	BaselineTree string   `json:"baselineTree,omitempty"`
+	Log          []string `json:"log,omitempty"`
+
+	Investigations int    `json:"investigations"`
+	Report         Report `json:"report"`
+	// Evidence 是报告里核对过的「文件:行」。
+	Evidence []Evidence `json:"evidence,omitempty"`
+	Checks   []Check    `json:"checks,omitempty"`
+	// ReadOnlyViolated 表示梳理期间工作目录出现过改动。
+	ReadOnlyViolated bool `json:"readOnlyViolated,omitempty"`
+
+	Plan           Plan       `json:"plan"`
+	PlanApprovedAt time.Time  `json:"planApprovedAt,omitempty"`
+	BaselineVerify *RunResult `json:"baselineVerify,omitempty"`
+	FinalVerify    *RunResult `json:"finalVerify,omitempty"`
+
+	// Attempts 是执行的次数，Retries 是其中重试的次数，Redos 是其中重做的次数。
+	Attempts  int         `json:"attempts"`
+	Retries   int         `json:"retries,omitempty"`
+	Redos     int         `json:"redos,omitempty"`
+	Steps     []Step      `json:"steps,omitempty"`
+	Writeback []Writeback `json:"writeback,omitempty"`
+
+	CreatedAt time.Time `json:"createdAt"`
+	UpdatedAt time.Time `json:"updatedAt"`
+	// Dir 是记录目录，不入库。
+	Dir string `json:"-"`
+}
+
+// Key 是一条流程的编号：事项目录加发起时间，也是它在记录根目录下的相对路径。
+func (r Record) Key() string {
+	return r.ItemType + "-" + r.ItemID + "/" + r.ID
+}
+
+// LastOutcome 返回最近一次执行的结构化结论。
+func (r Record) LastOutcome() Outcome {
+	for index := len(r.Steps) - 1; index >= 0; index-- {
+		if strings.HasPrefix(r.Steps[index].Name, "execute") {
+			return r.Steps[index].Outcome
+		}
+	}
+	return Outcome{}
+}
+
+// LastStep 返回最近一步；一步都没走时 ok 为 false。
+func (r Record) LastStep() (Step, bool) {
+	if len(r.Steps) == 0 {
+		return Step{}, false
+	}
+	return r.Steps[len(r.Steps)-1], true
+}
+
+// Active 报告这条流程是不是还在进行（既没结束，也不在等人）。
+func (r Record) Active() bool {
+	return !r.Stage.Finished() && !r.Stage.Waiting()
+}
+
+// Runner 执行一次 CLI（agentcli.Runner 满足）。
+type Runner interface {
+	Run(ctx context.Context, spec agentcli.Spec, opts agentcli.Options, prompt, workdir string) (agentcli.Result, error)
+}
+
+// CommandRunner 在 dir 里执行一条命令，返回输出（最多 maxBytes）与退出码；
+// 超时或启动失败时 error 非空。
+type CommandRunner func(ctx context.Context, dir, command string, maxBytes int64) (RunResult, error)
+
+// Limits 是重查、重试、重做的次数上限。
+type Limits struct {
+	Reinvestigate int
+	Retry         int
+	Redo          int
+}
+
+// DefaultLimits 是默认的次数上限：重查 3、重试 3、重做 2。
+func DefaultLimits() Limits { return Limits{Reinvestigate: 3, Retry: 3, Redo: 2} }
+
+// ItemFacts 是提示词里不靠模型去找的事实。
+type ItemFacts struct {
+	Item         domain.Item
+	Detail       domain.ItemDetail
+	Attachments  []Attachment
+	Repo         string
+	Branch       string
+	Commit       string
+	Log          []string
+	Dirty        []string
+	TopLevel     []string
+	ProjectNotes string
+	Verify       string
+	Protected    []string
+}
+
+// Flow 推进一条事项的处理流程。发起时要给全事项数据（Item、Detail）；之后的
+// 动作用 LoadFacts 从记录目录读回发起时存的那份，提示词前后一致。
+type Flow struct {
+	Store  Store
+	Repo   *gitrepo.Repo
+	Runner Runner
+	Spec   agentcli.Spec
+	// Options 是执行步骤的 CLI 参数；梳理在它之上打开只读模式。
+	Options        agentcli.Options
+	VerifyCommand  string
+	VerifyTimeout  time.Duration
+	ProtectedPaths []string
+	ProjectNotes   string
+	Limits         Limits
+	// FetchAttachments 在发起时把事项附件下载到给定目录，返回存下来的清单；
+	// 留空或失败都不影响流程，只是提示词里没有附件。
+	FetchAttachments func(dir string) ([]Attachment, error)
+	// RunCommand 执行验证命令；留空用系统 shell。
+	RunCommand CommandRunner
+	Now        func() time.Time
+	OnUpdate   func(Record)
+
+	Item        domain.Item
+	Detail      domain.ItemDetail
+	Attachments []Attachment
+}
+
+// itemFile 是发起时存下的事项数据（正文、历史、附件清单），之后每一步的
+// 提示词都从这里读。
+const itemFile = "item.json"
+
+type itemFacts struct {
+	Item        domain.Item       `json:"item"`
+	Detail      domain.ItemDetail `json:"detail"`
+	Attachments []Attachment      `json:"attachments"`
+}
+
+// LoadFacts 读回这条流程发起时的事项数据。记录目录读不到时返回错误。
+func (f *Flow) LoadFacts(record Record) error {
+	data, err := f.Store.Read(record, itemFile)
+	if err != nil {
+		return fmt.Errorf("读取事项数据失败: %w", err)
+	}
+	var facts itemFacts
+	if err := json.Unmarshal(data, &facts); err != nil {
+		return fmt.Errorf("%s 不是合法的 JSON: %w", itemFile, err)
+	}
+	f.Item, f.Detail, f.Attachments = facts.Item, facts.Detail, facts.Attachments
+	return nil
+}
+
+func (f *Flow) now() time.Time {
+	if f.Now != nil {
+		return f.Now()
+	}
+	return time.Now()
+}
+
+func (f *Flow) limits() Limits {
+	limits := f.Limits
+	if limits.Reinvestigate <= 0 {
+		limits.Reinvestigate = DefaultLimits().Reinvestigate
+	}
+	if limits.Retry <= 0 {
+		limits.Retry = DefaultLimits().Retry
+	}
+	if limits.Redo <= 0 {
+		limits.Redo = DefaultLimits().Redo
+	}
+	return limits
+}
+
+// emit 保存记录、往时间线加一行，再通知界面。
+func (f *Flow) emit(record *Record, actor, event, detail string) {
+	record.UpdatedAt = f.now()
+	if err := f.Store.Save(record); err != nil && record.Error == "" {
+		record.Error = "保存记录失败：" + err.Error()
+	}
+	if event != "" {
+		_ = f.Store.Append(*record, Event{At: record.UpdatedAt, Actor: actor, Event: event, Detail: detail})
+	}
+	if f.OnUpdate != nil {
+		f.OnUpdate(*record)
+	}
+}
+
+func (f *Flow) fail(record Record, at, message string) Record {
+	record.Stage, record.Error, record.FailedAt = StageExecFailed, message, at
+	record.Pending = nil
+	f.emit(&record, "tool", "failed", message)
+	return record
+}
+
+// Start 发起流程：记下起点，然后只读地梳理，停在方案待确认。
+func (f *Flow) Start(ctx context.Context, item domain.Item) (Record, error) {
+	if f.Runner == nil || f.Repo == nil {
+		return Record{}, errors.New("处理流程没有配置好：缺少 CLI 执行器或代码目录")
+	}
+	if strings.TrimSpace(f.VerifyCommand) == "" {
+		return Record{}, ErrNoVerify
+	}
+	if name, ok := f.Repo.InProgress(ctx); ok {
+		return Record{}, fmt.Errorf("代码仓库里有进行到一半的%s，先处理完再来", progressLabel(name))
+	}
+	now := f.now()
+	record := Record{
+		ID: f.uniqueID(item, now), ItemKey: item.Key(), ItemType: string(item.Type), ItemID: item.ID,
+		Title: item.Title, Project: item.Project, Repo: f.Repo.Dir, VerifyCommand: f.VerifyCommand,
+		ProtectedPaths: f.ProtectedPaths, Stage: StageInvestigating, CreatedAt: now,
+	}
+	f.emit(&record, "user", "start", item.Title)
+
+	branch, commit, err := f.Repo.Head(ctx)
+	if err != nil {
+		return f.fail(record, FailedAtInvestigate, "读取仓库状态失败："+err.Error()), nil
+	}
+	dirty, err := f.Repo.Status(ctx)
+	if err != nil {
+		return f.fail(record, FailedAtInvestigate, "读取未提交改动失败："+err.Error()), nil
+	}
+	tree, err := f.Repo.Snapshot(ctx)
+	if err != nil {
+		return f.fail(record, FailedAtInvestigate, "拍基线快照失败："+err.Error()), nil
+	}
+	log, _ := f.Repo.Log(ctx, 20)
+	record.Branch, record.BaseCommit, record.Dirty, record.BaselineTree, record.Log = branch, commit, dirty, tree, log
+	_ = f.Store.Write(record, "baseline.json", jsonBytes(map[string]any{
+		"branch": branch, "commit": commit, "dirty": dirty, "tree": tree,
+	}))
+	if f.FetchAttachments != nil {
+		attachments, err := f.FetchAttachments(filepath.Join(record.Dir, "attachments"))
+		if err != nil {
+			_ = f.Store.Append(record, Event{At: f.now(), Actor: "tool", Event: "attachment-error", Detail: err.Error()})
+		}
+		f.Attachments = append(attachments, f.Attachments...)
+	}
+	_ = f.Store.Write(record, itemFile, jsonBytes(itemFacts{Item: item, Detail: f.Detail, Attachments: f.Attachments}))
+	_ = f.Store.Write(record, "item.md", []byte(itemMarkdown(item, f.Detail, f.Attachments)))
+	f.emit(&record, "tool", "baseline", fmt.Sprintf("分支 %s，提交 %s，原有未提交改动 %d 处，附件 %d 个", branch, shortHash(commit), len(dirty), len(f.Attachments)))
+	return f.investigate(ctx, record, ""), nil
+}
+
+// uniqueID 是这次流程的编号：发起时间；同一事项在同一秒里再发起也不覆盖
+// 上一次的记录。
+func (f *Flow) uniqueID(item domain.Item, now time.Time) string {
+	base := now.Format("20060102-150405")
+	id := base
+	for suffix := 2; ; suffix++ {
+		_, err := os.Stat(filepath.Join(f.Store.Root, string(item.Type)+"-"+item.ID, id))
+		if errors.Is(err, fs.ErrNotExist) {
+			return id
+		}
+		id = base + "-" + strconv.Itoa(suffix)
+	}
+}
+
+func jsonBytes(value any) []byte {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return []byte("{}\n")
+	}
+	return append(data, '\n')
+}
+
+func progressLabel(name string) string {
+	switch name {
+	case "rebase-merge", "rebase-apply":
+		return "变基"
+	case "MERGE_HEAD":
+		return "合并"
+	case "CHERRY_PICK_HEAD":
+		return "拣选"
+	case "REVERT_HEAD":
+		return "还原"
+	}
+	return "操作"
+}
+
+// Reinvestigate 带着意见重新梳理。
+func (f *Flow) Reinvestigate(ctx context.Context, record Record, feedback string) (Record, error) {
+	switch {
+	case record.Stage == StagePlanReview:
+	case record.Stage == StageExecFailed && record.FailedAt == FailedAtInvestigate:
+	default:
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	if record.Investigations > f.limits().Reinvestigate {
+		return record, fmt.Errorf("%w：已经梳理了 %d 次", ErrLimit, record.Investigations)
+	}
+	return f.investigate(ctx, record, feedback), nil
+}
+
+func (f *Flow) investigate(ctx context.Context, record Record, feedback string) Record {
+	record.Stage, record.Error, record.FailedAt = StageInvestigating, "", ""
+	before, err := f.Repo.Snapshot(ctx)
+	if err != nil {
+		return f.fail(record, FailedAtInvestigate, "拍快照失败："+err.Error())
+	}
+	prompt := InvestigatePrompt(f.facts(record), feedback)
+	step := f.beginStep(record, "investigate", "梳理", prompt, before)
+	record.Pending = &step
+	f.emit(&record, "cli", "investigate_start", feedbackSummary(feedback))
+
+	options := f.Options
+	options.ReadOnly = true
+	result, runErr := f.Runner.Run(ctx, f.Spec, options, prompt, f.Repo.Dir)
+	f.endStep(record, &step, result, runErr)
+	after, err := f.Repo.Snapshot(ctx)
+	if err != nil {
+		record.Steps = append(record.Steps, step)
+		record.Pending = nil
+		return f.fail(record, FailedAtInvestigate, "拍快照失败："+err.Error())
+	}
+	step.To = after
+	if err := f.archiveDiff(ctx, record, &step); err != nil {
+		record.Steps = append(record.Steps, step)
+		record.Pending = nil
+		return f.fail(record, FailedAtInvestigate, "算改动失败："+err.Error())
+	}
+	record.Steps = append(record.Steps, step)
+	record.Pending = nil
+	record.Investigations++
+	record.ReadOnlyViolated = record.ReadOnlyViolated || len(step.Changes) > 0
+	if runErr != nil {
+		return f.fail(record, FailedAtInvestigate, "梳理失败："+runErr.Error())
+	}
+
+	report := ParseReport(result.Stdout)
+	if len(report.Missing()) == len(ReportSections) {
+		return f.fail(record, FailedAtInvestigate, "梳理输出里没有认得出的小节（需要「## 问题」这样的九个标题），原文见记录目录")
+	}
+	record.Report = report
+	record.Evidence = nil
+	record.Checks = f.checkReport(ctx, report, step.Changes, &record)
+	_ = f.Store.Write(record, "plan/draft.md", []byte(draftMarkdown(report)))
+	record.Stage = StagePlanReview
+	f.emit(&record, "cli", "plan_ready", fmt.Sprintf("梳理了 %d 次", record.Investigations))
+	return record
+}
+
+// checkReport 对梳理报告做机械校验，核对过的证据写进 record.Evidence，返回
+// 要给人看的清单。
+func (f *Flow) checkReport(ctx context.Context, report Report, changed []gitrepo.Change, record *Record) []Check {
+	var checks []Check
+	for _, title := range report.Missing() {
+		checks = append(checks, Check{Kind: "missing", Text: "缺「" + title + "」小节"})
+	}
+	for _, title := range []string{"现状", "影响面", "验证思路", "方案"} {
+		record.Evidence = append(record.Evidence, CheckEvidence(ctx, report.Section(title), f.Repo.Dir)...)
+	}
+	for _, evidence := range record.Evidence {
+		if !evidence.OK {
+			checks = append(checks, Check{Kind: "evidence", Text: fmt.Sprintf("证据指不到：%s（%s）", evidence.Ref, evidence.Note)})
+		}
+	}
+	if state := report.Section("现状"); strings.Contains(state, "推测") && !strings.Contains(state, "确定") && !strings.Contains(state, "较可能") {
+		checks = append(checks, Check{Kind: "assumption", Text: "现状的把握程度全是「推测」：方案建立在未确认的判断上"})
+	}
+	if HasContent(report.Section("需要你确认")) {
+		checks = append(checks, Check{Kind: "question", Text: fmt.Sprintf("有 %d 个问题需要你回答", len(report.List("需要你确认")))})
+	}
+	if len(changed) > 0 {
+		checks = append(checks, Check{Kind: "readonly", Text: fmt.Sprintf("梳理期间工作目录出现了 %d 处改动（只读被违反），可能是 CLI 改的，也可能是你恰好改了文件；清单见这一步的记录", len(changed))})
+	}
+	return checks
+}
+
+// beginStep 在 CLI 开跑前就把这一步记下来并存下提示词：程序中途退出后也知道
+// 它在进行、从哪个快照开始。
+func (f *Flow) beginStep(record Record, name, label, prompt, from string) Step {
+	step := Step{Seq: len(record.Steps) + 1, Name: name, Label: label, From: from, StartedAt: f.now()}
+	_ = f.Store.Write(record, step.base()+".prompt.md", []byte(prompt))
+	return step
+}
+
+// endStep 记下命令、输出与结果。
+func (f *Flow) endStep(record Record, step *Step, result agentcli.Result, runErr error) {
+	output := result.Stdout
+	if strings.TrimSpace(result.Stderr) != "" {
+		output = strings.TrimSpace(output) + "\n[标准错误]\n" + result.Stderr
+	}
+	step.Command, step.ExitCode = result.Command, result.ExitCode
+	step.FinishedAt = f.now()
+	step.Output, step.Truncated = tail(output, maxOutputInRecord)
+	if runErr != nil {
+		step.Err = runErr.Error()
+	}
+	if step.Command != "" {
+		_ = f.Store.Write(record, step.base()+".cmd.txt", []byte(step.Command))
+	}
+	_ = f.Store.Write(record, step.base()+".output.txt", []byte(output))
+}
+
+// archiveDiff 算出这一步前后的差异，存成补丁文件并记下文件清单。
+func (f *Flow) archiveDiff(ctx context.Context, record Record, step *Step) error {
+	changes, err := f.Repo.Changes(ctx, step.From, step.To)
+	if err != nil {
+		return err
+	}
+	step.Changes = changes
+	if len(changes) == 0 {
+		return nil
+	}
+	patch, truncated, err := f.Repo.Patch(ctx, step.From, step.To, maxPatchBytes)
+	if err != nil {
+		return err
+	}
+	step.PatchFile = step.base() + ".diff.patch"
+	step.Truncated = step.Truncated || truncated
+	return f.Store.Write(record, step.PatchFile, []byte(patch))
+}
+
+func (s Step) base() string {
+	return fmt.Sprintf("steps/%02d-%s", s.Seq, s.Name)
+}
+
+// Approve 记下人批准的方案，然后做基线验证、执行、整体验证，停在结果待确认。
+func (f *Flow) Approve(ctx context.Context, record Record, plan Plan) (Record, error) {
+	if record.Stage != StagePlanReview {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	plan = plan.Normalized()
+	if err := plan.Validate(); err != nil {
+		return record, err
+	}
+	record.Plan, record.PlanApprovedAt = plan, f.now()
+	if err := f.Store.Write(record, "plan/approved.md", []byte(planMarkdown(plan))); err != nil {
+		return record, err
+	}
+	f.emit(&record, "user", "approve", fmt.Sprintf("验收标准 %d 条", len(plan.Acceptance)))
+	return f.afterApproval(ctx, record), nil
+}
+
+// ContinueAfterBaseline 是基线验证没过、人选择带着已知失败继续。
+func (f *Flow) ContinueAfterBaseline(ctx context.Context, record Record) (Record, error) {
+	if record.Stage != StageBaselineFailed {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	f.emit(&record, "user", "baseline_continue", "带着基线的已知失败继续")
+	return f.execute(ctx, record, "执行", ""), nil
+}
+
+func (f *Flow) afterApproval(ctx context.Context, record Record) Record {
+	record.Stage, record.Error, record.FailedAt = StageBaseline, "", ""
+	f.emit(&record, "tool", "baseline_verify_start", record.VerifyCommand)
+	result := f.verify(ctx, record, "baseline")
+	record.BaselineVerify = &result
+	if !result.OK {
+		record.Stage, record.Error = StageBaselineFailed, "基线验证没有通过：这些失败在改动之前就存在"
+		f.emit(&record, "tool", "baseline_verify_failed", result.Err)
+		return record
+	}
+	f.emit(&record, "tool", "baseline_verify_ok", "")
+	return f.execute(ctx, record, "执行", "")
+}
+
+// Execute 重试失败的那一步，或带着意见重做。梳理失败回到梳理，执行失败回到
+// 执行，验证没跑完只补验证。
+func (f *Flow) Execute(ctx context.Context, record Record, feedback string) (Record, error) {
+	label := "重试"
+	switch record.Stage {
+	case StageExecFailed:
+		switch record.FailedAt {
+		case FailedAtInvestigate:
+			return f.Reinvestigate(ctx, record, feedback)
+		case FailedAtVerify:
+			return f.reverify(ctx, record), nil
+		default:
+			if record.Retries >= f.limits().Retry {
+				return record, fmt.Errorf("%w：已经重试了 %d 次", ErrLimit, record.Retries)
+			}
+			record.Retries++
+			feedback = strings.TrimSpace("上一轮没有做完：" + record.Error + "\n工作目录里可能已经留着上一轮的改动，先看清现状，再按方案继续。\n\n" + feedback)
+			f.emit(&record, "user", "retry", feedbackSummary(feedback))
+		}
+	case StageResultReview:
+		if record.Redos >= f.limits().Redo {
+			return record, fmt.Errorf("%w：已经重做了 %d 次", ErrLimit, record.Redos)
+		}
+		record.Redos++
+		label = "重做"
+		feedback = strings.TrimSpace(previousRound(record.LastOutcome()) + "\n" + feedback)
+		f.emit(&record, "user", "redo", feedbackSummary(feedback))
+	default:
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	return f.execute(ctx, record, label, feedback), nil
+}
+
+// previousRound 把上一轮的结论交给下一轮，重做时不用从头再摸索。
+func previousRound(outcome Outcome) string {
+	var b strings.Builder
+	b.WriteString("上一轮你已经做了下面这些，这一轮在它的基础上继续，不要从头再来：\n")
+	for _, entry := range []struct{ title, body string }{
+		{"已完成", outcome.Done}, {"验证结果", outcome.Verified},
+		{"偏离方案", outcome.Deviations}, {"需要你决定", outcome.Decisions},
+	} {
+		if body := strings.TrimSpace(entry.body); body != "" && HasContent(body) {
+			fmt.Fprintf(&b, "- %s：%s\n", entry.title, clip(body, 1500))
+		}
+	}
+	return b.String()
+}
+
+func (f *Flow) execute(ctx context.Context, record Record, label, feedback string) Record {
+	name := "execute"
+	if record.Attempts > 0 {
+		name = "execute-retry"
+	}
+	record.Stage, record.Error, record.FailedAt = StageExecuting, "", ""
+	before, err := f.Repo.Snapshot(ctx)
+	if err != nil {
+		return f.fail(record, FailedAtExecute, "拍快照失败："+err.Error())
+	}
+	prompt := ExecutePrompt(f.facts(record), record.Plan, feedback)
+	step := f.beginStep(record, name, label, prompt, before)
+	record.Pending = &step
+	f.emit(&record, "cli", "execute_start", feedbackSummary(feedback))
+
+	result, runErr := f.Runner.Run(ctx, f.Spec, f.Options, prompt, f.Repo.Dir)
+	f.endStep(record, &step, result, runErr)
+	after, err := f.Repo.Snapshot(ctx)
+	if err != nil {
+		record.Steps = append(record.Steps, step)
+		return f.fail(record, FailedAtExecute, "拍快照失败："+err.Error())
+	}
+	step.To = after
+	if err := f.archiveDiff(ctx, record, &step); err != nil {
+		record.Steps = append(record.Steps, step)
+		return f.fail(record, FailedAtExecute, "算改动失败："+err.Error())
+	}
+	step.Protected = protectedHits(step.Changes, protectedPaths(f.ProtectedPaths, record.Plan.ProtectedPaths))
+	step.Violations = f.repoViolations(ctx, record)
+	step.Outcome = ParseOutcome(result.Stdout)
+	record.Steps = append(record.Steps, step)
+	record.Pending = nil
+	record.Attempts++
+	f.emit(&record, "cli", "execute_done", fmt.Sprintf("%d 个文件改动", len(step.Changes)))
+
+	if runErr != nil {
+		return f.fail(record, FailedAtExecute, "执行失败："+runErr.Error())
+	}
+	if step.Outcome.Done == "" && step.Outcome.Verified == "" {
+		return f.fail(record, FailedAtExecute, "输出不合规：结尾没有「## 已完成」「## 验证结果」这两个小节，原文见记录目录")
+	}
+	return f.reverify(ctx, record)
+}
+
+func (f *Flow) reverify(ctx context.Context, record Record) Record {
+	record.Stage, record.Error, record.FailedAt = StageVerifying, "", ""
+	f.emit(&record, "tool", "verify_start", record.VerifyCommand)
+	final := f.verify(ctx, record, "final")
+	record.FinalVerify = &final
+	record.Stage = StageResultReview
+	if !final.OK {
+		record.Error = "整体验证没有通过"
+	}
+	f.emit(&record, "tool", "result_ready", finalSummary(final))
+	return record
+}
+
+func (f *Flow) verify(ctx context.Context, record Record, name string) RunResult {
+	run := f.RunCommand
+	if run == nil {
+		run = ShellCommand
+	}
+	timeout := f.VerifyTimeout
+	if timeout <= 0 {
+		timeout = DefaultVerifyTimeout
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	result, err := run(verifyCtx, f.Repo.Dir, f.VerifyCommand, maxVerifyBytes)
+	if err != nil && result.Err == "" {
+		result.Err = err.Error()
+	}
+	result.OK = err == nil && result.ExitCode == 0
+	result.Command, result.File, result.At = f.VerifyCommand, "verify/"+name+".txt", f.now()
+	if result.Output != "" {
+		_ = f.Store.Write(record, result.File, []byte(result.Output))
+	}
+	if kept, truncated := tail(result.Output, maxOutputInRecord); truncated {
+		result.Output = "（只保留末尾，完整输出见记录目录的 " + result.File + "）\n" + kept
+		result.Truncated = true
+	}
+	return result
+}
+
+// Recover 收尾上次程序退出时还在进行的那一步：中断前后的差异照样算出来存档，
+// 流程转到失败状态，由人决定重来还是放弃。不在进行中的流程原样返回。
+func (f *Flow) Recover(ctx context.Context, record Record) Record {
+	if !record.Stage.Busy() {
+		return record
+	}
+	at := FailedAtExecute
+	if record.Pending != nil {
+		step := *record.Pending
+		record.Pending = nil
+		if strings.HasPrefix(step.Name, "investigate") {
+			at = FailedAtInvestigate
+		}
+		if f.Repo == nil {
+			step.Err = "代码目录不可用，这一步的差异没有算出来"
+		} else if after, err := f.Repo.Snapshot(ctx); err == nil {
+			step.To = after
+			if err := f.archiveDiff(ctx, record, &step); err != nil {
+				step.Err = "差异没算出来：" + err.Error()
+			}
+			record.ReadOnlyViolated = record.ReadOnlyViolated || (at == FailedAtInvestigate && len(step.Changes) > 0)
+		} else {
+			step.Err = "没拍到结束时的快照：" + err.Error()
+		}
+		if step.Err == "" {
+			step.Err = "程序退出时这一步还在进行"
+		}
+		step.FinishedAt = f.now()
+		record.Steps = append(record.Steps, step)
+		if at == FailedAtInvestigate {
+			record.Investigations++
+		} else {
+			record.Attempts++
+		}
+	}
+	switch record.Stage {
+	case StageBaseline:
+		record.Stage, record.Error = StageBaselineFailed, "程序退出时基线验证没有跑完：不确定改动之前它能不能通过"
+		record.FailedAt = ""
+		f.emit(&record, "tool", "recovered", record.Error)
+		return record
+	case StageVerifying:
+		at = FailedAtVerify
+	}
+	return f.fail(record, at, "程序退出时这一步还在进行，结果未知；重来一遍，或者放弃")
+}
+
+// Reject 驳回方案，流程结束，不写回禅道。
+func (f *Flow) Reject(record Record, reason string) (Record, error) {
+	if record.Stage != StagePlanReview {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	record.Stage, record.Error = StageRejected, strings.TrimSpace(reason)
+	f.emit(&record, "user", "reject", record.Error)
+	return record, nil
+}
+
+// Abandon 放弃流程。改动留在工作目录里，工具不替人撤销。
+func (f *Flow) Abandon(record Record, reason string) (Record, error) {
+	if !record.Stage.Waiting() {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	record.Stage, record.Error = StageAbandoned, strings.TrimSpace(reason)
+	f.emit(&record, "user", "abandon", record.Error)
+	return record, nil
+}
+
+// Accept 是人接受了结果，进入写回待定。
+func (f *Flow) Accept(record Record) (Record, error) {
+	if record.Stage != StageResultReview {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	record.Stage, record.Error = StageWriteback, ""
+	f.emit(&record, "user", "accept", "")
+	return record, nil
+}
+
+// AddWriteback 记一项人工触发的写回（写禅道本身由调用方做）。
+func (f *Flow) AddWriteback(record Record, entry Writeback) (Record, error) {
+	if record.Stage != StageWriteback {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	entry.At = f.now()
+	record.Writeback = append(record.Writeback, entry)
+	_ = f.Store.Write(record, "writeback.json", jsonBytes(record.Writeback))
+	f.emit(&record, "user", "writeback", entry.Summary)
+	return record, nil
+}
+
+// FinishWriteback 结束流程：写没写回都归档。
+func (f *Flow) FinishWriteback(record Record) (Record, error) {
+	if record.Stage != StageWriteback {
+		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	record.Stage, record.Error = StageArchived, ""
+	f.emit(&record, "user", "archive", fmt.Sprintf("写回 %d 项", len(record.Writeback)))
+	return record, nil
+}
+
+func (f *Flow) facts(record Record) ItemFacts {
+	return ItemFacts{
+		Item: f.Item, Detail: f.Detail, Attachments: f.Attachments,
+		Repo: f.Repo.Dir, Branch: record.Branch, Commit: record.BaseCommit, Log: record.Log, Dirty: record.Dirty,
+		TopLevel: topLevel(f.Repo.Dir), ProjectNotes: f.ProjectNotes,
+		Verify: f.VerifyCommand, Protected: protectedPaths(f.ProtectedPaths, record.Plan.ProtectedPaths),
+	}
+}
+
+// protectedPaths 合并项目配置里和人批准方案时追加的不许改动的路径，去掉重复。
+func protectedPaths(config, plan []string) []string {
+	seen := map[string]bool{}
+	var merged []string
+	for _, group := range [][]string{config, plan} {
+		for _, path := range group {
+			key := strings.ToLower(path)
+			if path != "" && !seen[key] {
+				seen[key] = true
+				merged = append(merged, path)
+			}
+		}
+	}
+	return merged
+}
+
+func topLevel(dir string) []string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		if entry.Name() == ".git" {
+			continue
+		}
+		if len(names) == 60 {
+			names = append(names, "…")
+			break
+		}
+		if entry.IsDir() {
+			names = append(names, entry.Name()+"/")
+		} else {
+			names = append(names, entry.Name())
+		}
+	}
+	return names
+}
+
+// protectedHits 找出改动里落在不允许路径上的文件。前缀按整个目录或整个文件
+// 匹配，大小写不敏感。
+func protectedHits(changes []gitrepo.Change, protected []string) []string {
+	var hits []string
+	for _, change := range changes {
+		path := strings.ToLower(change.Path)
+		for _, prefix := range protected {
+			prefix = strings.ToLower(strings.Trim(prefix, "/"))
+			if prefix != "" && (path == prefix || strings.HasPrefix(path, prefix+"/")) {
+				hits = append(hits, change.Path)
+				break
+			}
+		}
+	}
+	return hits
+}
+
+// repoViolations 核对硬约束里工具查得出来的两条：不提交（提交号没变）、
+// 不切换分支。
+func (f *Flow) repoViolations(ctx context.Context, record Record) []string {
+	branch, commit, err := f.Repo.Head(ctx)
+	if err != nil {
+		return []string{"读不出当前的分支与提交：" + err.Error()}
+	}
+	var violations []string
+	if commit != record.BaseCommit {
+		violations = append(violations, fmt.Sprintf("提交变了：%s → %s（约束是不提交）", shortHash(record.BaseCommit), shortHash(commit)))
+	}
+	if branch != record.Branch {
+		violations = append(violations, fmt.Sprintf("分支从「%s」切到了「%s」（约束是不切换分支）", record.Branch, branch))
+	}
+	return violations
+}
+
+func feedbackSummary(feedback string) string {
+	feedback = strings.TrimSpace(feedback)
+	if feedback == "" {
+		return "没有附意见"
+	}
+	runes := []rune(feedback)
+	if len(runes) > 120 {
+		feedback = string(runes[:120]) + "…"
+	}
+	return feedback
+}
+
+// tail 取一段文字的末尾，不在一个字的中间切。
+func tail(text string, max int) (string, bool) {
+	if len(text) <= max {
+		return text, false
+	}
+	cut := text[len(text)-max:]
+	for len(cut) > 0 && cut[0]&0xC0 == 0x80 {
+		cut = cut[1:]
+	}
+	if index := strings.Index(cut, "\n"); index >= 0 {
+		cut = cut[index+1:]
+	}
+	return "…（前面已截断）\n" + cut, true
+}
+
+func finalSummary(result RunResult) string {
+	if result.OK {
+		return "验证通过"
+	}
+	return "验证未通过"
+}
+
+func itemMarkdown(item domain.Item, detail domain.ItemDetail, attachments []Attachment) string {
+	return "# " + strings.TrimSpace(item.Title) + "\n\n" + typeLabel(item.Type) + " #" + item.ID + " · " + item.Project + "\n\n" + itemBlock(item, detail, attachments)
+}
+
+// draftMarkdown 是 CLI 提出、还没经人确认的方案与验收标准。
+func draftMarkdown(report Report) string {
+	return "## 方案\n\n" + strings.TrimSpace(report.Section("方案")) + "\n\n## 验收标准\n\n" + strings.TrimSpace(report.Section("验收标准")) + "\n"
+}
+
+func planMarkdown(plan Plan) string {
+	var b strings.Builder
+	b.WriteString("# 已批准的方案\n\n")
+	b.WriteString(plan.Text)
+	b.WriteString("\n\n## 验收标准\n\n")
+	for _, criterion := range plan.Acceptance {
+		fmt.Fprintf(&b, "- %s\n", criterion)
+	}
+	if plan.Constraints != "" {
+		b.WriteString("\n## 追加的约束\n\n" + plan.Constraints + "\n")
+	}
+	if len(plan.ProtectedPaths) > 0 {
+		b.WriteString("\n## 不许改动的路径\n\n")
+		for _, path := range plan.ProtectedPaths {
+			fmt.Fprintf(&b, "- %s\n", path)
+		}
+	}
+	if len(plan.Answers) > 0 {
+		b.WriteString("\n## 我对方案的确认\n\n")
+		for _, qa := range plan.Answers {
+			fmt.Fprintf(&b, "- 问：%s\n  答：%s\n", qa.Question, qa.Answer)
+		}
+	}
+	return b.String()
+}

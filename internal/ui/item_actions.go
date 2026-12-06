@@ -229,21 +229,27 @@ type itemActionController struct {
 	// dateControls 缓存表单里日期字段的控件节点，表单打开期间不变（见
 	// dateControl）。打开或关掉表单时清空。
 	dateControls map[string]core.Node
+	// flowStarting 是正在发起处理流程的事项：发起要几秒（读详情、下附件），
+	// 这期间按钮显示进行中，也不接受重复点击。
+	flowStarting *core.Signal[string]
+	// showFlows 发起成功后把内容区切到「处理流程」页。
+	showFlows func()
 }
 
 func newItemActionController(cx *core.Scope, props WorkbenchProps, selected func() domain.Item, toaster *ui.Toaster, reload *core.Signal[int]) *itemActionController {
 	c := &itemActionController{
-		props:       props,
-		selected:    selected,
-		pending:     core.NewSignal(cx, itemActionRequest{}),
-		form:        core.NewSignalFunc(cx, itemActionFormState{}, nil),
-		values:      core.NewSignalFunc(cx, itemActionValues{}, nil),
-		formErr:     core.NewSignal(cx, ""),
-		feedback:    core.NewSignal(cx, itemActionFeedback{}),
-		running:     core.NewSignal(cx, ""),
-		reload:      reload,
-		attachments: core.NewSignal(cx, &[]core.File{}),
-		toaster:     toaster,
+		props:        props,
+		selected:     selected,
+		pending:      core.NewSignal(cx, itemActionRequest{}),
+		form:         core.NewSignalFunc(cx, itemActionFormState{}, nil),
+		values:       core.NewSignalFunc(cx, itemActionValues{}, nil),
+		formErr:      core.NewSignal(cx, ""),
+		feedback:     core.NewSignal(cx, itemActionFeedback{}),
+		running:      core.NewSignal(cx, ""),
+		reload:       reload,
+		attachments:  core.NewSignal(cx, &[]core.File{}),
+		toaster:      toaster,
+		flowStarting: core.NewSignal(cx, ""),
 	}
 	// 待确认的事项被刷新移除、状态变化或用户改选其他事项时，关闭确认框，
 	// 避免对着过期内容点确认。

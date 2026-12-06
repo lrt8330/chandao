@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"chandao/zentaotray/internal/infrastructure/notifyhistory"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -164,7 +165,7 @@ func TestSelectingAnItemReturnsToTheListPage(t *testing.T) {
 	}
 }
 
-// 「处理」「系统」两组里的四页——智能体、CLI 流程、通知、日志——同样在右侧
+// 「处理」「系统」两组里的四页——智能体、处理流程、通知、日志——同样在右侧
 // 内容区里切换：选中态跟着走，没有关闭按钮；轮询带来的数据更新不重建当前
 // 页；回「全部指派」时列表回来。
 func TestSidebarSwitchesToolPages(t *testing.T) {
@@ -176,22 +177,22 @@ func TestSidebarSwitchesToolPages(t *testing.T) {
 	logLoads := 0
 	snapshot := WorkbenchData{
 		Connected: true, Items: testItems(), LastSuccess: time.Now(),
-		CLIFlows: []CLIFlowView{{ItemKey: "bug:2339", Title: "登录白屏", Project: "p", Stage: "plan_review", StageLabel: "待审方案"}},
+		Flows: []agentflow.Record{{ID: "20261206-100000", ItemKey: "bug:2339", ItemType: "bug", ItemID: "2339", Title: "登录白屏", Project: "p", Stage: agentflow.StagePlanReview, UpdatedAt: time.Now()}},
 	}
 	var state *core.Signal[WorkbenchData]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		state = core.NewSignalFunc(cx, snapshot, nil)
 		return Workbench(cx, WorkbenchProps{
-			DataFunc:       state.Get,
-			OnStartCLIFlow: func(domain.Item) {},
-			OnLoadLogs:     func(func([]LogEntryView, string)) { logLoads++ },
-			NotifyHistory:  store,
+			DataFunc:      state.Get,
+			Flow:          FlowHandlers{Start: func(domain.Item, func(string)) {}},
+			OnLoadLogs:    func(func([]LogEntryView, string)) { logLoads++ },
+			NotifyHistory: store,
 		})
 	}, workbenchTestOptions()...)
 
 	pages := []struct{ nav, page string }{
 		{"nav-agents", "agent-runs"},
-		{"nav-cli-flows", "cli-flows"},
+		{"nav-flows", "flows"},
 		{"nav-notify", "notify-history"},
 		{"nav-logs", "logs"},
 	}

@@ -1,0 +1,903 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentcli"
+	"chandao/zentaotray/internal/infrastructure/agentdispatch"
+	"chandao/zentaotray/internal/infrastructure/agentflow"
+	"chandao/zentaotray/internal/infrastructure/gitrepo"
+	"chandao/zentaotray/internal/ui"
+	"github.com/nsgo-dev/nsgo/core"
+)
+
+const (
+	// flowReminderFirstRun 是启动后第一次看「有没有待办可以生成方案」的等待。
+	flowReminderFirstRun = time.Minute
+	// flowReminderInterval 是之后每次检查的间隔。
+	flowReminderInterval = 10 * time.Minute
+	// maxFlowFileBytes 是界面里读出的记录文件上限（差异、输出、提示词）。
+	maxFlowFileBytes = 256 << 10
+	// maxProjectNotesBytes 是每份项目说明进提示词的上限。
+	maxProjectNotesBytes = 16 << 10
+	// flowMissingMessage 是记录已经不在（被删了）时的说明。
+	flowMissingMessage = "没有找到这条流程记录。"
+	// flowBusyMessage 是已有流程在推进、新的动作排不上时的说明。
+	flowBusyMessage = "已有处理流程在推进，请等它结束或先停止它。"
+)
+
+// flowState 保存全部处理流程的记录与单并发控制。
+type flowState struct {
+	mu      sync.Mutex
+	records map[string]agentflow.Record // 流程编号 → 最近一次保存的记录
+	run     *flowRun                    // 正在推进的那一条；空表示空闲
+}
+
+// flowRun 是正在推进的流程：占着唯一的名额，带着取消函数。
+type flowRun struct {
+	key    string
+	cancel context.CancelFunc
+}
+
+func (s *flowState) snapshot() []agentflow.Record {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.records) == 0 {
+		return nil
+	}
+	records := make([]agentflow.Record, 0, len(s.records))
+	for _, record := range s.records {
+		records = append(records, record)
+	}
+	sort.Slice(records, func(i, j int) bool { return records[i].UpdatedAt.After(records[j].UpdatedAt) })
+	return records
+}
+
+func (s *flowState) get(key string) (agentflow.Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.records[key]
+	return record, ok
+}
+
+func (s *flowState) put(record agentflow.Record) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.records == nil {
+		s.records = map[string]agentflow.Record{}
+	}
+	s.records[record.Key()] = record
+}
+
+// update 在锁里改一条记录：写回记账这类小改动用，apply 里的 Flow 不要带
+// OnUpdate，否则会回来拿同一把锁。
+func (s *flowState) update(key string, apply func(agentflow.Record) (agentflow.Record, error)) (agentflow.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.records[key]
+	if !ok {
+		return agentflow.Record{}, errors.New(flowMissingMessage)
+	}
+	updated, err := apply(record)
+	if err != nil {
+		return record, err
+	}
+	s.records[key] = updated
+	return updated, nil
+}
+
+func (s *flowState) busy() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.run != nil
+}
+
+// reserve 占住唯一的名额；已被占时返回 false。
+func (s *flowState) reserve(cancel context.CancelFunc) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != nil {
+		return false
+	}
+	s.run = &flowRun{cancel: cancel}
+	return true
+}
+
+// running 把名额记到一条流程名下。
+func (s *flowState) running(key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != nil {
+		s.run.key = key
+	}
+}
+
+func (s *flowState) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.run = nil
+}
+
+// cancel 停掉正在推进的流程；它正是 key 这条、或者还没记到名下时才算。
+func (s *flowState) cancel(key string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run == nil || s.run.key != "" && s.run.key != key {
+		return false
+	}
+	s.run.cancel()
+	return true
+}
+
+// open 报告某个事项上（itemKey）或某个代码目录上（repoDir）有没有未结束的
+// 流程：同一个事项、同一个仓库同时只走一条，否则两次的改动会算到一起。
+func (s *flowState) open(itemKey, repoDir string) (agentflow.Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, record := range s.records {
+		if record.Stage.Finished() || itemKey == "" && repoDir == "" {
+			continue
+		}
+		if itemKey != "" && record.ItemKey == itemKey || repoDir != "" && strings.EqualFold(record.Repo, repoDir) {
+			return record, true
+		}
+	}
+	return agentflow.Record{}, false
+}
+
+// flowStore 是处理流程的记录目录：<数据目录>/flow/<类型>-<编号>/<发起时间>/。
+func (r *workbenchRuntime) flowStore() agentflow.Store {
+	return agentflow.Store{Root: filepath.Join(r.dataDir, "flow")}
+}
+
+// loadFlows 在启动时读回全部记录。等人的流程照旧等人；上次退出时还在推进的
+// 那几条先不发布成「进行中」，收尾成失败后再交给界面，由人决定重来还是放弃。
+func (r *workbenchRuntime) loadFlows() {
+	records, err := r.flowStore().List()
+	if err != nil {
+		r.log.Errorf("读取处理流程记录失败: %v", err)
+		return
+	}
+	var stale []agentflow.Record
+	for _, record := range records {
+		if record.Stage.Busy() {
+			stale = append(stale, record)
+			continue
+		}
+		r.flows.put(record)
+	}
+	r.publishFlows()
+	for _, record := range stale {
+		go r.recoverFlow(record)
+	}
+}
+
+// recoverFlow 收尾一条上次退出时还在推进的流程。
+func (r *workbenchRuntime) recoverFlow(record agentflow.Record) {
+	defer r.guardPanic("收尾中断的处理流程")
+	ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
+	defer cancel()
+	flow := &agentflow.Flow{Store: r.flowStore(), OnUpdate: r.flowUpdated}
+	if repo, err := gitrepo.Open(record.Repo); err == nil {
+		flow.Repo = repo
+	}
+	record = flow.Recover(ctx, record)
+	r.log.Infof("处理流程收尾 事项=%s 编号=%s 阶段=%s 原因=%s", record.ItemKey, record.ID, record.Stage, record.Error)
+}
+
+// publishFlows 把记录推给界面。在界面线程调用。
+func (r *workbenchRuntime) publishFlows() {
+	records := r.flows.snapshot()
+	r.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+		data.Flows = records
+		return data
+	})
+}
+
+// flowUpdated 是流程每保存一次时的回调：更新内存里的记录、刷新界面；刚停下
+// 来等人时发一次桌面通知。在推进流程的协程里调用。
+func (r *workbenchRuntime) flowUpdated(record agentflow.Record) {
+	previous, existed := r.flows.get(record.Key())
+	r.flows.put(record)
+	r.cx.Post(r.publishFlows)
+	if title, body := waitingNotice(record, existed && previous.Stage == record.Stage); title != "" {
+		notification := core.Notification{ID: "flow-wait-" + record.Key() + "-" + string(record.Stage), Title: title, Body: body}
+		r.cx.Post(func() { _ = r.cx.ShowNotification(notification, nil) })
+	}
+}
+
+// waitingNotice 给刚进入等待阶段的流程配一条通知；不需要通知时标题为空。
+func waitingNotice(record agentflow.Record, alreadyWaiting bool) (string, string) {
+	if alreadyWaiting || !record.Stage.Waiting() || record.Stage == agentflow.StageWriteback {
+		return "", ""
+	}
+	switch record.Stage {
+	case agentflow.StagePlanReview:
+		return "方案待确认", "「" + record.Title + "」的梳理报告出来了，确认方案后才会动代码。"
+	case agentflow.StageBaselineFailed:
+		return "基线验证未通过", "「" + record.Title + "」：验证命令在改动之前就没通过，选择继续还是放弃。"
+	case agentflow.StageExecFailed:
+		return "处理流程停下了", "「" + record.Title + "」：" + record.Error
+	case agentflow.StageResultReview:
+		return "结果待确认", "「" + record.Title + "」改完了，请确认结果，再决定写不写回禅道。"
+	}
+	return "", ""
+}
+
+// flowSetup 是前置检查通过后定下来的运行参数。
+type flowSetup struct {
+	config  agentflow.Config
+	spec    agentcli.Spec
+	options agentcli.Options
+	notes   string
+}
+
+// flowPreflight 是发起前的检查，任何一项不过都说明怎么补。不读禅道。
+func (r *workbenchRuntime) flowPreflight(item domain.Item) (flowSetup, *gitrepo.Repo, string) {
+	var setup flowSetup
+	switch item.Type {
+	case domain.ItemBug, domain.ItemTask, domain.ItemStory:
+	default:
+		return setup, nil, "只有 Bug、任务和需求能生成方案。"
+	}
+	if domain.Finished(item.Status) {
+		return setup, nil, "这条事项已经完结，不再生成方案。"
+	}
+	if strings.TrimSpace(item.Project) == "" {
+		return setup, nil, "这条事项读不到项目名，定位不到代码目录：请从列表里打开它再试。"
+	}
+	if r.readOnly() {
+		return setup, nil, readOnlyMessage
+	}
+	settings := r.data.Get()
+	cli := settings.CLI
+	if !cli.Enabled {
+		return setup, nil, "请先在设置里打开「处理流程」的开关。"
+	}
+	spec, ok := agentcli.SpecFor(agentcli.Kind(cli.Client))
+	if !ok {
+		return setup, nil, "请先在设置里选择 CLI（workbuddy / zcode / qoder）。"
+	}
+	exe := strings.TrimSpace(cli.ExePath)
+	if exe == "" {
+		exe = spec.Executable
+	}
+	if !cliInstalled(exe) {
+		return setup, nil, "找不到 CLI 可执行文件：" + exe + "。请在设置里改正，或先安装它。"
+	}
+	if record, ok := r.flows.open(item.Key(), ""); ok {
+		return setup, nil, "这条事项已经有一条处理流程（" + record.Stage.Label() + "），先处理它。"
+	}
+	projectDir, err := agentdispatch.ProjectContextDir(settings.Agent.ProjectsDir, item.Project)
+	if err != nil {
+		return setup, nil, "找不到项目「" + item.Project + "」的目录：" + err.Error()
+	}
+	config, err := agentflow.LoadConfig(projectDir)
+	if err != nil {
+		return setup, nil, "项目「" + item.Project + "」还不能处理：" + err.Error()
+	}
+	if record, ok := r.flows.open("", config.Repo); ok {
+		return setup, nil, "代码目录上已有一条处理流程（「" + record.Title + "」，" + record.Stage.Label() + "），同一个仓库同时只走一条。"
+	}
+	repo, err := gitrepo.Open(config.Repo)
+	if err != nil {
+		return setup, nil, "处理配置里的代码目录不可用：" + err.Error()
+	}
+	normalized := cli.Normalized()
+	options := agentcli.Options{
+		ExePath: cli.ExePath, Args: cli.Args, Model: cli.Model,
+		Thinking: cli.Thinking, Context: cli.Context,
+		Timeout: time.Duration(normalized.TimeoutMinutes) * time.Minute,
+	}
+	if config.Model != "" {
+		options.Model = config.Model
+	}
+	return flowSetup{config: config, spec: spec, options: options, notes: projectNotes(projectDir)}, repo, ""
+}
+
+// cliInstalled 判断 CLI 的可执行文件找得到：写的是名字就到 PATH 里找。
+func cliInstalled(exe string) bool {
+	if exe == "" {
+		return false
+	}
+	if strings.ContainsAny(exe, `/\`) {
+		_, err := os.Stat(exe)
+		return err == nil
+	}
+	_, err := exec.LookPath(exe)
+	return err == nil
+}
+
+// projectNotes 读项目目录里的说明与指引，给提示词当项目约定；没有就不给。
+// 每份最多带到 maxProjectNotesBytes，太长的说明不把提示词撑满。
+func projectNotes(projectDir string) string {
+	var parts []string
+	for _, file := range []string{agentdispatch.ProjectBriefFile, agentdispatch.AgentGuideFile} {
+		if data, err := os.ReadFile(filepath.Join(projectDir, file)); err == nil {
+			if text := strings.TrimSpace(string(data)); text != "" {
+				parts = append(parts, "### "+file+"\n"+clipProjectNotes(text))
+			}
+		}
+	}
+	return strings.Join(parts, "\n\n")
+}
+
+// clipProjectNotes 把一份项目说明截到上限以内，并注明截过。
+func clipProjectNotes(text string) string {
+	if len(text) <= maxProjectNotesBytes {
+		return text
+	}
+	return cutAtRune(text, maxProjectNotesBytes) + "\n\n…（说明太长，已截断）"
+}
+
+// cutAtRune 把 text 截到不超过 max 字节，截点落在字的边界上：从 max 往回退到
+// 下一个字的开头。只丢掉结尾的续字节不够——截点落在一个字的开头字节之后时，
+// 还会留下半个字。
+func cutAtRune(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	for max > 0 && text[max]&0xC0 == 0x80 {
+		max--
+	}
+	return text[:max]
+}
+
+// startFlow 发起一条处理流程：前置检查、读事项详情、下附件，然后只读地梳理，
+// 停在方案待确认。done 在界面线程收到给用户看的原因（发起成功为空）。
+func (r *workbenchRuntime) startFlow(item domain.Item, done func(errorMessage string)) {
+	if done == nil {
+		return
+	}
+	go func() {
+		defer r.guardPanic("发起处理流程")
+		runCtx, cancel := context.WithCancel(r.ctx)
+		if !r.flows.reserve(cancel) {
+			cancel()
+			r.cx.Post(func() { done(flowBusyMessage) })
+			return
+		}
+		defer r.flows.release()
+		setup, repo, message := r.flowPreflight(item)
+		if message != "" {
+			r.cx.Post(func() { done(message) })
+			return
+		}
+		detail, message := r.flowItemDetail(item)
+		if message == "" && domain.Finished(detail.Status) {
+			message = "这条事项已经完结，不再生成方案。"
+		}
+		if message != "" {
+			r.cx.Post(func() { done(message) })
+			return
+		}
+		session, _ := r.currentSession()
+		flow := &agentflow.Flow{
+			Store: r.flowStore(), Repo: repo, Runner: r.flowRunner(), Spec: setup.spec, Options: setup.options,
+			VerifyCommand: setup.config.Verify, VerifyTimeout: setup.config.VerifyTimeout(),
+			ProtectedPaths: setup.config.ProtectedPaths, ProjectNotes: setup.notes,
+			FetchAttachments: r.flowAttachmentSaver(detail, session),
+			RunCommand:       r.flowVerifyCommand,
+			OnUpdate:         r.flowUpdated,
+			Item:             item, Detail: detail,
+		}
+		record, err := flow.Start(runCtx, item)
+		if err != nil {
+			message = err.Error()
+		}
+		r.log.Infof("处理流程发起 事项=%s 项目=%s 代码目录=%s 模型=%s 阶段=%s 原因=%s",
+			item.Key(), item.Project, setup.config.Repo, setup.options.Model, record.Stage, firstNonEmpty(record.Error, message))
+		r.cx.Post(func() { done(message) })
+	}()
+}
+
+// flowItemDetail 读事项的完整详情（正文、分组字段、备注历史、附件清单）。
+func (r *workbenchRuntime) flowItemDetail(item domain.Item) (domain.ItemDetail, string) {
+	if fetch := r.flowFetchDetail; fetch != nil {
+		detail, err := fetch(item)
+		if err != nil {
+			return domain.ItemDetail{}, "读取事项详情失败：" + err.Error()
+		}
+		return detail, ""
+	}
+	if r.data.Get().NeedsLogin {
+		return domain.ItemDetail{}, "请先登录禅道账号。"
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		return domain.ItemDetail{}, "请先登录禅道账号。"
+	}
+	r.opMu.Lock()
+	if !r.isCurrent(generation) {
+		r.opMu.Unlock()
+		return domain.ItemDetail{}, "登录状态变了，请重新发起。"
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+	detail, err := controller.FetchItemDetailByID(ctx, item.Type, item.ID)
+	cancel()
+	r.opMu.Unlock()
+	if err != nil {
+		return domain.ItemDetail{}, "读取事项详情失败：" + userMessage(err)
+	}
+	return detail, ""
+}
+
+// flowAttachmentSaver 返回把事项附件下到流程目录的函数：单个失败跳过，不
+// 影响流程。没登录、网关不支持下载时什么都不下。
+func (r *workbenchRuntime) flowAttachmentSaver(detail domain.ItemDetail, session *accountSession) func(string) ([]agentflow.Attachment, error) {
+	return func(dir string) ([]agentflow.Attachment, error) {
+		if len(detail.Attachments) == 0 || session == nil {
+			return nil, nil
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, err
+		}
+		var saved []agentflow.Attachment
+		for index, attachment := range detail.Attachments {
+			if index >= domain.MaxCommentAttachments || strings.TrimSpace(attachment.URL) == "" {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+			data, err := session.gateway.DownloadAttachment(ctx, attachment.URL, domain.MaxCommentAttachmentBytes)
+			cancel()
+			if err != nil {
+				continue
+			}
+			path := filepath.Join(dir, fmt.Sprintf("%02d-%s", index+1, flowFileName(attachment.Name)))
+			if err := os.WriteFile(path, data, 0o644); err != nil {
+				continue
+			}
+			saved = append(saved, agentflow.Attachment{Name: attachment.Name, Path: path})
+		}
+		return saved, nil
+	}
+}
+
+// flowFileName 把附件名理成能落盘的文件名。
+func flowFileName(name string) string {
+	cleaned := strings.TrimLeft(strings.NewReplacer(
+		"\\", "_", "/", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_",
+	).Replace(strings.TrimSpace(name)), ".")
+	if strings.TrimSpace(cleaned) == "" {
+		return "attachment"
+	}
+	return cleaned
+}
+
+// flowRunner 是调 CLI 的执行器；留空用真实的那一个。
+func (r *workbenchRuntime) flowRunner() agentflow.Runner {
+	if r.flowCli != nil {
+		return r.flowCli
+	}
+	return agentcli.Runner{}
+}
+
+// flowFor 为一条已有记录组装流程对象：验证命令、保护的路径用发起时记下的，
+// CLI 参数用当前设置，事项数据从记录目录读回。needRepo 为 false 时代码目录
+// 不可用也不算错（驳回、放弃用不到它）。
+func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*agentflow.Flow, error) {
+	settings := r.data.Get()
+	cli := settings.CLI
+	spec, _ := agentcli.SpecFor(agentcli.Kind(cli.Client))
+	normalized := cli.Normalized()
+	options := agentcli.Options{
+		ExePath: cli.ExePath, Args: cli.Args, Model: cli.Model,
+		Thinking: cli.Thinking, Context: cli.Context,
+		Timeout: time.Duration(normalized.TimeoutMinutes) * time.Minute,
+	}
+	flow := &agentflow.Flow{
+		Store: r.flowStore(), Runner: r.flowRunner(), Spec: spec, Options: options,
+		VerifyCommand: record.VerifyCommand, ProtectedPaths: record.ProtectedPaths,
+		RunCommand: r.flowVerifyCommand, OnUpdate: r.flowUpdated,
+	}
+	if config, err := r.flowProjectConfig(record.Project); err == nil {
+		flow.VerifyTimeout = config.VerifyTimeout()
+		if config.Model != "" {
+			flow.Options.Model = config.Model
+		}
+	}
+	repo, err := gitrepo.Open(record.Repo)
+	if err != nil && needRepo {
+		return nil, errors.New("代码目录不可用：" + err.Error())
+	}
+	flow.Repo = repo
+	if err := flow.LoadFacts(record); err != nil && needRepo {
+		return nil, err
+	}
+	return flow, nil
+}
+
+// flowProjectConfig 重新读一遍项目的处理配置：验证用时上限、模型可能改过。
+func (r *workbenchRuntime) flowProjectConfig(project string) (agentflow.Config, error) {
+	settings := r.data.Get()
+	projectDir, err := agentdispatch.ProjectContextDir(settings.Agent.ProjectsDir, project)
+	if err != nil {
+		return agentflow.Config{}, err
+	}
+	return agentflow.LoadConfig(projectDir)
+}
+
+// flowAction 是界面上对一条流程能做的一个动作。advance 为 true 表示会调 CLI
+// 或跑验证：要占住唯一的名额，可以被「停止」打断。
+type flowAction struct {
+	advance bool
+	run     func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error)
+}
+
+// actOnFlow 在后台对一条流程做一个动作。done 在界面线程收到给用户看的原因
+// （完成为空）。
+func (r *workbenchRuntime) actOnFlow(key, name string, action flowAction, done func(errorMessage string)) {
+	if done == nil {
+		done = func(string) {}
+	}
+	go func() {
+		defer r.guardPanic(name)
+		record, ok := r.flows.get(key)
+		if !ok {
+			r.cx.Post(func() { done(flowMissingMessage) })
+			return
+		}
+		ctx := r.ctx
+		if action.advance {
+			runCtx, cancel := context.WithCancel(r.ctx)
+			if !r.flows.reserve(cancel) {
+				cancel()
+				r.cx.Post(func() { done(flowBusyMessage) })
+				return
+			}
+			defer r.flows.release()
+			r.flows.running(key)
+			ctx = runCtx
+		}
+		flow, err := r.flowFor(record, action.advance)
+		if err == nil {
+			if _, err = action.run(ctx, flow, record); err == nil {
+				r.cx.Post(func() { done("") })
+				return
+			}
+		}
+		// 处理流程的错误本来就是写给用户看的，原样转述。
+		r.log.Infof("处理流程%s没有完成 事项=%s：%v", name, record.ItemKey, err)
+		message := err.Error()
+		r.cx.Post(func() { done(message) })
+	}()
+}
+
+func (r *workbenchRuntime) approveFlow(key string, plan agentflow.Plan, done func(string)) {
+	r.actOnFlow(key, "批准方案", flowAction{advance: true, run: func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.Approve(ctx, record, plan)
+	}}, done)
+}
+
+func (r *workbenchRuntime) reinvestigateFlow(key, feedback string, done func(string)) {
+	r.actOnFlow(key, "重新梳理", flowAction{advance: true, run: func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.Reinvestigate(ctx, record, feedback)
+	}}, done)
+}
+
+func (r *workbenchRuntime) rejectFlow(key, reason string, done func(string)) {
+	r.actOnFlow(key, "驳回方案", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.Reject(record, reason)
+	}}, done)
+}
+
+func (r *workbenchRuntime) continueFlow(key string, done func(string)) {
+	r.actOnFlow(key, "基线失败后继续", flowAction{advance: true, run: func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.ContinueAfterBaseline(ctx, record)
+	}}, done)
+}
+
+// executeFlow 重试失败的那一步，或带着意见重做。
+func (r *workbenchRuntime) executeFlow(key, feedback string, done func(string)) {
+	r.actOnFlow(key, "重试", flowAction{advance: true, run: func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.Execute(ctx, record, feedback)
+	}}, done)
+}
+
+func (r *workbenchRuntime) acceptFlow(key string, done func(string)) {
+	r.actOnFlow(key, "接受结果", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.Accept(record)
+	}}, done)
+}
+
+func (r *workbenchRuntime) abandonFlow(key, reason string, done func(string)) {
+	r.actOnFlow(key, "放弃流程", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.Abandon(record, reason)
+	}}, done)
+}
+
+// stopFlow 停掉正在推进的这条流程：CLI 被结束，这一步记为失败。
+func (r *workbenchRuntime) stopFlow(key string) {
+	r.flows.cancel(key)
+}
+
+// commentFlow 把人改好的备注写进禅道，并把结果记到流程里。
+func (r *workbenchRuntime) commentFlow(key, comment string, done func(errorMessage string)) {
+	if done == nil {
+		return
+	}
+	record, ok := r.flows.get(key)
+	if !ok {
+		done(flowMissingMessage)
+		return
+	}
+	if strings.TrimSpace(comment) == "" {
+		done("请先填写备注内容。")
+		return
+	}
+	if r.readOnly() {
+		done(readOnlyMessage)
+		return
+	}
+	controller, generation, _, ok := r.currentController()
+	if !ok {
+		done("请先登录禅道账号。")
+		return
+	}
+	item := domain.Item{ID: record.ItemID, Type: domain.ItemType(record.ItemType)}
+	go func() {
+		defer r.guardPanic("处理流程写备注")
+		r.opMu.Lock()
+		if !r.isCurrent(generation) {
+			r.opMu.Unlock()
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
+		err := controller.AddCommentWithFiles(ctx, item, comment, nil)
+		cancel()
+		r.opMu.Unlock()
+		entry := agentflow.Writeback{Kind: agentflow.WritebackComment, Summary: "已写备注：" + firstLine(comment)}
+		message := ""
+		if err != nil {
+			entry.Err, message = userMessage(err), userMessage(err)
+		}
+		r.recordWriteback(key, entry)
+		r.cx.Post(func() { done(message) })
+	}()
+}
+
+// noteItemWriteback 把人在详情页做的写操作记到这条事项的流程里：只有停在
+// 「写回待定」的流程才记。
+func (r *workbenchRuntime) noteItemWriteback(item domain.Item, entry agentflow.Writeback) {
+	key := r.flows.writingBack(item.Key())
+	if key == "" {
+		return
+	}
+	go func() {
+		defer r.guardPanic("记录写回")
+		r.recordWriteback(key, entry)
+	}()
+}
+
+// writingBack 返回某个事项停在「写回待定」的那条流程的编号；没有时为空。
+func (s *flowState) writingBack(itemKey string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key, record := range s.records {
+		if record.ItemKey == itemKey && record.Stage == agentflow.StageWriteback {
+			return key
+		}
+	}
+	return ""
+}
+
+// recordWriteback 往流程里记一项写回并刷新界面。
+func (r *workbenchRuntime) recordWriteback(key string, entry agentflow.Writeback) {
+	flow := &agentflow.Flow{Store: r.flowStore()}
+	if _, err := r.flows.update(key, func(record agentflow.Record) (agentflow.Record, error) {
+		return flow.AddWriteback(record, entry)
+	}); err != nil {
+		r.log.Errorf("记录写回失败 流程=%s：%v", key, err)
+	}
+	r.cx.Post(r.publishFlows)
+}
+
+// finishFlow 结束流程：写没写回都归档。
+func (r *workbenchRuntime) finishFlow(key string, done func(string)) {
+	r.actOnFlow(key, "归档", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.FinishWriteback(record)
+	}}, done)
+}
+
+// flowTimeline 读一条流程的事件流。
+func (r *workbenchRuntime) flowTimeline(key string, done func([]agentflow.Event, string)) {
+	if done == nil {
+		return
+	}
+	record, ok := r.flows.get(key)
+	if !ok {
+		done(nil, flowMissingMessage)
+		return
+	}
+	go func() {
+		defer r.guardPanic("读取处理流程时间线")
+		events, err := r.flowStore().Timeline(record)
+		if err != nil {
+			r.cx.Post(func() { done(nil, "读取时间线失败："+err.Error()) })
+			return
+		}
+		r.cx.Post(func() { done(events, "") })
+	}()
+}
+
+// flowFile 读记录目录里的一个文件（差异、输出、提示词、验证结果）。
+func (r *workbenchRuntime) flowFile(key, rel string, done func(content string, errorMessage string)) {
+	if done == nil {
+		return
+	}
+	record, ok := r.flows.get(key)
+	if !ok {
+		done("", flowMissingMessage)
+		return
+	}
+	go func() {
+		defer r.guardPanic("读取处理流程文件")
+		data, err := r.flowStore().Read(record, rel)
+		if err != nil {
+			r.cx.Post(func() { done("", "读取失败："+err.Error()) })
+			return
+		}
+		content := string(data)
+		if len(content) > maxFlowFileBytes {
+			content = cutAtRune(content, maxFlowFileBytes) + "\n…（文件太大，界面只显示开头部分，完整内容在记录目录里）"
+		}
+		r.cx.Post(func() { done(content, "") })
+	}()
+}
+
+// openFlowDir 在资源管理器里打开一条流程的记录目录。
+func (r *workbenchRuntime) openFlowDir(key string) {
+	record, ok := r.flows.get(key)
+	if !ok || record.Dir == "" {
+		r.postNotice(flowMissingMessage)
+		return
+	}
+	if err := openDirectory(record.Dir); err != nil {
+		r.postNotice("无法打开记录目录：" + err.Error())
+	}
+}
+
+// flowLoop 定时看有没有新的待办可以生成方案。只提醒、不动手。
+func (r *workbenchRuntime) flowLoop(ctx context.Context) {
+	first := time.NewTimer(flowReminderFirstRun)
+	defer first.Stop()
+	ticker := time.NewTicker(flowReminderInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-first.C:
+			r.remindFlowCandidates()
+		case <-ticker.C:
+			r.remindFlowCandidates()
+		}
+	}
+}
+
+// remindFlowCandidates 提醒有新的待办可以生成方案。要同时满足：处理流程已
+// 打开、CLI 已选、禅道连着且不是只读、事项所在的项目配好了处理配置。同一条
+// 事项只提醒一次。
+func (r *workbenchRuntime) remindFlowCandidates() {
+	settings := r.data.Get()
+	if !settings.CLI.Enabled || strings.TrimSpace(settings.CLI.Client) == "" {
+		return
+	}
+	if settings.ReadOnly || settings.NeedsLogin || !settings.Connected {
+		return
+	}
+	items := settings.AllItems
+	if len(items) == 0 {
+		items = settings.Items
+	}
+	if r.flowReminded == nil {
+		r.flowReminded = map[string]bool{}
+	}
+	seen := map[string]bool{}
+	var fresh []domain.Item
+	// 一个项目只查一次处理配置。
+	configured := map[string]bool{}
+	projectReady := func(project string) bool {
+		if ready, known := configured[project]; known {
+			return ready
+		}
+		projectDir, err := agentdispatch.ProjectContextDir(settings.Agent.ProjectsDir, project)
+		if err == nil {
+			_, err = agentflow.LoadConfig(projectDir)
+		}
+		configured[project] = err == nil
+		return err == nil
+	}
+	for _, item := range items {
+		seen[item.Key()] = true
+		if !flowSupported(item) || domain.Finished(item.Status) || item.Project == "" || r.flowReminded[item.Key()] {
+			continue
+		}
+		if _, open := r.flows.open(item.Key(), ""); open {
+			continue
+		}
+		if !projectReady(item.Project) {
+			continue
+		}
+		fresh = append(fresh, item)
+	}
+	// 列表里已经没有的事项不再占着「提醒过」的名额：它再出现时重新提醒。
+	for key := range r.flowReminded {
+		if !seen[key] {
+			delete(r.flowReminded, key)
+		}
+	}
+	if len(fresh) == 0 {
+		return
+	}
+	for _, item := range fresh {
+		r.flowReminded[item.Key()] = true
+	}
+	notification := core.Notification{ID: "flow-candidates", Title: "有新的待办可以处理", Body: flowCandidateBody(fresh)}
+	r.cx.Post(func() { _ = r.cx.ShowNotification(notification, nil) })
+}
+
+// flowSupported 报告这种事项能不能走处理流程。
+func flowSupported(item domain.Item) bool {
+	switch item.Type {
+	case domain.ItemBug, domain.ItemTask, domain.ItemStory:
+		return true
+	}
+	return false
+}
+
+func flowCandidateBody(items []domain.Item) string {
+	names := make([]string, 0, 3)
+	for _, item := range items {
+		if len(names) == 3 {
+			break
+		}
+		names = append(names, "「"+item.Title+"」")
+	}
+	body := strings.Join(names, "、")
+	if len(items) > 3 {
+		body += fmt.Sprintf(" 等 %d 条", len(items))
+	}
+	return ui.ItemTypeLabel(items[0].Type) + " " + body + " 可以生成方案：打开事项详情，点「生成方案」。"
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+// firstLine 取备注的第一行，作为写回记录的摘要。
+func firstLine(text string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	runes := []rune(line)
+	if len(runes) > 60 {
+		line = string(runes[:60]) + "…"
+	}
+	return line
+}
+
+// writebackActionLabel 是写回记录里对禅道操作的叫法。
+func writebackActionLabel(action string) string {
+	if label := map[string]string{
+		"resolve": "解决", "finish": "完成", "close": "关闭", "activate": "激活", "start": "开始",
+		"pause": "暂停", "cancel": "取消", "restart": "继续", "assignTo": "指派", "confirm": "确认",
+		"recordWorkhour": "记录工时", "edit": "编辑", "change": "变更",
+	}[action]; label != "" {
+		return label
+	}
+	return action
+}

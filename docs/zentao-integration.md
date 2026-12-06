@@ -842,7 +842,8 @@ go run ./cmd/zentaoctl -base … -account … -password … -form task:start:108
 | 批量操作 | `internal/domain/batch.go`、`internal/infrastructure/zentao/batch.go`、`internal/application/controller.go`（RunBatchAction）、`internal/ui/batch_actions.go`、`runtime_batch.go` |
 | 完整详情导出与独立窗体 | `internal/infrastructure/zentao/detail.go`、`internal/ui/item_export.go` |
 | 待我评审页 | `internal/ui/review_panel.go`、`runtime.go`（loadReviewItems） |
-| 智能体 / CLI 流程 / 通知 / 日志页 | `internal/ui/agent_runs_page.go`、`cli_flows_page.go`、`history_page.go`、`logs_page.go`、`runtime.go`（writeBackComment / loadLogs） |
+| 智能体 / 处理流程 / 通知 / 日志页 | `internal/ui/agent_runs_page.go`、`flows_page.go`（`flows_plan_panel.go`、`flows_result_panel.go`）、`history_page.go`、`logs_page.go`、`runtime.go`（writeBackComment / loadLogs） |
+| 处理流程（梳理 → 方案确认 → 执行 → 验证 → 人工写回） | `internal/infrastructure/agentflow/`、`gitrepo/`、`agentcli/`、`runtime_flow.go`、`internal/ui/flows_page.go`、`internal/ui/item_detail.go`（发起入口）；项目配置 `projects/<项目名>/处理配置.json` |
 | 按编号打开 | `internal/ui/open_reference.go`、`runtime.go`（openItemByID）、`internal/infrastructure/zentao/detail.go`（头部与状态） |
 | 「我的」概览 | `internal/infrastructure/zentao/dashboard.go`、`service.go`（FetchMyDashboard）、`client.go`（dashboardPaths） |
 | 「我创建的 Bug」页签 | `internal/ui/my_dashboard.go`、`runtime.go`（loadCreatedBugs）、`service.go`（FetchCreatedBugs）、`client.go`（createdBugPageCandidates）、`internal/application/controller.go`（SetCreatedBaseline） |

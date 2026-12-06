@@ -76,7 +76,7 @@ func TestSettingsReadOnlySwitchAppliesImmediately(t *testing.T) {
 	if app.Find("id:readonly-mode").Props.Checked {
 		t.Fatal("read-only switch is on for a writable instance")
 	}
-	app.Find("text:打开后这个禅道只看不改：不提交禅道操作和备注，CLI 自动处理与写回也不可用。")
+	app.Find("text:打开后这个禅道只看不改：不提交禅道操作和备注，也不能发起处理流程。")
 
 	app.Press("id:readonly-mode")
 	app.Settle()
@@ -109,7 +109,7 @@ func TestSettingsReadOnlySwitchAppliesImmediately(t *testing.T) {
 	if !app.Find("id:readonly-mode").Props.Checked {
 		t.Fatal("the switch did not follow the confirmed read-only state")
 	}
-	app.Find("text:已打开：这个禅道只看不改，不提交禅道操作和备注，CLI 自动处理与写回也不可用。")
+	app.Find("text:已打开：这个禅道只看不改，不提交禅道操作和备注，也不能发起处理流程。")
 	if app.Exists("id:readonly-error") {
 		t.Fatal("the earlier save error is still shown after a successful switch")
 	}

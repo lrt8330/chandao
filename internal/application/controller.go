@@ -155,7 +155,7 @@ func (c *Controller) UpdateAgentSettings(ctx context.Context, agent AgentSetting
 	return nil
 }
 
-// UpdateCLISettings 保存「CLI 自动处理」配置；校验失败不落盘。
+// UpdateCLISettings 保存「处理流程」的 CLI 配置；校验失败不落盘。
 func (c *Controller) UpdateCLISettings(ctx context.Context, cli CLISettings) error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()

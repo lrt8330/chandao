@@ -1,0 +1,239 @@
+package agentflow
+
+import (
+	"fmt"
+	"strings"
+
+	"chandao/zentaotray/internal/domain"
+)
+
+// Attachment 是一个已下载到流程目录的事项附件。
+type Attachment struct {
+	Name string
+	Path string
+}
+
+// typeLabel 是事项类型在提示词与备注里的叫法。
+func typeLabel(kind domain.ItemType) string {
+	switch kind {
+	case domain.ItemBug:
+		return "Bug"
+	case domain.ItemTask:
+		return "任务"
+	case domain.ItemStory:
+		return "需求"
+	}
+	return string(kind)
+}
+
+// StartLabel 是事项详情页那个按钮上的字。
+func StartLabel(kind domain.ItemType) string {
+	if kind == domain.ItemBug {
+		return "生成修复方案"
+	}
+	return "生成实现方案"
+}
+
+// itemBlock 是梳理与执行两类提示词共用的事项数据区：标题、正文、备注历史、
+// 附件与禅道链接。不带禅道会话参数。
+func itemBlock(item domain.Item, detail domain.ItemDetail, attachments []Attachment) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 事项（禅道%s #%s，项目 %s）\n\n### %s\n\n", typeLabel(item.Type), item.ID, strings.TrimSpace(item.Project), strings.TrimSpace(item.Title))
+	if body := strings.TrimSpace(detail.Main); body != "" {
+		b.WriteString("正文：\n\n")
+		b.WriteString(body)
+		b.WriteString("\n\n")
+	}
+	if side := strings.TrimSpace(detail.Side); side != "" {
+		b.WriteString("侧栏信息：\n\n")
+		b.WriteString(side)
+		b.WriteString("\n\n")
+	}
+	if len(detail.History) > 0 {
+		b.WriteString("禅道里的备注与操作历史（从早到晚）：\n\n")
+		for _, entry := range detail.History {
+			fmt.Fprintf(&b, "- %s\n", strings.TrimSpace(entry))
+		}
+		b.WriteString("\n")
+	}
+	if len(attachments) > 0 {
+		b.WriteString("附件（已下载到本地，可以打开看）：\n\n")
+		for _, attachment := range attachments {
+			fmt.Fprintf(&b, "- %s：%s\n", attachment.Name, attachment.Path)
+		}
+		b.WriteString("\n")
+	}
+	if url := strings.TrimSpace(item.URL); url != "" {
+		fmt.Fprintf(&b, "禅道链接：%s\n\n", url)
+	}
+	return b.String()
+}
+
+// InvestigatePrompt 让 CLI 只读地梳理事项，产出九个小节的报告。
+func InvestigatePrompt(facts ItemFacts, feedback string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "你要帮我梳理一条禅道%s，产出一份我可以直接批准执行的方案。这一步只读：不要修改、新建或删除任何文件，不要运行会改动仓库或环境的命令（不格式化、不安装依赖、不生成文件）。看代码用只读的办法：读文件、git log、git show、git blame、grep、find 这些只读命令都可以用；验证命令、构建、格式化、安装依赖这类会改动环境的会被拒绝，被拒绝了不要换办法重试，也不要交给子代理去做。\n\n", typeLabel(facts.Item.Type))
+	b.WriteString(itemBlock(facts.Item, facts.Detail, facts.Attachments))
+	b.WriteString("## 仓库现状\n\n")
+	fmt.Fprintf(&b, "- 代码目录：%s\n", facts.Repo)
+	if facts.Branch != "" {
+		fmt.Fprintf(&b, "- 分支：%s（提交 %s）\n", facts.Branch, shortHash(facts.Commit))
+	}
+	if len(facts.Log) > 0 {
+		b.WriteString("- 最近的提交：\n")
+		for _, entry := range facts.Log {
+			fmt.Fprintf(&b, "  - %s\n", entry)
+		}
+	}
+	if len(facts.TopLevel) > 0 {
+		fmt.Fprintf(&b, "- 顶层目录与文件：%s\n", strings.Join(facts.TopLevel, "、"))
+	}
+	if len(facts.Dirty) > 0 {
+		b.WriteString("- 已经有的未提交改动（不是我这次造成的，不要动它们）：\n")
+		for _, entry := range facts.Dirty {
+			fmt.Fprintf(&b, "  - %s\n", entry)
+		}
+	} else {
+		b.WriteString("- 工作目录是干净的，没有未提交的改动。\n")
+	}
+	fmt.Fprintf(&b, "- 验证命令：%s（批准后工具会先跑一遍基线验证；这一步只读，跑不了就不用跑，写清怎么验即可）\n", facts.Verify)
+	if len(facts.Protected) > 0 {
+		fmt.Fprintf(&b, "- 不允许改动的路径：%s\n", strings.Join(facts.Protected, "、"))
+	}
+	b.WriteString("\n## 项目约定\n\n")
+	if notes := strings.TrimSpace(facts.ProjectNotes); notes != "" {
+		b.WriteString(notes)
+	} else {
+		b.WriteString("（没有提供）")
+	}
+	b.WriteString("\n\n## 梳理要求\n\n")
+	b.WriteString("1. 实际打开相关文件再下结论；凡是对代码的判断都写成「文件:行」并贴出关键代码，路径相对仓库根，行号从文件开头数。\n")
+	b.WriteString("2. 查相关文件最近的提交记录，判断问题是不是刚引入的。\n")
+	b.WriteString("3. 找出同类问题以前是怎么修的、相近的功能是怎么做的。\n")
+	b.WriteString("4. 找出所有会受影响的调用方、模块、接口和数据，不只有出错的那一处。\n")
+	if facts.Item.Type == domain.ItemBug {
+		b.WriteString("5. 根因把握不大就如实写「推测」，并写明还需要什么才能确认。\n")
+	} else {
+		b.WriteString("5. 先写清要做什么、不做什么，再写现有实现离目标差什么；把握不大就如实写「推测」。\n")
+	}
+	b.WriteString("6. 验收标准要能逐条检验，每条写明怎么验（看哪里、跑什么）。\n")
+	b.WriteString("7. 事项没说、代码里也没有明确依据的地方，写进「假设」，不要自己补成规则；会影响方案选择的，写进「需要你确认」。\n")
+	b.WriteString("8. 方案给 1–3 个候选并标出推荐项；推荐项写出分步清单：要改哪些文件、每步做什么、怎么验证。\n")
+	b.WriteString("9. 不要提出范围以外的改动；想到了就写进「范围外」。\n")
+	if feedback = strings.TrimSpace(feedback); feedback != "" {
+		b.WriteString("\n## 上一轮意见（这一轮必须回应）\n\n")
+		b.WriteString(feedback)
+		b.WriteString("\n")
+	}
+	b.WriteString("\n## 输出格式（严格遵守）\n\n")
+	b.WriteString("直接输出最终报告，不要开场白，不要思考过程。按下面的标题原样输出九个小节：标题单独成行，不加编号、不改字；每个小节都要有内容，确实没有的写「无」。\n\n")
+	for _, title := range ReportSections {
+		fmt.Fprintf(&b, "## %s\n\n", title)
+		hint := map[string]string{
+			"问题":    "Bug 用 2–4 句写期望行为与实际行为；任务、需求写要达成什么、范围到哪。",
+			"现状":    "Bug：根因判断、证据（文件:行与代码片段）、把握程度（确定 / 较可能 / 推测）。任务、需求：现有实现离目标差什么，同样带证据和把握程度。",
+			"影响面":   "受影响的调用方、模块、接口、数据。",
+			"验证思路":  "Bug：能复现问题的测试或脚本；任务、需求：能体现验收标准的测试。写明它为什么能说明问题。",
+			"方案":    "候选方案与推荐项的分步清单。",
+			"验收标准":  "每条一行，以「- 」开头，可以逐条检验。",
+			"假设":    "每条一行，以「- 」开头；没有就写「- 无」。",
+			"需要你确认": "每条一行，以「- 」开头；没有就写「- 无」。",
+			"范围外":   "明确不打算改的；没有就写「- 无」。",
+		}[title]
+		fmt.Fprintf(&b, "%s\n\n", hint)
+	}
+	return b.String()
+}
+
+// ExecutePrompt 让 CLI 按已批准的方案在代码目录里修改，并以四个小节结尾。
+func ExecutePrompt(facts ItemFacts, plan Plan, feedback string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "请按下面这份已批准的方案处理一条禅道%s，直接在当前的代码目录里修改。\n\n", typeLabel(facts.Item.Type))
+	b.WriteString(itemBlock(facts.Item, facts.Detail, facts.Attachments))
+	b.WriteString("## 已批准的方案\n\n")
+	b.WriteString(plan.Text)
+	b.WriteString("\n\n## 验收标准\n\n")
+	for _, criterion := range plan.Acceptance {
+		fmt.Fprintf(&b, "- %s\n", criterion)
+	}
+	b.WriteString("\n## 必须遵守的约束\n\n")
+	b.WriteString("1. 只做方案里写的事。方案没写、又需要业务判断的地方不要自己定：停下来，在结尾的「需要你决定」里写清楚。\n")
+	if len(facts.Protected) > 0 {
+		fmt.Fprintf(&b, "2. 不要改这些路径：%s。\n", strings.Join(facts.Protected, "、"))
+	}
+	b.WriteString("3. 不要提交、不要推送、不要切换分支、不要安装全局软件、不要改代码目录之外的文件。\n")
+	if len(facts.Dirty) > 0 {
+		b.WriteString("4. 不要动这些原有的未提交改动：\n")
+		for _, entry := range facts.Dirty {
+			fmt.Fprintf(&b, "   - %s\n", entry)
+		}
+	}
+	b.WriteString("5. 不要为了通过验证而删改测试或绕过检查，除非方案里明确要求。\n")
+	if constraints := strings.TrimSpace(plan.Constraints); constraints != "" {
+		b.WriteString("\n我另外要求的约束：\n\n")
+		b.WriteString(constraints)
+		b.WriteString("\n")
+	}
+	if len(plan.Answers) > 0 {
+		b.WriteString("\n## 我对方案的确认\n\n")
+		for _, qa := range plan.Answers {
+			fmt.Fprintf(&b, "- 问：%s\n  答：%s\n", qa.Question, qa.Answer)
+		}
+	}
+	if feedback = strings.TrimSpace(feedback); feedback != "" {
+		b.WriteString("\n## 上一轮意见（这一轮必须解决）\n\n")
+		b.WriteString(feedback)
+		b.WriteString("\n")
+	}
+	fmt.Fprintf(&b, "\n## 验证\n\n改完后在代码目录里运行验证命令，把命令和关键输出写进「验证结果」：%s\n\n", facts.Verify)
+	b.WriteString("## 输出格式（严格遵守）\n\n")
+	b.WriteString("最后按下面的标题原样输出四个小节：标题单独成行、不改字；没有内容的小节写「- 无」。\n\n")
+	b.WriteString("## 已完成\n- <改了哪些文件、每一处改了什么>\n\n")
+	b.WriteString("## 验证结果\n- <跑过的命令与关键输出；没跑或失败要如实写>\n\n")
+	b.WriteString("## 偏离方案\n- <和方案不一样的地方；没有就写「- 无」>\n\n")
+	b.WriteString("## 需要你决定\n- <需要人来定的事；没有就写「- 无」>\n")
+	return b.String()
+}
+
+// DefaultWritebackComment 组装写回禅道的备注：现状、改动、验证、验收标准，
+// 并注明经过人工确认。内容由人改过再提交。
+func DefaultWritebackComment(record Record) string {
+	var b strings.Builder
+	b.WriteString("禅道助手 · 处理流程（已人工确认）\n\n")
+	if state := strings.TrimSpace(record.Report.Section("现状")); state != "" {
+		b.WriteString("现状：\n" + clip(state, 800) + "\n\n")
+	}
+	if done := strings.TrimSpace(record.LastOutcome().Done); done != "" {
+		b.WriteString("改动：\n" + clip(done, 2000) + "\n\n")
+	}
+	if verified := strings.TrimSpace(record.LastOutcome().Verified); verified != "" {
+		b.WriteString("验证：\n" + clip(verified, 1200) + "\n\n")
+	}
+	if len(record.Plan.Acceptance) > 0 {
+		b.WriteString("验收标准：\n")
+		for _, criterion := range record.Plan.Acceptance {
+			fmt.Fprintf(&b, "- %s\n", criterion)
+		}
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func shortHash(commit string) string {
+	if len(commit) > 10 {
+		return commit[:10]
+	}
+	return commit
+}
+
+// clip 把一段文字限制在大约 max 字节以内（按行截断），免得提示词和备注被
+// 长输出淹没。
+func clip(text string, max int) string {
+	if len(text) <= max {
+		return text
+	}
+	cut := text[:max]
+	if index := strings.LastIndex(cut, "\n"); index > max/2 {
+		cut = cut[:index]
+	}
+	return strings.TrimRight(cut, "\n") + "\n…（已截断，完整内容见处理流程的记录）"
+}

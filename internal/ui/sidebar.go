@@ -174,22 +174,23 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 	add(m.row(lucide.ListChecks, "选择显示的项目", "open-project-picker", nil, m.pickerOpen.Get, func() { m.pickerOpen.Set(true) }))
 	add(m.row(lucide.FolderSearch, "项目概览", "open-projects", nil, m.browse.projectsOpen.Get, func() { m.browse.projectsOpen.Set(true) }))
 
-	// 「处理」「系统」两组的每一行也是右侧内容区的一页；「CLI 流程」带着待批准的方案数。
+	// 「处理」「系统」两组的每一行也是右侧内容区的一页；「处理流程」带着等人
+	// 处理的流程数（方案待确认、基线未过、执行失败、结果待确认、写回待定）。
 	rows = append(rows, sidebarSection(cx, "处理", 16))
 	add(m.row(lucide.Bot, "智能体", "nav-agents", nil, func() bool { return m.panel.Get() == panelAgents }, func() {
 		m.panel.Set(panelAgents)
 	}))
-	if m.props.OnStartCLIFlow != nil {
-		add(m.row(lucide.Activity, "CLI 流程", "nav-cli-flows", func() int {
-			pending := 0
-			for _, flow := range m.props.data().CLIFlows {
-				if flow.AwaitingApproval() {
-					pending++
+	if m.props.Flow.Start != nil {
+		add(m.row(lucide.Activity, "处理流程", "nav-flows", func() int {
+			waiting := 0
+			for _, record := range m.props.data().Flows {
+				if record.Stage.Waiting() {
+					waiting++
 				}
 			}
-			return pending
-		}, func() bool { return m.panel.Get() == panelCLIFlows }, func() {
-			m.panel.Set(panelCLIFlows)
+			return waiting
+		}, func() bool { return m.panel.Get() == panelFlows }, func() {
+			m.panel.Set(panelFlows)
 		}))
 	}
 

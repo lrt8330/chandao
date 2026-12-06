@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
@@ -116,6 +117,7 @@ func detailScroll(cx *core.Scope, detail func() domain.ItemDetail, loading func(
 func detailActionRow(cx *core.Scope, item func() domain.Item, detail func() domain.ItemDetail, actions *itemActionController, editor *commentEditor, commentOpen *core.Signal[bool], addComment func(domain.Item, string, []core.File, func(string)), onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster, close func(), justify core.Justify) core.Node {
 	children := []core.Node{
 		core.Dynamic(func(cx *core.Scope) core.Node { return actions.bar(cx, item, detail) }),
+		startFlowButton(cx, item, actions),
 		// 只读模式下不给备注入口：运行时也会拒掉，这里直接不显示。
 		core.Show{When: func() bool { return !actions.readOnly() }, Then: func(*core.Scope) core.Node {
 			return ui.Button{Text: "备注", TestID: "add-item-comment", Variant: ui.ButtonOutline,
@@ -383,6 +385,50 @@ func detailImage(cx *core.Scope, index int, url string, loadImage func(string, f
 			},
 		}},
 	}}
+}
+
+// startFlowButton 是详情里的「生成修复方案 / 生成实现方案」：从事项发起处理
+// 流程。只读的禅道、已完结的事项、读不到项目名的事项不给；运行时没接上
+// 处理流程时也不给。
+func startFlowButton(cx *core.Scope, item func() domain.Item, actions *itemActionController) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		current := item()
+		if actions.props.Flow.Start == nil || actions.readOnly() || !flowStartable(current) {
+			return core.View{}
+		}
+		key := current.Key()
+		return ui.Button{
+			Text: agentflow.StartLabel(current.Type), TestID: "start-flow", Variant: ui.ButtonPrimary, Icon: lucide.Bot,
+			Busy:      func() bool { return actions.flowStarting.Get() == key },
+			BusyLabel: "发起中…",
+			Disabled:  func() bool { return actions.flowStarting.Get() != "" },
+			OnPress: func() {
+				actions.flowStarting.Set(key)
+				actions.props.Flow.Start(current, func(errorMessage string) {
+					actions.flowStarting.Set("")
+					if errorMessage != "" {
+						showFeedback(actions.toaster, ui.ToastError, "没能发起处理流程", errorMessage)
+						return
+					}
+					showFeedback(actions.toaster, ui.ToastSuccess, "已开始梳理", "CLI 正在只读梳理，报告出来后等你确认方案")
+					if actions.showFlows != nil {
+						actions.showFlows()
+					}
+				})
+			},
+		}
+	})
+}
+
+// flowStartable 报告这条事项能不能发起处理流程：未完结的 Bug、任务、需求，
+// 并且读得到项目名（按编号打开的事项读不到，定位不到代码目录）。
+func flowStartable(item domain.Item) bool {
+	switch item.Type {
+	case domain.ItemBug, domain.ItemTask, domain.ItemStory:
+	default:
+		return false
+	}
+	return !domain.Finished(item.Status) && strings.TrimSpace(item.Project) != ""
 }
 
 func detailLinks(cx *core.Scope, item func() domain.Item, onOpenURL func(string), exportItem, dispatchItem func(domain.Item), dispatchLabel func() string, toaster *ui.Toaster) core.Node {

@@ -136,6 +136,31 @@ func ResolveProjectDir(root, project string) (dir, brief, guide string, err erro
 	return dir, brief, guide, nil
 }
 
+// ProjectContextDir 定位禅道项目在应用项目目录里的那一格，不要求里面已经有
+// 说明文件：对照表优先，其次 root 下与项目同名的目录。处理配置这类新文件放
+// 在这里。找不到时返回错误。
+func ProjectContextDir(root, project string) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", fmt.Errorf("未配置项目目录根路径，请先在设置中填写")
+	}
+	if mapped, ok, err := lookupMapping(root, project); err != nil {
+		return "", err
+	} else if ok {
+		if !filepath.IsAbs(mapped) {
+			mapped = filepath.Join(root, mapped)
+		}
+		if info, err := os.Stat(mapped); err != nil || !info.IsDir() {
+			return "", fmt.Errorf("对照表把项目 %q 指到 %s，但该目录不存在", project, mapped)
+		}
+		return mapped, nil
+	}
+	name, err := validProjectDir(root, project)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(root, name), nil
+}
+
 // lookupMapping 读取对照表：项目名 → 目录。键支持大小写不敏感匹配。
 // 文件不存在视为空表；存在但不是有效 JSON 则报错（不静默忽略笔误）。
 func lookupMapping(root, project string) (string, bool, error) {

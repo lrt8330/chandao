@@ -42,7 +42,7 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   （需求），禅道跳过的原样转述
 - **统一导航**：左侧导航栏点谁，右侧内容区就显示谁。「全部指派 / 本轮变化 /
   其它 / 项目」是指派列表的不同范围；「待我评审」「我的」「报表」「智能体」
-  「CLI 流程」「通知」「日志」各是一页，不再弹独立窗口（只剩「设置」和项目
+  「处理流程」「通知」「日志」各是一页，不再弹独立窗口（只剩「设置」和项目
   两个面板还是弹窗）；切走再回来，列表的筛选和选中都还在
 - **待我评审**：列出等我评审的需求，选中后在详情里直接评审，评审完自动移出
   列表
@@ -67,6 +67,9 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
   任意本地目录）优先、同名目录智能匹配兜底；详情页一键把「项目上下文 + 事项标题与
   正文 + 禅道链接」注入 ZCode / Qoder 客户端窗口；结果经 result.md / 回传 API / 剪贴板导入
   记录到 runs 目录（设计见 docs/plans/2026-11-29-agent-dispatch.md）
+- **处理流程**：事项详情点「生成修复 / 实现方案」，工具先只读地梳理出带证据的
+  方案，你批准后才在本地代码目录里执行；改了什么、验证过没过由工具自己取
+  证据，最后由你决定写不写回禅道（默认关闭，见下文「处理流程」）
 - **MCP 直连**：`禅道助手.exe --mcp` 以 stdio MCP 服务启动，桌面端智能体
   （ZCode/Qoder 等）可直接调用工具读指派事项、「我的」地盘列表、详情并回报
   结论，无需窗口注入
@@ -85,6 +88,7 @@ NSGo 原生 Go 桌面应用：按需分页查看指派给我的禅道任务、�
 | [docs/features.md](docs/features.md) | 面向开发的功能清单、模块地图、调用链、测试地图与已知边界 |
 | [docs/zentao-integration.md](docs/zentao-integration.md) | 禅道同步端点、写操作、评论回写、详情导出与实机校验 |
 | [docs/plans/2026-11-29-agent-dispatch.md](docs/plans/2026-11-29-agent-dispatch.md) | 桌面智能体调度：项目目录、注入、结果回收、安全边界 |
+| [docs/plans/2026-12-06-agent-flow-design.md](docs/plans/2026-12-06-agent-flow-design.md) | 处理流程：梳理、方案确认、执行、验证、人工写回；分期与实施记录 |
 | [projects/README.md](projects/README.md) | 智能体项目目录契约、对照表与模板 |
 | [docs/plans/2026-11-27-zentao-tray-design.md](docs/plans/2026-11-27-zentao-tray-design.md) | 第一版托盘助手设计（历史范围） |
 | [docs/plans/2026-11-27-zentao-tray.md](docs/plans/2026-11-27-zentao-tray.md) | 第一版实施计划（已完成） |
@@ -155,6 +159,42 @@ cp dist/禅道助手-0.2.1-windows_x64/禅道助手.exe \
 目录契约、对照表与提示词约定见 [projects/README.md](projects/README.md) 和
 [docs/plans/2026-11-29-agent-dispatch.md](docs/plans/2026-11-29-agent-dispatch.md)。
 
+## 处理流程
+
+把一条未完结的 Bug、任务或需求在工具里做完，全程由人把关，默认关闭。设计、
+分期与实施记录见
+[docs/plans/2026-12-06-agent-flow-design.md](docs/plans/2026-12-06-agent-flow-design.md)。
+
+1. **启用**：设置里打开「处理流程」，选 CLI（workbuddy / zcode / qoder）；可执行
+   文件留空就用 PATH 里的那个；「模型」填 CLI 认的模型 id（ZCode 是
+   `provider/model`，以 ZCode 自己列出的为准），留空用 CLI 的默认模型。先点
+   「试运行 CLI」确认能通；
+2. **给项目配一份** `处理配置.json`，放在「设置 → 桌面智能体」里项目根路径下的
+   `<项目名>/`（项目名以禅道里的为准；在 `项目对照表.json` 里映射过的项目放
+   映射到的目录）：
+
+   ```json
+   {
+     "repo": "D:/work/demo",
+     "verify": "go test ./...",
+     "verifyTimeoutMinutes": 20,
+     "protectedPaths": ["migrations/", "config/"],
+     "model": ""
+   }
+   ```
+
+   `repo` 和 `verify` 必填；`model` 只给这个项目用；
+3. 在事项详情点「生成修复方案」（Bug）或「生成实现方案」（任务、需求）。流程
+   依次是 梳理（只读）→ **方案待确认** → 基线验证 → 执行 → 整体验证 →
+   **结果待确认** → **写回待定**。加粗的三步等你操作：导航栏「处理流程」上的
+   数字是等你的条数，也会发桌面通知；
+4. 写回由你决定：备注会预填好，改完再提交；要改状态就点过去，用详情页原有的
+   操作表单。工具不提交、不推送、不建分支。
+
+执行直接改你工作目录里的文件，期间请不要在同一个目录里手工改代码。只读
+实例上不能发起，也不能写回。每条流程的记录在数据目录 `flow/` 下，页面上可以
+打开目录，看每一步的提示词、命令、输出和差异。
+
 ## MCP 直连
 
 GUI 运行时会在 `127.0.0.1` 随机端口启动本机 API，并把地址与随机 token
@@ -196,6 +236,7 @@ Windows 下为 `%APPDATA%\dev.chandao.zentaotray\`（NSGo `cx.DataDir()`）：
 | `profiles/<实例地址哈希>/<账号哈希>/state.json` | 该账号的本地快照与设置 |
 | `profiles/<实例地址哈希>/<账号哈希>/notify.db` | 该账号的通知历史与报表数据 |
 | `runs/<type>-<id>/<时间戳>/` | 智能体运行记录：`prompt.md`、`events.jsonl`、`status.json`、`result.md`、`attachments/` |
+| `flow/<type>-<id>/<时间戳>/` | 处理流程记录：`flow.json`、`timeline.jsonl`、事项快照与附件、`plan/`、每一步的提示词 / 命令 / 输出 / 差异（`steps/`）、验证输出（`verify/`）、写回记录 |
 | `logs/app.log`（及 `.1`） | 应用日志，2 MiB 轮转一代 |
 | `localapi.json` | MCP 子进程发现文件，GUI 退出时删除 |
 | `app.lock` / `show.signal` | 单实例锁的持有者 PID（仅供排障）与二次启动聚焦信号 |
@@ -205,11 +246,14 @@ Windows 下为 `%APPDATA%\dev.chandao.zentaotray\`（NSGo `cx.DataDir()`）：
 ## 代码结构
 
 ```
-app.go / runtime.go / profile.go / mcp_mode.go   窗口装配、会话运行时、账号隔离、--mcp 入口
+app.go / runtime.go / runtime_flow.go / profile.go / mcp_mode.go   窗口装配、会话运行时、处理流程接入、账号隔离、--mcp 入口
 internal/domain/               事项与变化模型
 internal/application/          控制器：轮询、增量/对账、操作、详情、设置
 internal/infrastructure/zentao/          禅道客户端与解析、REST API 适配、通道网关
 internal/infrastructure/agentdispatch/   桌面智能体调度（项目目录、prompt、注入、回传、runs）
+internal/infrastructure/agentflow/       处理流程（状态机、记录、机械校验、验证、写回记录）
+internal/infrastructure/agentcli/        调用桌面智能体的命令行（workbuddy / zcode / qoder）
+internal/infrastructure/gitrepo/         代码仓库的快照与差异（不动暂存区和工作目录）
 internal/infrastructure/localapi/        GUI 本机 HTTP API（MCP 子进程通道）
 internal/mcpserver/                      --mcp stdio MCP 服务（四个工具）
 internal/infrastructure/notifyhistory/   SQLite 通知历史与报表快照
@@ -218,7 +262,7 @@ internal/infrastructure/security/        凭据管理器适配
 internal/infrastructure/applock/         单实例锁
 internal/infrastructure/applog/          应用日志
 internal/infrastructure/desktopshortcut/ 安装版的桌面图标（Windows）
-internal/ui/                   工作台、详情、待我评审 / 我的 / 报表 / 智能体 / CLI 流程 / 通知 / 日志页面、弹窗、命令面板、设置
+internal/ui/                   工作台、详情、待我评审 / 我的 / 报表 / 智能体 / 处理流程 / 通知 / 日志页面、弹窗、命令面板、设置
 cmd/zentaoctl/                 禅道实机校验工具
 projects/                      智能体项目目录（模板 / 对照表 / 各项目上下文）
 testdata/                      页面夹具（live/ 为实机抓取，不入库）

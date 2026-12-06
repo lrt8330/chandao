@@ -1,23 +1,28 @@
 # 禅道助手 · 功能分析
 
 > 面向后续开发的功能清单与模块地图。代码结构以此为准，改动功能前先查本文档定位入口。
-> 更新日期：2026-11-30（对应 main `fc0038e`）
+> 更新日期：2026-12-06
 
 ## 1. 应用一句话
 
 Windows 托盘常驻的禅道客户端：登录禅道，增量同步「指派给我」的任务/需求/Bug，
 变化弹窗提醒、本地历史与报表，支持应用内完成生命周期操作、导出事项标题与
-正文给 AI 分析；任务、需求和 Bug 分别探测 API，每类独立选择读取通道。
+正文给 AI 分析，以及带人工确认关口的「处理流程」（梳理出方案 → 人批准 →
+在本地代码目录里执行并验证 → 人决定写不写回禅道）；任务、需求和 Bug 分别
+探测 API，每类独立选择读取通道。
 
 ## 2. 模块地图（依赖由外向内）
 
 ```
-app.go / runtime.go / profile.go / mcp_mode.go  窗口装配、会话运行时、账号隔离、--mcp 入口
-internal/ui/                          工作台、详情、导出、弹窗、历史、报表、设置、命令面板、智能体运行记录
+app.go / runtime.go / runtime_flow.go / profile.go / mcp_mode.go  窗口装配、会话运行时、处理流程接入、账号隔离、--mcp 入口
+internal/ui/                          工作台、详情、导出、弹窗、历史、报表、设置、命令面板、智能体运行记录、处理流程页
 internal/application/                 控制器：轮询、增量/对账、操作、详情、评论、事件回调
 internal/domain/                      Item / ItemDetail / Change / Finished 等纯模型
 internal/infrastructure/zentao/       HTTP 客户端、网页解析、REST API 适配、通道网关、评论与附件下载
 internal/infrastructure/agentdispatch 桌面智能体调度：项目目录、prompt、窗口注入、回传 API、runs
+internal/infrastructure/agentflow     处理流程：状态机、记录与时间线、梳理报告的机械校验、验证、写回记录
+internal/infrastructure/agentcli      调用桌面智能体的命令行（workbuddy / zcode / qoder）
+internal/infrastructure/gitrepo       代码仓库的只读观测：临时索引快照、前后差异、状态与日志
 internal/infrastructure/localapi/     GUI 本机 HTTP API（MCP 子进程通道）
 internal/mcpserver/                   --mcp stdio MCP 服务（三个工具）
 internal/infrastructure/notifyhistory SQLite 通知历史 + 报表快照
@@ -27,11 +32,12 @@ internal/infrastructure/applock/      单实例锁
 internal/infrastructure/applog/       应用日志
 internal/infrastructure/desktopshortcut 安装版的桌面图标（Windows，COM 写 .lnk）
 cmd/zentaoctl/                        实机校验工具（-api 只读探测 API 能力）
-projects/                             智能体项目目录：模板、项目对照表、各项目上下文
+projects/                             智能体项目目录：模板、项目对照表、各项目上下文（含处理配置.json）
 ```
 
 依赖规则：ui → application → domain；infrastructure 实现 application 定义的
-端口（`ports.go`）；domain 不依赖任何其他项目包。
+端口（`ports.go`）；domain 不依赖任何其他项目包。界面另有两个例外：直接拿
+`agentflow.Record`、`gitrepo.Change` 当只读的数据模型来显示，不调用它们的方法。
 
 ## 3. 功能清单
 
@@ -83,7 +89,7 @@ projects/                             智能体项目目录：模板、项目对
 - 状态栏：连接状态 + 数据通道徽标（API 同步 / API + 网页 / 网页抓取）+ 上次刷新
 - 左右布局（对齐「工作助手」officedestop 的界面，松绿主题 `ui/theme.go`）：
   - 左侧导航栏（`ui/sidebar.go`）是统一的路由：「工作台」（全部指派 / 本轮变化 /
-    其它 / 待我评审 / 我的 / 报表）→「项目」→「处理」（智能体 / CLI 流程，带待批数）
+    其它 / 待我评审 / 我的 / 报表）→「项目」→「处理」（智能体 / 处理流程，带等人确认的条数）
     →「系统」（通知 / 日志），「设置」固定在底部。除「选择显示的项目」「项目概览」
     「设置」打开面板外，每一行都是右侧内容区的一页。「项目」分组只列出用户自己标识的项目：点
     「选择显示的项目」打开面板，按项目概览的顺序勾选，勾选即生效并保存到
@@ -100,7 +106,7 @@ projects/                             智能体项目目录：模板、项目对
     刷新」→ 筛选胶囊（全部 / 任务 / 需求 / Bug / 本轮变化，已选项目是一枚可取消
     的胶囊）→ 列表卡（表头 + 列表 + 分页）→ 状态栏（账号 / 连接 / 上次刷新 /
     快捷键）；「待我评审」「我的」「报表」与「处理」「系统」两组里的「智能体」
-    「CLI 流程」「通知」「日志」各是一页，点谁右侧显示谁，不再弹独立窗口
+    「处理流程」「通知」「日志」各是一页，点谁右侧显示谁，不再弹独立窗口
     （`Ctrl+K` 命令面板里的「查看报表」「通知历史」也走这里）。每次进入一页重新读数据；
     页面写成组件，轮询带来的数据更新不重建当前页；切走再回来，列表的筛选与选中    都还在；消息弹窗、智能体运行记录定位事项时，内容区自动回到列表
 - 分栏视图：窗口宽度不小于 1100 时列表卡内左右分栏（`ui.ResizablePanelGroup`），
@@ -252,7 +258,7 @@ projects/                             智能体项目目录：模板、项目对
   事件明细查询（范围/类型/关键字）、任务/Bug 构成
 - 数据源 = 该账号自己的 notify.db；筛选按内容比较刷新
 
-### 3.6.1 智能体 / CLI 流程 / 通知 / 日志（右侧内容区的四页）
+### 3.6.1 智能体 / 处理流程 / 通知 / 日志（右侧内容区的四页）
 
 四个入口原来各是一个弹窗，现在和前面几页一样由左侧导航切换；页面没有关闭
 按钮，点别的导航行就离开。「设置」仍是弹窗。
@@ -261,9 +267,9 @@ projects/                             智能体项目目录：模板、项目对
   （状态 / 完成程度 / 消息），点一行，右栏显示事件时间线、回报全文与建议的
   禅道操作；「打开事项确认执行」回到指派列表定位该事项。标题行右侧是
   「写回禅道备注」与「从剪贴板导入结果」
-- CLI 流程（`id:nav-cli-flows`，带待批方案数，`ui/cli_flows_page.go`；要有
-  CLI 自动处理入口才出现）：每条记录一张卡，待审方案可直接批准或驳回，
-  失败记录可重试，「命令与输出」在卡片下方展开
+- 处理流程（`id:nav-flows`，带等人确认的条数，`ui/flows_page.go`；设置里启用
+  「处理流程」才出现）：左栏每条记录一张卡，右栏按阶段显示方案确认、执行中、
+  结果确认、写回等面板（见 3.12）
 - 通知（`id:nav-notify`，`ui/history_page.go`；要有通知历史库才出现）：最近
   100 条已通知的变化，「全部标为已读」一键已读；每次进入重读一遍，停在这一页
   时到达的通知按「刷新」查看
@@ -411,6 +417,92 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 - 命令面板 `Ctrl+K`；`Ctrl+R` 刷新
 - 错误文案：内部错误统一映射为固定中文（`runtime.go userMessage`），不泄露 URL/路径
 
+### 3.12 处理流程（`agentflow` + `gitrepo` + `agentcli`）
+
+把一条未完结的 Bug、任务或需求在工具里做完，全程由人把关：工具先只读地梳理
+出方案，人批准之后才在本地代码目录里执行，改了什么、验证过没过由工具自己取
+证据，最后由人决定写不写回禅道。它取代了原来的「CLI 自动处理」：不再自动发现
+待办、不再自动执行、不再自动改禅道状态。设计与分期见
+`docs/plans/2026-12-06-agent-flow-design.md`（P0 已实施，P1 / P2 未做）。
+
+- **入口**：事项详情页的「生成修复方案」（Bug）/「生成实现方案」（任务、
+  需求）。设置页「处理流程」里启用（默认关）：CLI（workbuddy / zcode /
+  qoder）、可执行文件、模型、思考级别、上下文、审核模型、单次调用的超时；
+  随快照持久化（`Snapshot.CLI`）。只读实例不显示入口，也不能写回
+- **调用 CLI**（`agentcli`）：每个 CLI 一个默认参数模板，设置里可以改；占位符
+  值留空时连同前面的开关一起丢弃，不会给 CLI 传空值。可执行文件只写了名字
+  （`zcode`）时先找出完整路径，认出 npm 的 `.cmd` 垫片就直接起 node，提示词
+  原样作为一个参数传过去（经 cmd.exe 转手会把多行和引号拆坏）。模型写
+  `provider/model`（ZCode 的模型 id 以它自己列出的为准）；设置页「试运行 CLI」
+  用草稿配置跑一次 2 分钟自检，显示真实命令行与输出
+- **前置检查**（`runtime.flowPreflight`，不通过就说清怎么补）：事项是未完结的
+  Bug / 任务 / 需求且带着项目名 → 按项目名找到应用侧项目目录（对照表优先、
+  同名目录兜底）→ 里面有填好仓库路径和验证命令的 `处理配置.json` → 代码目录
+  是 git 仓库、没有进行到一半的合并或变基 → CLI 已启用、可执行文件在 →
+  这条事项和这个代码目录都没有进行中的流程
+- **项目配置** `projects/<项目名>/处理配置.json`：`repo`、`verify` 必填；
+  `verifyTimeoutMinutes`（默认 20，最长 12 小时）、`protectedPaths`、`model`
+  （只给这个项目用，覆盖设置里的模型）、`reviewModel` 可选。项目约定读同目录
+  的 `项目说明.md` / `Agent指引.md` 进提示词（每份最多 16 KB，超出截掉）
+- **阶段**（状态存在记录里，`agentflow.Flow` 的每个方法先核对阶段，界面只是
+  照着状态显示）：
+
+  | 阶段 | 谁推进 | 做什么，结束于 |
+  |---|---|---|
+  | 梳理 | 工具 | 记下起点（分支、提交、你已有的未提交改动）并拍基线快照；把不用模型就能拿到的事实（分支、提交、最近提交、顶层目录、已有改动）和事项详情写进提示词，只读调用 CLI，产出九个小节的报告 → 方案待确认 |
+  | 方案待确认 | 人 | 上半部分只读（问题 / 现状 / 影响面 / 验证思路），下半部分可改：方案正文、验收标准、逐条确认假设、回答问题、追加约束和保护路径。批准 / 带意见重查（最多 3 次）/ 驳回 |
+  | 基线验证 | 工具 | 在代码目录里跑验证命令并留档，分清「本来就失败」和「这次改坏」；不过就停在基线验证失败，人选继续（记为已知失败）或放弃 |
+  | 执行 | 工具驱动 CLI | 一次调用：已批准方案 + 验收标准 + 约束 + 人的回答；调用前后各拍一次快照，差的就是这一步的改动 |
+  | 整体验证 | 工具 | 再跑验证命令并留档 → 结果待确认 |
+  | 结果待确认 | 人 | 看验证结果、改动清单与差异、CLI 自述的偏离和待定事项；接受 / 带意见重做（最多 2 次）/ 放弃 |
+  | 写回待定 | 人 | 备注预填现状、改动、验证、验收标准，改完由人提交；改状态跳到事项详情用现有的操作表单，成功后自动记进写回记录；「完成写回」→ 已归档 |
+
+  「执行失败」（CLI 非零退出、超时、输出不合规、动了提交或分支）和「基线
+  验证失败」是停下来等人的状态；驳回、放弃、归档是终态
+- **梳理的只读**：ZCode 追加 `--mode build`——无界面模式下没有审批通道，
+  改文件的工具和会改动环境的命令被 CLI 自己拒绝，只读命令照常可用（0.17.0
+  实测；`--help` 里列的 `plan` 在 `-p` 下不被接受）。WorkBuddy、Qoder 没有
+  只读模式，只靠提示词。不论哪种 CLI，调用结束后工具都会再拍一次快照核对
+  工作目录
+- **机械校验**（标在报告上，不替人做决定）：小节缺失；「文件:行」指不到
+  （路径要相对仓库根）；把握程度全是「推测」；有问题没回答；梳理期间工作
+  目录有新改动；执行改到了保护路径（配置里的 + 方案确认时加的）；执行之后
+  提交或分支变了；CLI 没按「已完成 / 验证结果 / 偏离方案 / 需要你决定」四段
+  收尾
+- **证据**（`gitrepo`）：快照用临时的索引文件记成 git 对象，不动暂存区和
+  工作目录；每步的差异存成补丁文件，结果页可以逐个文件看。快照对象是仓库里
+  不可达的松散对象，之后由 `git gc` 自然清掉，流程留的差异不受影响
+- **次数上限**：重查 3、重试 3、重做 2（`agentflow.DefaultLimits`）
+- **运行时**（`runtime_flow.go`）：同一时间只跑一条；一条事项、一个代码目录
+  各自只能有一条未结束的流程；执行不依赖禅道会话，只有写回备注会碰禅道；
+  流程刚进入方案待确认、基线验证失败、执行失败、结果待确认时各发一条桌面
+  通知；程序硬退出后，下次启动把停在半路的记录恢复成执行失败或基线验证失败
+  （`Flow.Recover`）。页面上可以停止正在跑的调用、打开记录目录、看时间线和
+  每一步的提示词 / 命令 / 输出 / 差异（单个文件最多读出 256 KB）
+- **只提醒不动手**：登录并连接后 1 分钟查一次、之后每 10 分钟一次，项目目录
+  里有有效 `处理配置.json`、还没有流程的未完结 Bug / 任务 / 需求，通知「可以
+  生成方案」（每条事项每次运行只提醒一次）；没登录、未连接、没启用或只读时
+  不提醒
+- **附件**：发起流程时把事项附件下到记录目录（最多 10 个、单个 ≤20 MiB，
+  单个失败跳过），提示词里给出本地路径
+- **记录目录** `<数据目录>/flow/<类型>-<编号>/<yyyyMMdd-HHmmss>/`：
+  `flow.json`（状态）、`timeline.jsonl`（追加写的事件流）、`item.md` /
+  `item.json`（发起时的事项）、`baseline.json`、`attachments/`、
+  `plan/draft.md` 与 `plan/approved.md`、
+  `steps/NN-<名字>.{prompt.md,cmd.txt,output.txt,diff.patch}`、
+  `verify/{baseline,final}.txt`、`writeback.json`。同一秒发起的用 `-2`、`-3`
+  区分
+- **真机验证**（2026-12-06，ZCode CLI 0.17.0，模型走本机的 Cline 端点，不碰
+  禅道）：在一个带失败测试的临时仓库里走完 梳理（35 秒，只读没有被违反，
+  九个小节齐全，根因指到 `calc/calc.go:5`；一处证据少了目录前缀，被标成
+  「证据指不到」）→ 批准 → 基线验证按预期失败 → 带着已知失败继续 → 执行
+  （64 秒，只改了 `calc/calc.go` 一行，补丁存档）→ 工具自己跑的整体验证通过
+  → 结果待确认；提交和分支没动。同一天逐条试了 `--mode build`：写文件
+  （Write、shell 重定向、`sed -i`、`gofmt -w`）、`git checkout -b`、
+  `git commit`、`go test`、`go vet` 都被 CLI 拒绝；`git log / show / blame /
+  diff`、`grep`、`find`、复合命令和管道照常可用。**没有验证的**：界面在真实
+  应用里的完整点按（只有界面单测）、真实项目上的梳理质量、WorkBuddy / Qoder
+
 ### 3.13 安装包、应用内更新与发布
 
 - **构建**：`go run ./cmd/release -build -- -release-notes docs/releases/<版本>.md`
@@ -451,8 +543,8 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 - **2026-12-06 核对**（0.2.1）：`-verify` 通过；静默覆盖安装后桌面上没有图标，
   启动一次后 2 秒内出现 `禅道助手.lnk`，目标、工作目录、图标都是安装目录里的
   程序，数据目录写了标记，日志记「桌面图标已创建」。这次启动用的是真实配置，
-  设置里开着的「CLI 自动处理」跟着自动跑了一条（3.12）：做这类验证先用临时
-  数据目录。
+  设置里开着的「CLI 自动处理」（0.2.x 的旧功能，已换成不会自己动手的处理
+  流程，见 3.12）跟着自动跑了一条：做这类验证先用临时数据目录。
 
 ## 4. 核心数据模型（`domain`）
 
@@ -474,6 +566,9 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 操作:   OnRunItemAction → Controller.RunItemAction（基线校验→登录→API 路由或网页表单）→ 成功后 refresh
 详情:   OnExportItem → Controller.FetchItemDetail → Gateway.FetchItemDetail（网页详情页解析）
 调度:   OnDispatchAgent → runtime.dispatchAgent → FetchItemDetail → agentdispatch.Dispatch（项目目录→prompt→注入→runs）
+流程:   Flow.Start → runtime.startFlow → flowPreflight（项目 → 处理配置.json → 代码目录）→ agentflow.Flow.Start（基线快照→只读梳理）
+        批准 / 重查 / 执行 / 重做等 → runtime.approveFlow 等 → agentflow.Flow（快照、差异、验证都由工具执行）→ flowUpdated 发通知
+写回:   Flow.Comment → runtime.commentFlow → Controller.AddComment；改状态走详情页现有的表单，成功后 noteItemWriteback 记账
 评论:   OnWriteBackComment → Controller.AddComment → Gateway.AddComment（网页评论表单）
 我的:   OnLoadMyListView → runtime.loadMyListView → Gateway.FetchMyListView → Controller.SetListBaseline
 新建:   OnCreateItem → Controller.CreateItem → Gateway.CreateItem（读禅道新建页，按 JSON 视图提交）
@@ -485,17 +580,22 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
 
 | 包 | 覆盖 |
 |---|---|
-| 根包 | 窗口/托盘装配（含「检查更新…」）、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射、「我创建的 Bug」基线登记、本机 API 读「我的」列表时的基线登记、桌面图标检查不动非安装版（`desktopshortcut_runtime_test.go`） |
-| application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体设置校验/事件回调、评审与各张列表的额外基线、新建、批量 |
+| 根包 | 窗口/托盘装配（含「检查更新…」）、账号隔离（`profile_test.go`）、服务地址切换、错误文案映射、「我创建的 Bug」基线登记、本机 API 读「我的」列表时的基线登记、桌面图标检查不动非安装版（`desktopshortcut_runtime_test.go`）、处理流程的接入（`runtime_flow_test.go`：前置检查逐项说明、发起后停在方案待确认、批准后执行并人工写回、写回的各项拦截、中断后恢复、只提醒该提醒的事项）、只读实例拒绝发起流程和写回（`readonly_runtime_test.go`） |
+| application | 基线/增量/对账/预算/退避/操作校验/评论重登录/智能体与 CLI 设置校验/事件回调、评审与各张列表的额外基线、新建、批量 |
 | infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、备注 HTML 与附件、附件下载、22.7 端点、地盘概览、「我创建的 Bug」列表（分页、回退首页、会话失效）；禅道待办 / 用例 / 测试单的列表（含按用例合并）、详情与状态推断、操作地址与请求即执行、只读判断、新建待办 / 用例、Bug 转用例、评审表单（`other_objects_test.go`） |
 | cmd/release | 构建命令只把私钥放进环境变量、先用环境变量再去凭据管理器、appcast 核对（哈希 / 签名 / 公钥 / 安装包在不在） |
-| infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键 |
+| infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键、应用侧项目目录的查找（对照表优先、同名目录兜底） |
+| infrastructure/agentflow | 状态机每一步和走不通的路（没批准不能执行、阶段不对、重查 / 重试 / 重做的上限）、梳理报告的解析与机械校验（小节、证据、假设、问题、只读被违反、保护路径）、每步差异、提交与分支违规、中断恢复、记录目录、`处理配置.json`、真实命令的执行（超时、中断、退出码）；`flow_manual_test.go` 是设 `CHANDAO_REAL_FLOW=1` 才跑的真机端到端，默认跳过 |
+| infrastructure/agentcli | 参数模板的占位符、只读开关、`.cmd` 垫片识别（给了路径和只写了名字两种）、失败原因的提取、超时 |
+| infrastructure/gitrepo | 临时仓库里验证：快照不动暂存区和工作目录、前后差异、状态与日志 |
 | infrastructure/localapi | Bearer 鉴权、items/detail/report/my-list（默认范围、非法范围连同合法名字一起拒绝）、发现文件与错误 |
 | infrastructure/desktopshortcut | 用真实的 COM 在临时目录里跑：新建、保留、改指新的安装位置、认领安装程序建的图标、尊重用户删除（含换了安装位置之后）、非安装版跳过、参数校验、桌面目录存在（`desktop_windows_test.go`） |
 | mcpserver | 四个工具的输入校验与本地 API 调用（内存传输端到端） |
-| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / CLI 流程 / 通知 / 日志页面与导航切换、按编号打开、「我的」页的范围切换、各页签带操作的详情与新建、禅道待办 / 用例 / 测试单页签与 Bug 转用例（`other_objects_test.go`）、标题卡动效插画 |
+| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / 处理流程 / 通知 / 日志页面与导航切换、处理流程页的方案确认 / 结果确认 / 写回面板与只读下禁用、详情页的发起入口、按编号打开、「我的」页的范围切换、各页签带操作的详情与新建、禅道待办 / 用例 / 测试单页签与 Bug 转用例（`other_objects_test.go`）、标题卡动效插画 |
 
 命令：`go test ./...`；竞态逐包 `go test -race ./internal/...`；
+真机端到端（要本机装了 zcode，会真的调用模型）
+`CHANDAO_REAL_FLOW=1 CHANDAO_REAL_FLOW_MODEL=<provider/model> go test ./internal/infrastructure/agentflow/ -run TestRealCLIFlowEndToEnd -v`；
 构建 `go tool nsgo build -target windows_x64`（安装目录与 dist 哈希须一致，
 见 docs/zentao-integration.md 排障节）。
 
@@ -504,9 +604,9 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
 1. 需求列表列名假设未经真实环境充分验证（夹具为合成），实机失败先跑 zentaoctl。
 2. 详情抓取只走网页详情页；API 模式下详情、评论、附件下载仍走网页路径
    （评论 API 未验证）。
-3. 导出文本只含标题与正文（正文里的附件链接按正文原样保留）；附件内容仅在
-   桌面智能体调度时下载到 run 目录（同源 URL、最多 10 个、单文件 ≤20 MiB，
-   单个失败不中断）。
+3. 导出文本只含标题与正文（正文里的附件链接按正文原样保留）；附件内容只在
+   两处下载到本地：桌面智能体调度时下到 run 目录，处理流程发起时下到记录
+   目录（同源 URL、最多 10 个、单文件 ≤20 MiB，单个失败不中断）。
 4. 数据通道以混合模式为主：列表分页与最近变化在 22.7 是任务 API +
    Bug/需求网页；Bug/需求 API 只能按产品全量查询并在本地过滤指派，
    不作为分页数据源。
@@ -537,24 +637,18 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
     企业版的地址未实测。
 13. 桌面图标（3.8.1）只在 Windows 安装版上建；卸载后保留数据目录重装，已删掉的
     图标不会自动再建（分不清是用户删的还是卸载删的）。
-
-### 3.12 CLI 自动处理（实验，`autoflow` + `agentcli`）
-
-发现待办后调用桌面智能体的**命令行版本**闭环处理，默认关闭。
-
-- 开关与配置（设置页「CLI 自动处理」）：CLI（workbuddy / zcode / qoder）、
-  可执行文件、模型、思考级别、上下文、审核模型、超时、审核重做次数、
-  全自动项目白名单；随快照持久化（`Snapshot.CLI`）
-- 参数模板可覆盖：默认 `-p {prompt} --model {model} --thinking {thinking}`，
-  占位符值留空时连同前面的开关一起丢弃，不会给 CLI 传空值
-- 流程（`internal/autoflow`）：分诊（simple/complex）→ 复杂事项出方案停在
-  「待审方案」→ 执行 → 审核（CLI 自审，输出 approved/issues）→ 通过后写回
-  （备注 + 任务完成 / Bug 解决）；审核不过按 `MaxRetries` 带意见重做
-- 自动范围：只有 `AutoProjects` 里的项目跳过方案审核直接执行；其余项目
-  一律等人工在「CLI 流程」页里批准
-- 单并发：同一时间只跑一条；每步的提示词与输出落在
-  `<数据目录>/auto/<type>-<id>/<时间戳>/`
-- 「CLI 流程」里每条记录可展开「命令与输出」：按分诊 → 执行 → 重做 →
-  审核列出最近一次运行的实际命令与输出（单步上限 2 万字符，超出提示到
-  运行目录看完整内容）
-- 「试运行 CLI」用草稿配置跑一次 2 分钟自检，显示真实命令行与输出
+14. 处理流程（3.12）的梳理只读，ZCode 靠 `--mode build` 里 CLI 自己的权限
+    分类：哪些命令算只读由 CLI 决定，工具不掌握，所以调用结束后还会比对
+    快照。WorkBuddy、Qoder 没有只读模式，只靠提示词和事后比对。
+15. 批准之后的执行以你的用户权限运行，CLI 仍可能做出方案以外的事。工具不
+    拦，只把它摆到结果页上（这一步改了哪些文件、是否碰了保护路径、提交或
+    分支是否被改、CLI 自己说的偏离），接受与否由人定。不自动撤销、不逐步
+    回退、没有独立审核，这些是 P1 的内容。
+16. 快照对象写进你仓库的 `.git/objects`（不可达的松散对象），占一点空间，由
+    `git gc` 按它自己的周期清掉；流程记录里存的是差异，不依赖这些对象。
+17. 前置检查里的 CLI 自检只看可执行文件在不在。模型或端点配错要到梳理时才
+    失败（停在「执行失败」，可以重查）；想提前发现，用设置页的「试运行 CLI」。
+18. 旧设置里的「审核重做次数」「全自动项目白名单」随「CLI 自动处理」一起删
+    了，旧值读进来即忽略。
+19. 按编号打开的事项没有项目名，发不起处理流程；「可以生成方案」的提醒也
+    只覆盖项目目录里有有效 `处理配置.json` 的事项。

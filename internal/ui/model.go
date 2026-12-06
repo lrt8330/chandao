@@ -4,9 +4,10 @@ import (
 	"time"
 
 	"chandao/zentaotray/internal/application"
+	"chandao/zentaotray/internal/domain"
+	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"chandao/zentaotray/internal/infrastructure/notifyhistory"
 
-	"chandao/zentaotray/internal/domain"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -44,16 +45,16 @@ type WorkbenchData struct {
 	// SyncMode 是本次登录固定下来的数据通道：api / hybrid / web；空串表示尚未探测。
 	SyncMode string
 	Agent    application.AgentSettings
-	// CLI 是「CLI 自动处理」配置；默认关闭。
+	// CLI 是「处理流程」用到的 CLI 配置；默认关闭。
 	CLI application.CLISettings
 	// Sidebar 是左侧导航栏的个性化设置：标识了显示哪些项目。
 	Sidebar application.SidebarSettings
-	// CLIFlows 是 CLI 自动处理记录（按更新时间倒序）。
-	CLIFlows []CLIFlowView
+	// Flows 是处理流程的记录（按更新时间倒序）。
+	Flows []agentflow.Record
 	// StartupLaunch 开机启动（读取系统实际生效状态）。
 	StartupLaunch bool
 	// ReadOnly 是当前禅道的只读开关（按禅道服务器保存）：只读时界面不给出
-	// 禅道操作、备注这些写入口，CLI 自动处理与写回也不可用。
+	// 禅道操作、备注这些写入口，也不给「生成方案」的入口。
 	ReadOnly bool
 	// AgentRuns 最近的智能体运行记录（时间倒序，至多 20 条）。
 	AgentRuns []AgentRunView
@@ -89,40 +90,6 @@ type AgentRunEventView struct {
 	Message string
 }
 
-// CLIFlowView 是一条 CLI 自动处理记录（界面展示用）。
-type CLIFlowView struct {
-	ItemKey    string
-	Title      string
-	Project    string
-	Stage      string
-	StageLabel string
-	Complexity string
-	Plan       string
-	Result     string
-	Review     string
-	Attempts   int
-	Error      string
-	UpdatedAt  time.Time
-}
-
-// AwaitingApproval 表示方案已出、等人工批准。
-func (v CLIFlowView) AwaitingApproval() bool { return v.Stage == "plan_review" }
-
-// CLIFlowDetailView 是一条流程最近一次运行的每步命令与输出。
-type CLIFlowDetailView struct {
-	Dir   string
-	RunID string
-	Steps []CLIStepView
-}
-
-// CLIStepView 是流程里的一步（分诊/执行/重做/审核）。
-type CLIStepView struct {
-	Label     string
-	Command   string
-	Output    string
-	Truncated bool
-}
-
 // LogEntryView 是一条可展示的日志：应用/看护日志行或崩溃报告。
 type LogEntryView struct {
 	Time    string
@@ -142,6 +109,39 @@ type ItemActionRunner func(item domain.Item, action string, fields map[string][]
 // 附件（系统文件框里选的或粘贴进来的文件，尚未读取）。没配这个回调时操作
 // 表单里不给附件入口。
 type ItemActionFilesRunner func(item domain.Item, action string, fields map[string][]string, files []core.File, pagePath, submit string, done func(errorMessage string))
+
+// FlowHandlers 是处理流程的运行时回调。key 是流程编号（agentflow.Record 的
+// Key）；done 都在界面线程收到给用户看的原因（完成为空）。
+type FlowHandlers struct {
+	// Start 从一条事项发起处理流程：只读地梳理，停在方案待确认。
+	Start func(item domain.Item, done func(errorMessage string))
+	// Approve 批准人改过的方案，接着做基线验证、执行与整体验证。
+	Approve func(key string, plan agentflow.Plan, done func(errorMessage string))
+	// Reinvestigate 带着意见重新梳理。
+	Reinvestigate func(key, feedback string, done func(errorMessage string))
+	// Reject 驳回方案，流程结束。
+	Reject func(key, reason string, done func(errorMessage string))
+	// Continue 是基线验证没过时带着已知失败继续。
+	Continue func(key string, done func(errorMessage string))
+	// Execute 重试失败的那一步，或带着意见重做。
+	Execute func(key, feedback string, done func(errorMessage string))
+	// Accept 是人接受了结果，进入写回待定。
+	Accept func(key string, done func(errorMessage string))
+	// Abandon 放弃流程；改动留在工作目录里。
+	Abandon func(key, reason string, done func(errorMessage string))
+	// Stop 停掉正在推进的流程。
+	Stop func(key string)
+	// Comment 把人改好的备注写进禅道。
+	Comment func(key, comment string, done func(errorMessage string))
+	// Finish 结束流程并归档。
+	Finish func(key string, done func(errorMessage string))
+	// Timeline 读一条流程的事件流；File 读记录目录里的一个文件（差异、输出、
+	// 提示词、验证结果）。
+	Timeline func(key string, done func(events []agentflow.Event, errorMessage string))
+	File     func(key, rel string, done func(content, errorMessage string))
+	// OpenDir 在资源管理器里打开记录目录。
+	OpenDir func(key string)
+}
 
 // WorkbenchProps connects the workbench to application and platform actions.
 type WorkbenchProps struct {
@@ -232,16 +232,9 @@ type WorkbenchProps struct {
 	OnSidebarProjects func(projects []string)
 	// OnTestCLI 用草稿配置试跑一次 CLI；done 收到输出或错误说明。
 	OnTestCLI func(cli application.CLISettings, done func(output string, errMessage string))
-	// OnStartCLIFlow 把一条事项交给 CLI 流程（分诊→执行/出方案→审核→写回）。
-	OnStartCLIFlow func(item domain.Item)
-	// OnApproveCLIFlow 批准待审方案并继续执行；参数是事项 key。
-	OnApproveCLIFlow func(itemKey string)
-	// OnRejectCLIFlow 驳回待审方案。
-	OnRejectCLIFlow func(itemKey string)
-	// OnRetryCLIFlow 重新跑一条失败记录。
-	OnRetryCLIFlow func(itemKey string)
-	// OnCLIFlowDetail 读取一条流程最近一次运行的命令与输出。
-	OnCLIFlowDetail func(itemKey string, done func(detail CLIFlowDetailView, errMessage string))
+	// Flow 是处理流程的回调。Start 为空时详情里没有「生成方案」的入口，导航
+	// 里也没有「处理流程」。
+	Flow FlowHandlers
 	// OnImportAgentResult 从剪贴板导入最近一次运行的回报；done 收到提示。
 	OnImportAgentResult func(done func(message string))
 	// OnWriteBackComment 把最近一次运行的回报写回对应禅道事项备注。

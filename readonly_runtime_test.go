@@ -187,31 +187,42 @@ func TestUserMessageExplainsReadOnly(t *testing.T) {
 	}
 }
 
-// 只读模式下不起 CLI 流程、不写回备注：说明原因，连接状态不动。
-func TestReadOnlyRefusesCLIFlowsAndWriteBack(t *testing.T) {
+// 只读模式下不起处理流程、不写回备注：说明原因，连接状态不动。
+func TestReadOnlyRefusesFlowsAndWriteBack(t *testing.T) {
 	baseURL := "http://zentao.example/biz/"
 	gateway := &readOnlyGateway{readOnly: true}
 	app, runtime, data, _ := startBaseURLRuntime(t, ui.WorkbenchData{
 		BaseURL: baseURL, Account: "alice", Connected: true, Items: testRuntimeItems(),
 		PollSeconds: 60, PopupSeconds: 8, NotificationsEnabled: true,
 	}, t.TempDir())
-	var written string
+	// messages 在 done 之后追加：测试协程等它凑够数再读，不与界面线程抢。
+	var messages []string
+	done := func(message string) { messages = append(messages, message) }
+	waitMessages := func(count int) {
+		t.Helper()
+		app.WaitUntil(5*time.Second, func() bool { return len(messages) >= count })
+		if len(messages) < count {
+			t.Fatalf("done was called %d times, want %d", len(messages), count)
+		}
+	}
 	app.Post(func() {
 		runtime.session = &accountSession{account: "alice", gateway: gateway}
-		runtime.writeBackComment(func(message string) { written = message })
-		runtime.runCLIFlow(domain.Item{ID: "1", Type: domain.ItemTask, Title: "旧服务器任务", Project: "p"}, true)
+		runtime.writeBackComment(func(message string) { done(message) })
+		runtime.startFlow(domain.Item{ID: "1", Type: domain.ItemTask, Title: "旧服务器任务", Project: "p", Status: "doing"}, done)
 	})
-	app.WaitUntil(5*time.Second, func() bool { return data.Get().ErrorMessage == readOnlyMessage })
-	if written != readOnlyMessage {
-		t.Fatalf("writeBackComment in read-only mode = %q, want %q", written, readOnlyMessage)
-	}
-	if got := data.Get().ErrorMessage; got != readOnlyMessage {
-		t.Fatalf("error banner = %q, want the read-only notice", got)
+	waitMessages(2)
+	for _, message := range messages {
+		if message != readOnlyMessage {
+			t.Fatalf("done = %q, want %q", message, readOnlyMessage)
+		}
 	}
 	if !data.Get().Connected {
 		t.Fatal("refusing a write in read-only mode marked the session disconnected")
 	}
-	if gateway.comments != 0 || len(gateway.actions) != 0 || runtime.cliFlows.busy() {
+	if gateway.comments != 0 || len(gateway.actions) != 0 || runtime.flows.busy() {
 		t.Fatalf("a flow ran in read-only mode: comments=%d actions=%v", gateway.comments, gateway.actions)
+	}
+	if flows := data.Get().Flows; len(flows) != 0 {
+		t.Fatalf("a flow record was created in read-only mode: %+v", flows)
 	}
 }

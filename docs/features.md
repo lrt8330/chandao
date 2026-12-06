@@ -21,7 +21,7 @@ internal/domain/                      Item / ItemDetail / Change / Finished 等�
 internal/infrastructure/zentao/       HTTP 客户端、网页解析、REST API 适配、通道网关、评论与附件下载
 internal/infrastructure/agentdispatch 桌面智能体调度：项目目录、prompt、窗口注入、回传 API、runs
 internal/infrastructure/agentflow     处理流程：状态机、记录与时间线、梳理报告的机械校验、验证、写回记录
-internal/infrastructure/agentcli      调用桌面智能体的命令行（workbuddy / zcode / qoder）
+internal/infrastructure/agentcli      调用桌面智能体的命令行（WorkBuddy 国内版 / 国际版、zcode、qoder）
 internal/infrastructure/gitrepo       代码仓库的只读观测：临时索引快照、前后差异、状态与日志
 internal/infrastructure/localapi/     GUI 本机 HTTP API（MCP 子进程通道）
 internal/mcpserver/                   --mcp stdio MCP 服务（三个工具）
@@ -427,15 +427,29 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
 `docs/plans/2026-12-06-agent-flow-design.md`（P0 已实施，P1 / P2 未做）。
 
 - **入口**：事项详情页的「生成修复方案」（Bug）/「生成实现方案」（任务、
-  需求）。设置页「处理流程」里启用（默认关）：CLI（workbuddy / zcode /
-  qoder）、可执行文件、模型、思考级别、上下文、审核模型、单次调用的超时；
-  随快照持久化（`Snapshot.CLI`）。只读实例不显示入口，也不能写回
+  需求）。设置页「处理流程」里启用（默认关）：CLI（WorkBuddy Code CLI 国内版、
+  WorkBuddy AI 国际版、ZCode、Qoder）、可执行文件、模型、思考级别、上下文、
+  审核模型、单次调用的超时；随快照持久化（`Snapshot.CLI`）。只读实例不显示
+  入口，也不能写回
 - **调用 CLI**（`agentcli`）：每个 CLI 一个默认参数模板，设置里可以改；占位符
   值留空时连同前面的开关一起丢弃，不会给 CLI 传空值。可执行文件只写了名字
-  （`zcode`）时先找出完整路径，认出 npm 的 `.cmd` 垫片就直接起 node，提示词
-  原样作为一个参数传过去（经 cmd.exe 转手会把多行和引号拆坏）。模型写
-  `provider/model`（ZCode 的模型 id 以它自己列出的为准）；设置页「试运行 CLI」
-  用草稿配置跑一次 2 分钟自检，显示真实命令行与输出
+  （`zcode`）时先找出完整路径，认出 npm 的 `.cmd` 垫片就直接起 node（入口带
+  不带 `.js` 后缀都认得），提示词原样作为一个参数传过去（经 cmd.exe 转手会把
+  多行和引号拆坏）。模型写 `provider/model`（ZCode 的模型 id 以它自己列出的
+  为准）；设置页「试运行 CLI」用草稿配置跑一次 2 分钟自检，显示真实命令行与
+  输出。CLI 退出码是 0 但什么都没输出也算失败，原因取标准错误里的那一句
+  （WorkBuddy 没登录时就是这样：退出码 0、只留一句要登录）
+- **WorkBuddy Code CLI 的两个版本**：同一条 `codebuddy` 命令（npm 包
+  `@tencent-ai/codebuddy-code`，别名 `cbc`），靠环境变量
+  `CODEBUDDY_INTERNET_ENVIRONMENT` 区分：`external` 连国际版（`codebuddy.ai`，
+  设置里叫「WorkBuddy AI 国际版」，值 `workbuddy-ai`），`internal` 连国内版
+  （`copilot.tencent.com`，「WorkBuddy 国内版」，值 `workbuddy`）。两个版本
+  工具都显式带上这个变量，记录下来的命令行里也看得见。不能靠「不设就是
+  国际版」：CLI 会把上次带着变量运行时的值记在它的配置目录（`~/.codebuddy`，
+  两个版本共用）里，之后不带变量的运行沿用它——实测国内版跑过一次以后，
+  不带变量的运行连的仍是国内版；只有全新的配置目录才默认国际版。两个版本
+  的模型清单、登录办法（国内版微信、国际版 Google / GitHub）各不相同，设置
+  页各给示例和登录步骤，登录时同样要带着对应的环境变量
 - **前置检查**（`runtime.flowPreflight`，不通过就说清怎么补）：事项是未完结的
   Bug / 任务 / 需求且带着项目名 → 按项目名找到应用侧项目目录（对照表优先、
   同名目录兜底）→ 里面有填好仓库路径和验证命令的 `处理配置.json` → 代码目录
@@ -466,9 +480,15 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
   「停止」；归档、驳回、放弃之后没有操作栏
 - **梳理的只读**：ZCode 追加 `--mode build`——无界面模式下没有审批通道，
   改文件的工具和会改动环境的命令被 CLI 自己拒绝，只读命令照常可用（0.17.0
-  实测；`--help` 里列的 `plan` 在 `-p` 下不被接受）。WorkBuddy、Qoder 没有
-  只读模式，只靠提示词。不论哪种 CLI，调用结束后工具都会再拍一次快照核对
-  工作目录
+  实测；`--help` 里列的 `plan` 在 `-p` 下不被接受）。WorkBuddy Code CLI 用
+  `--tools Read,Grep,Glob`：无界面（`-p`）模式下它默认拒绝一切要授权的操作，
+  实测写文件、改文件、跑命令都被拒；只留读和搜索三个工具后写与执行的工具
+  根本不存在，模型也不会白费几轮去试（不加参数时它会反复尝试并把大段拒绝
+  原因抄进回答，`--permission-mode plan` 会让它去写计划文件）。所以 WorkBuddy
+  梳理时不能跑命令，git 历史等事实由工具先收集好写进提示词，提示词里的只读
+  说明也按 CLI 各写各的。人批准后的执行追加 `-y`（实测新建、修改、跑命令都
+  放开，高危命令没有人确认仍被拒）。Qoder 没有只读模式，只靠提示词。不论
+  哪种 CLI，调用结束后工具都会再拍一次快照核对工作目录
 - **机械校验**（标在报告上，不替人做决定）：小节缺失；「文件:行」指不到
   （路径要相对仓库根）；把握程度全是「推测」；有问题没回答；梳理期间工作
   目录有新改动；执行改到了保护路径（配置里的 + 方案确认时加的）；执行之后
@@ -497,22 +517,35 @@ runs/<type>-<id>/<时间戳>/         智能体运行记录（prompt/事件/状�
   `steps/NN-<名字>.{prompt.md,cmd.txt,output.txt,diff.patch}`、
   `verify/{baseline,final}.txt`、`writeback.json`。同一秒发起的用 `-2`、`-3`
   区分
-- **真机验证**（2026-12-06，ZCode CLI 0.17.0，模型走本机的 Cline 端点，不碰
-  禅道）：在一个带失败测试的临时仓库里走完 梳理（35 秒，只读没有被违反，
-  九个小节齐全，根因指到 `calc/calc.go:5`；一处证据少了目录前缀，被标成
-  「证据指不到」）→ 批准 → 基线验证按预期失败 → 带着已知失败继续 → 执行
-  （64 秒，只改了 `calc/calc.go` 一行，补丁存档）→ 工具自己跑的整体验证通过
-  → 结果待确认；提交和分支没动。同一天逐条试了 `--mode build`：写文件
-  （Write、shell 重定向、`sed -i`、`gofmt -w`）、`git checkout -b`、
-  `git commit`、`go test`、`go vet` 都被 CLI 拒绝；`git log / show / blame /
-  diff`、`grep`、`find`、复合命令和管道照常可用。同一天在装好的应用里，对着
-  本机 Docker 测试禅道把整条流程点了一遍（Bug #312130，Python 仓库）：发起
-  → 方案待确认 → 批准 → 基线验证失败 → 继续 → 执行（46 秒，改 1 个文件、
-  新增 2 个，受保护的测试文件没动）→ 工具自己跑的整体验证 12 个用例全过
-  → 接受 → 写备注到测试禅道 → 归档；写回记录和禅道的操作历史对得上，按钮
-  都在固定操作栏里，不用滚动。**没有验证的**：在真实应用里用详情页的表单
-  改状态并记进写回记录（只有根包单测）、真实项目上的梳理质量、WorkBuddy /
-  Qoder
+- **真机验证**（2026-12-06，ZCode CLI 0.17.0 与 WorkBuddy Code CLI 2.189.0，
+  模型走本机的 Cline 端点，不碰禅道）：ZCode 在一个带失败测试的临时仓库里
+  走完 梳理（35 秒，只读没有被违反，九个小节齐全，根因指到
+  `calc/calc.go:5`；一处证据少了目录前缀，被标成「证据指不到」）→ 批准 →
+  基线验证按预期失败 → 带着已知失败继续 → 执行（64 秒，只改了
+  `calc/calc.go` 一行，补丁存档）→ 工具自己跑的整体验证通过 → 结果待确认；
+  提交和分支没动。同一天逐条试了 `--mode build`：写文件（Write、shell
+  重定向、`sed -i`、`gofmt -w`）、`git checkout -b`、`git commit`、`go test`、
+  `go vet` 都被 CLI 拒绝；`git log / show / blame / diff`、`grep`、`find`、
+  复合命令和管道照常可用。WorkBuddy 在同一个仓库里国内版、国际版各走了一
+  遍：梳理（17 秒 / 18 秒，只留读和搜索三个工具，只读没有被违反，九个小节
+  齐全；国内版一处证据少了目录前缀，被标成「证据指不到」，国际版有三条问题
+  没回答，标在报告上）→ 批准 → 基线验证按预期失败 → 继续 → 执行（21 秒 /
+  29 秒，都只改了 `calc/calc.go` 一行）→ 工具自己跑的整体验证通过 → 结果
+  待确认；提交和分支没动。记录下来的命令里国内版带
+  `CODEBUDDY_INTERNET_ENVIRONMENT=internal`、国际版带 `=external`，CLI 日志
+  里的端点分别是 `copilot.tencent.com` 和 `www.codebuddy.ai`。同一天逐条试了
+  WorkBuddy 的权限开关：不加参数时写文件、改文件、跑命令都被拒（模型会反复
+  去试，把拒绝原因抄进回答）；`--permission-mode plan` 下它去写了计划文件；
+  `-y` 下新建、修改、跑命令都成；没登录时退出码 0、标准输出是空的。还试了
+  不带环境变量的运行：国内版跑过一次以后，它连的仍是国内版。同一天在装好
+  的应用里，对着本机 Docker 测试禅道把整条流程点了一遍（Bug #312130，
+  Python 仓库）：发起 → 方案待确认 → 批准 → 基线验证失败 → 继续 → 执行
+  （46 秒，改 1 个文件、新增 2 个，受保护的测试文件没动）→ 工具自己跑的
+  整体验证 12 个用例全过 → 接受 → 写备注到测试禅道 → 归档；写回记录和禅道
+  的操作历史对得上，按钮都在固定操作栏里，不用滚动。**没有验证的**：在真实
+  应用里用详情页的表单改状态并记进写回记录（只有根包单测）、真实项目上的
+  梳理质量、用真实 WorkBuddy 账号和官方模型跑两个版本（上面用的是在 CLI
+  配置目录里另配的第三方模型，没有登录）、Qoder
 
 ### 3.13 安装包、应用内更新与发布
 
@@ -596,17 +629,20 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
 | infrastructure/zentao | 网页解析、API 通道选择与回退、动作成功/拒绝/未知、详情与评论表单、备注 HTML 与附件、附件下载、22.7 端点、地盘概览、「我创建的 Bug」列表（分页、回退首页、会话失效）；禅道待办 / 用例 / 测试单的列表（含按用例合并）、详情与状态推断、操作地址与请求即执行、只读判断、新建待办 / 用例、Bug 转用例、评审表单（`other_objects_test.go`） |
 | cmd/release | 构建命令只把私钥放进环境变量、先用环境变量再去凭据管理器、appcast 核对（哈希 / 签名 / 公钥 / 安装包在不在） |
 | infrastructure/agentdispatch | 项目对照表与目录解析、prompt 组装、注入接缝、回传 token、result.md 兜底、附件、发送键、应用侧项目目录的查找（对照表优先、同名目录兜底） |
-| infrastructure/agentflow | 状态机每一步和走不通的路（没批准不能执行、阶段不对、重查 / 重试 / 重做的上限）、梳理报告的解析与机械校验（小节、证据、假设、问题、只读被违反、保护路径）、每步差异、提交与分支违规、中断恢复、记录目录、`处理配置.json`、真实命令的执行（超时、中断、退出码）；`flow_manual_test.go` 是设 `CHANDAO_REAL_FLOW=1` 才跑的真机端到端，默认跳过 |
-| infrastructure/agentcli | 参数模板的占位符、只读开关、`.cmd` 垫片识别（给了路径和只写了名字两种）、失败原因的提取、超时 |
+| infrastructure/agentflow | 状态机每一步和走不通的路（没批准不能执行、阶段不对、重查 / 重试 / 重做的上限）、梳理报告的解析与机械校验（小节、证据、假设、问题、只读被违反、保护路径）、每步差异、提交与分支违规、中断恢复、记录目录、`处理配置.json`、真实命令的执行（超时、中断、退出码）、换一个 CLI 时梳理与执行各带什么开关、只读说明跟着 CLI 走；`flow_manual_test.go` 是设 `CHANDAO_REAL_FLOW=1` 才跑的真机端到端（`CHANDAO_REAL_FLOW_CLI` 选 zcode / workbuddy / workbuddy-ai），默认跳过 |
+| infrastructure/agentcli | 参数模板的占位符、只读开关、`.cmd` 垫片识别（给了路径和只写了名字两种，入口带不带 `.js` 都认）、失败原因的提取、超时；WorkBuddy 两个版本的定义（同一条命令，国内版带 `internal`、国际版带 `external`，登录说明各带各的）、环境变量传给子进程且以定义为准（外层留着另一个版本的值也不沿用）、执行开关、退出码 0 但没有输出算失败 |
 | infrastructure/gitrepo | 临时仓库里验证：快照不动暂存区和工作目录、前后差异、状态与日志 |
 | infrastructure/localapi | Bearer 鉴权、items/detail/report/my-list（默认范围、非法范围连同合法名字一起拒绝）、发现文件与错误 |
 | infrastructure/desktopshortcut | 用真实的 COM 在临时目录里跑：新建、保留、改指新的安装位置、认领安装程序建的图标、尊重用户删除（含换了安装位置之后）、非安装版跳过、参数校验、桌面目录存在（`desktop_windows_test.go`） |
 | mcpserver | 四个工具的输入校验与本地 API 调用（内存传输端到端） |
-| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / 处理流程 / 通知 / 日志页面与导航切换、处理流程页的方案确认 / 结果确认 / 写回面板与只读下禁用、操作栏固定在滚动区外（每个未结束阶段都有、没成的原因显示在里面）、详情页的发起入口、按编号打开、「我的」页的范围切换、各页签带操作的详情与新建、禅道待办 / 用例 / 测试单页签与 Bug 转用例（`other_objects_test.go`）、标题卡动效插画 |
+| ui | 工作台交互、分页、导出窗口、弹窗、历史、报表、模式徽标、智能体运行记录与建议操作、按状态操作与详情页链接、待我评审 / 我的 / 报表 / 智能体 / 处理流程 / 通知 / 日志页面与导航切换、处理流程页的方案确认 / 结果确认 / 写回面板与只读下禁用、操作栏固定在滚动区外（每个未结束阶段都有、没成的原因显示在里面）、详情页的发起入口、按编号打开、「我的」页的范围切换、各页签带操作的详情与新建、禅道待办 / 用例 / 测试单页签与 Bug 转用例（`other_objects_test.go`）、设置页 CLI 的安装登录说明与填写提示跟着所选 CLI 变、标题卡动效插画 |
 
 命令：`go test ./...`；竞态逐包 `go test -race ./internal/...`；
-真机端到端（要本机装了 zcode，会真的调用模型）
-`CHANDAO_REAL_FLOW=1 CHANDAO_REAL_FLOW_MODEL=<provider/model> go test ./internal/infrastructure/agentflow/ -run TestRealCLIFlowEndToEnd -v`；
+真机端到端（要本机装了对应的 CLI，会真的调用模型）
+`CHANDAO_REAL_FLOW=1 CHANDAO_REAL_FLOW_MODEL=<模型> go test ./internal/infrastructure/agentflow/ -run TestRealCLIFlowEndToEnd -v`，
+加 `CHANDAO_REAL_FLOW_CLI=workbuddy` 或 `workbuddy-ai` 换成 WorkBuddy 的国内版 /
+国际版（WorkBuddy 要先登录，或者在它的配置目录里用 `models.json` 配一个模型；
+`CHANDAO_REAL_FLOW_DIR` 指定记录目录和临时仓库放在哪）；
 构建 `go tool nsgo build -target windows_x64`（安装目录与 dist 哈希须一致，
 见 docs/zentao-integration.md 排障节）。
 
@@ -650,7 +686,9 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
     图标不会自动再建（分不清是用户删的还是卸载删的）。
 14. 处理流程（3.12）的梳理只读，ZCode 靠 `--mode build` 里 CLI 自己的权限
     分类：哪些命令算只读由 CLI 决定，工具不掌握，所以调用结束后还会比对
-    快照。WorkBuddy、Qoder 没有只读模式，只靠提示词和事后比对。
+    快照。WorkBuddy 靠 `--tools` 只留读和搜索三个工具，梳理时连只读命令也
+    跑不了；它加载的用户插件、MCP 和钩子不受这个开关管。Qoder 没有只读
+    模式，只靠提示词和事后比对。
 15. 批准之后的执行以你的用户权限运行，CLI 仍可能做出方案以外的事。工具不
     拦，只把它摆到结果页上（这一步改了哪些文件、是否碰了保护路径、提交或
     分支是否被改、CLI 自己说的偏离），接受与否由人定。不自动撤销、不逐步
@@ -668,3 +706,11 @@ MCP:    --mcp → mcpserver → localapi.ClientFromDir（localapi.json）→ GUI
     的改动清单里会看到它们。给仓库补上 `.gitignore` 就不会。
 21. 写回待定里的「写入禅道备注」写完一次后还能再点，没有防重复提交；连点
     会在禅道里留下两条备注（各记各的）。
+22. WorkBuddy 两个版本（`workbuddy` / `workbuddy-ai`）是同一条 `codebuddy`
+    命令、同一个配置目录 `~/.codebuddy`。工具靠
+    `CODEBUDDY_INTERNET_ENVIRONMENT=internal` / `external` 区分；你在自己的
+    终端里不带这个变量运行 `codebuddy`，连的是 CLI 上次记下的那个版本。两个
+    版本的账号不同（国内版微信、国际版 Google / GitHub），切换版本后如果
+    提示没登录，按设置页的步骤带着对应的变量再登录一次；同一份配置里两个
+    账号能否并存没有实测。参数与权限开关是按 WorkBuddy Code CLI 2.189.0 实测
+    的，它升级后可能变。

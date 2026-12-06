@@ -19,14 +19,23 @@ import (
 // 批准 → 基线验证 → 执行 → 整体验证」。场景是一个带失败测试的小仓库，所以
 // 基线验证不过，走「带着已知失败继续」。记录目录与代码目录放在
 // CHANDAO_REAL_FLOW_DIR 指定的地方（默认是系统临时目录下新建的一个），不落
-// 在源码树里；CHANDAO_REAL_FLOW_MODEL 指定模型（provider/model），留空用 CLI
-// 的默认模型。不碰任何禅道。
+// 在源码树里；CHANDAO_REAL_FLOW_MODEL 指定模型，留空用 CLI 的默认模型；
+// CHANDAO_REAL_FLOW_CLI 选 CLI（zcode，默认 / workbuddy 国内版 / workbuddy-ai
+// 国际版），本机找不到它的命令就跳过。不碰任何禅道。
 func TestRealCLIFlowEndToEnd(t *testing.T) {
 	if os.Getenv("CHANDAO_REAL_FLOW") != "1" {
 		t.Skip("设置 CHANDAO_REAL_FLOW=1 用真实 CLI 跑端到端")
 	}
-	if _, err := exec.LookPath("zcode"); err != nil {
-		t.Skip("本机没有 zcode CLI")
+	kind := agentcli.Kind(strings.TrimSpace(os.Getenv("CHANDAO_REAL_FLOW_CLI")))
+	if kind == "" {
+		kind = agentcli.KindZCode
+	}
+	spec, ok := agentcli.SpecFor(kind)
+	if !ok {
+		t.Fatalf("CHANDAO_REAL_FLOW_CLI 不认识：%q", kind)
+	}
+	if _, err := exec.LookPath(spec.Executable); err != nil {
+		t.Skipf("本机没有 %s CLI", spec.Executable)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)
 	defer cancel()
@@ -67,7 +76,6 @@ func TestRealCLIFlowEndToEnd(t *testing.T) {
 	}
 
 	root := filepath.Join(base, "flow-"+stamp)
-	spec, _ := agentcli.SpecFor(agentcli.KindZCode)
 	flow := &Flow{
 		Store:  Store{Root: root},
 		Repo:   repo,

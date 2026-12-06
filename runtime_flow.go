@@ -266,14 +266,19 @@ func (r *workbenchRuntime) flowPreflight(item domain.Item) (flowSetup, *gitrepo.
 	}
 	spec, ok := agentcli.SpecFor(agentcli.Kind(cli.Client))
 	if !ok {
-		return setup, nil, "请先在设置里选择 CLI（workbuddy / zcode / qoder）。"
+		return setup, nil, "请先在设置里选择 CLI（WorkBuddy 国内版、WorkBuddy AI 国际版、ZCode 或 Qoder）。"
 	}
 	exe := strings.TrimSpace(cli.ExePath)
 	if exe == "" {
 		exe = spec.Executable
 	}
 	if !cliInstalled(exe) {
-		return setup, nil, "找不到 CLI 可执行文件：" + exe + "。请在设置里改正，或先安装它。"
+		// 有的 CLI 要另外装、要先登录，定义里带着一句话说明。
+		message := "找不到 CLI 可执行文件：" + exe + "。请在设置里改正，或先安装它。"
+		if spec.Setup != "" {
+			message += spec.Setup
+		}
+		return setup, nil, message
 	}
 	if record, ok := r.flows.open(item.Key(), ""); ok {
 		return setup, nil, "这条事项已经有一条处理流程（" + record.Stage.Label() + "），先处理它。"

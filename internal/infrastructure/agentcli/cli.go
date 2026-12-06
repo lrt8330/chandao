@@ -1,6 +1,7 @@
-// Package agentcli 调用桌面智能体的命令行版本（workbuddy / zcode / qoder）。
+// Package agentcli 调用桌面智能体的命令行版本（WorkBuddy Code CLI 的国内版与
+// 国际版、zcode、qoder）。
 //
-// 三个产品的非交互参数并不统一，也不保证跨版本稳定，所以这里不把参数写死：
+// 各个产品的非交互参数并不统一，也不保证跨版本稳定，所以这里不把参数写死：
 // 每个 CLI 有一个默认模板，用户可以在设置里改。模板里的占位符由本次调用的
 // 配置填充，值留空的占位符会连同它前面的开关一起丢掉（例如没填模型时
 // `--model {model}` 整段消失），避免把空值传给 CLI。
@@ -24,9 +25,12 @@ import (
 type Kind string
 
 const (
-	KindWorkBuddy Kind = "workbuddy"
-	KindZCode     Kind = "zcode"
-	KindQoder     Kind = "qoder"
+	// WorkBuddy Code CLI 的国内版和国际版是同一条 codebuddy 命令，靠环境变量
+	// 区分（见 Specs）。
+	KindWorkBuddy   Kind = "workbuddy"
+	KindWorkBuddyAI Kind = "workbuddy-ai"
+	KindZCode       Kind = "zcode"
+	KindQoder       Kind = "qoder"
 )
 
 // maxCaptureBytes 限制单次输出捕获量，避免 CLI 刷屏把内存吃满。
@@ -45,30 +49,41 @@ type Spec struct {
 	// ReadOnlyArgs 是只读调用时追加在参数末尾的开关（见 Options.ReadOnly）；
 	// CLI 没有只读模式时为空。
 	ReadOnlyArgs []string
+	// ExecuteArgs 是人批准后执行时追加在参数末尾的开关（见 Options.Execute）。
+	// 无界面模式下有的 CLI 默认拒绝一切改动，要靠它放开；默认就能改的留空。
+	ExecuteArgs []string
+	// Env 是调用时追加给子进程的环境变量（KEY=VALUE）；与外层同名的以这里为准。
+	Env []string
+	// ReadOnlyNote 是只读梳理时写进提示词的一句话：这次能做什么、不能做什么。
+	// 留空用通用说法（只读命令可用，会改动环境的被拒绝）。
+	ReadOnlyNote string
+	// Setup 是设置页和前置检查里给用户看的一句话：怎么装、怎么登录。
+	Setup string
 	// ModelHint 等只用于界面提示，不参与执行。
 	ModelHint    string
 	ThinkingHint string
 	ContextHint  string
 }
 
-// Specs 返回内置的三个 CLI 定义。参数模板按「Claude Code 风格」的
-// `-p <prompt>` 非交互模式给出，实际参数以各自 CLI 的 --help 为准，
-// 用户可以在设置里覆盖。
+// Specs 返回内置的 CLI 定义。WorkBuddy 两个版本的参数取自 WorkBuddy Code CLI
+// 2.189.0 的 --help 与实测；ZCode、Qoder 按「Claude Code 风格」的 `-p <prompt>`
+// 非交互模式给出，用户可以在设置里覆盖。
 func Specs() []Spec {
+	china := workBuddySpec(KindWorkBuddy, "WorkBuddy Code CLI（国内版）", "internal")
+	international := workBuddySpec(KindWorkBuddyAI, "WorkBuddy AI CLI（国际版）", "external")
+	china.ModelHint = "模型如 deepseek-v4-pro / glm-5.3 / kimi-k2.5，留空用 CLI 默认"
+	china.Setup = "命令是 codebuddy，没装就在终端运行 npm install -g @tencent-ai/codebuddy-code。调用时自带 CODEBUDDY_INTERNET_ENVIRONMENT=internal 连国内版。没登录时 CLI 不给结果：先在 PowerShell 里执行 $env:CODEBUDDY_INTERNET_ENVIRONMENT='internal'; codebuddy，输入 /login 登录国内版账号。"
+	international.ModelHint = "模型如 gpt-5.5 / gemini-3.5-flash / deepseek-v4.1-flash，留空用 CLI 默认"
+	international.Setup = "命令是 codebuddy，没装就在终端运行 npm install -g @tencent-ai/codebuddy-code。调用时自带 CODEBUDDY_INTERNET_ENVIRONMENT=external 连国际版。没登录时 CLI 不给结果：先在 PowerShell 里执行 $env:CODEBUDDY_INTERNET_ENVIRONMENT='external'; codebuddy，输入 /login 登录国际版账号。"
 	return []Spec{
-		{
-			Kind: KindWorkBuddy, Label: "WorkBuddy CLI", Executable: "workbuddy",
-			Args:         []string{"-p", "{prompt}", "--model", "{model}", "--thinking", "{thinking}", "--context", "{context}"},
-			ModelHint:    "如 claude-sonnet-4.5 / glm-4.6，留空用 CLI 默认",
-			ThinkingHint: "如 low / medium / high，留空用 CLI 默认",
-			ContextHint:  "上下文大小或上下文文件，留空用 CLI 默认",
-		},
+		china,
+		international,
 		{
 			Kind: KindZCode, Label: "ZCode CLI", Executable: "zcode",
 			// ZCode CLI 用 --effort 控制推理强度，没有 --thinking/--context。
 			Args:         []string{"-p", "{prompt}", "--model", "{model}", "--effort", "{thinking}"},
-			ModelHint:    "如 provider/model，留空用 CLI 默认",
-			ThinkingHint: "如 low / medium / high / xhigh / max，留空用 CLI 默认",
+			ModelHint:    "模型如 provider/model，留空用 CLI 默认",
+			ThinkingHint: "思考级别如 low / medium / high / xhigh / max，留空用 CLI 默认",
 			ContextHint:  "ZCode CLI 不支持上下文参数，留空",
 			// 只读用 --mode build：无界面（-p）模式下没有审批通道，改文件的工具
 			// 和会改动东西的命令一律被 CLI 自己拒绝（实测 sed -i、git commit、
@@ -80,10 +95,41 @@ func Specs() []Spec {
 		{
 			Kind: KindQoder, Label: "Qoder CLI", Executable: "qoder",
 			Args:         []string{"-p", "{prompt}", "--model", "{model}", "--reasoning-effort", "{thinking}", "--context", "{context}"},
-			ModelHint:    "如 qwen3-coder-plus，留空用 CLI 默认",
-			ThinkingHint: "如 low / medium / high，留空用 CLI 默认",
-			ContextHint:  "上下文大小，留空用 CLI 默认",
+			ModelHint:    "模型如 qwen3-coder-plus，留空用 CLI 默认",
+			ThinkingHint: "思考级别如 low / medium / high，留空用 CLI 默认",
+			ContextHint:  "上下文如 128k / 256k，留空用 CLI 默认",
 		},
+	}
+}
+
+// workBuddySpec 是 WorkBuddy Code CLI 两个版本共用的部分：命令、参数与权限
+// 开关都一样，只有连哪个版本（环境变量）、可选的模型和登录办法不同。
+//
+// environment 是 CODEBUDDY_INTERNET_ENVIRONMENT 的值：internal 连国内版
+// （copilot.tencent.com），external 连国际版（codebuddy.ai），日志里的 endpoint
+// 与模型清单各不相同。两个版本都必须显式带上，不能靠「不设就是国际版」：
+// CLI 会把上次带着这个变量运行时的值记在配置目录里，之后不带变量的运行
+// 沿用它（2.189.0 实测：国内版跑过一次以后，不带变量的运行连的仍是国内版；
+// 只有全新的配置目录才默认国际版）。
+//
+// 权限开关是 2.189.0 上实测出来的。无界面（-p）模式下 CLI 默认拒绝一切要授权
+// 的操作，实测写文件、改文件、跑命令都被拒，只有读文件可用：
+//   - 不加参数时模型会反复去试被拒的工具，再把大段拒绝原因抄进回答；
+//   - --permission-mode plan 会让它去写计划文件、反复想退出规划模式；
+//   - --tools 只留读和搜索三个工具，写与执行的工具根本不存在，最干净；
+//   - 执行用 -y：新建、修改、跑命令都放开了；高危命令没有人确认，仍被拒。
+//
+// 没有 --thinking，推理强度是 --effort；上下文是 --context-window（400k、1m、max）。
+func workBuddySpec(kind Kind, label, environment string) Spec {
+	return Spec{
+		Kind: kind, Label: label, Executable: "codebuddy",
+		Env:          []string{"CODEBUDDY_INTERNET_ENVIRONMENT=" + environment},
+		Args:         []string{"-p", "{prompt}", "--model", "{model}", "--effort", "{thinking}", "--context-window", "{context}"},
+		ReadOnlyArgs: []string{"--tools", "Read,Grep,Glob"},
+		ExecuteArgs:  []string{"-y"},
+		ReadOnlyNote: "这次只给了你读文件和搜索的工具（Read、Glob、Grep）：不能改文件，也不能运行任何命令，要跑命令才能确认的事写进「验证思路」。git 历史、顶层目录和已有的改动都列在下面，不用再查。",
+		ThinkingHint: "思考级别如 low / medium / high / xhigh / max，留空用 CLI 默认",
+		ContextHint:  "上下文如 200k / 1m / max，留空用 CLI 默认",
 	}
 }
 
@@ -108,6 +154,9 @@ type Options struct {
 	// ReadOnly 表示这次调用只读不改：CLI 自己有只读模式时用 Spec.ReadOnlyArgs
 	// 打开它。调用方仍要在调用后核对工作目录没有改动。
 	ReadOnly bool
+	// Execute 表示这次调用是人批准后的执行：有的 CLI 在无界面模式下默认拒绝
+	// 一切改动，要靠 Spec.ExecuteArgs 放开。连通性自检两个都不设。
+	Execute bool
 }
 
 // Result 是一次 CLI 调用的结果，失败时也返回（便于界面展示命令与输出）。
@@ -138,6 +187,11 @@ func (r Runner) command(ctx context.Context, name string, args ...string) *exec.
 // nodeShimScript 匹配 npm 生成的 .cmd/.bat 垫片里引用的 JS 入口。
 var nodeShimScript = regexp.MustCompile(`(?i)([^\s"'<>|]+\.js)\b`)
 
+// nodeShimEntry 匹配 npm 垫片里不带扩展名的入口："%dp0%\..\<包>\<入口>"，旧版
+// npm 写成 "%~dp0\..\<包>\<入口>"。WorkBuddy Code CLI 的入口 bin\codebuddy 就是
+// 这种（一个带 shebang 的脚本）。
+var nodeShimEntry = regexp.MustCompile(`(?i)"(%~?dp0%?\\[^"]+)"`)
+
 // resolveNodeShim 识别 npm 的 .cmd/.bat 垫片，返回真正的 node 可执行文件
 // 与「入口脚本 + 原参数」。识别不了时 ok=false，保持原来的调用方式。
 //
@@ -157,18 +211,24 @@ func resolveNodeShim(exe string, args []string) (string, []string, bool) {
 		return "", nil, false
 	}
 	dir := filepath.Dir(exe)
-	script := ""
-	for _, match := range nodeShimScript.FindAllStringSubmatch(content, -1) {
-		candidate := match[1]
-		candidate = strings.ReplaceAll(candidate, "%~dp0", dir)
-		candidate = strings.ReplaceAll(candidate, "%dp0%", dir)
-		if !filepath.IsAbs(candidate) {
-			candidate = filepath.Join(dir, candidate)
+	// 先找 .js 入口，再找不带扩展名的入口；都取第一个存在的文件。
+	find := func(pattern *regexp.Regexp) string {
+		for _, match := range pattern.FindAllStringSubmatch(content, -1) {
+			candidate := match[1]
+			candidate = strings.ReplaceAll(candidate, "%~dp0", dir)
+			candidate = strings.ReplaceAll(candidate, "%dp0%", dir)
+			if !filepath.IsAbs(candidate) {
+				candidate = filepath.Join(dir, candidate)
+			}
+			if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+				return candidate
+			}
 		}
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			script = candidate
-			break
-		}
+		return ""
+	}
+	script := find(nodeShimScript)
+	if script == "" {
+		script = find(nodeShimEntry)
 	}
 	if script == "" {
 		return "", nil, false
@@ -218,8 +278,12 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	if err != nil {
 		return Result{}, err
 	}
-	if opts.ReadOnly {
+	// 只读调用带只读开关，人批准后的执行带执行开关，连通性自检什么都不加。
+	switch {
+	case opts.ReadOnly:
 		args = append(args, spec.ReadOnlyArgs...)
+	case opts.Execute:
+		args = append(args, spec.ExecuteArgs...)
 	}
 
 	timeout := opts.Timeout
@@ -240,6 +304,10 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	if workdir != "" {
 		cmd.Dir = workdir
 	}
+	if len(spec.Env) > 0 {
+		// 追加在后面：启动时同名的环境变量保留最后一个，以 Spec 为准。
+		cmd.Env = append(cmd.Environ(), spec.Env...)
+	}
 	stdout := &limitedBuffer{limit: maxCaptureBytes}
 	stderr := &limitedBuffer{limit: maxCaptureBytes}
 	cmd.Stdout = stdout
@@ -249,11 +317,15 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	}
 
 	// 展示用命令：提示词可能很长，替换成占位符，避免日志与界面被正文淹没。
+	// 带了环境变量也写在前面，照着记录就能复现这一次调用。
 	display := append([]string{runExe}, runArgs...)
 	if strings.TrimSpace(prompt) != "" {
 		for i, arg := range display {
 			display[i] = strings.ReplaceAll(arg, prompt, "<prompt>")
 		}
+	}
+	if len(spec.Env) > 0 {
+		display = append(append([]string{}, spec.Env...), display...)
 	}
 	result := Result{Command: strings.Join(display, " ")}
 	runErr := cmd.Run()
@@ -268,6 +340,15 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 			return result, fmt.Errorf("CLI 超时（%s）：%s", timeout, failureSummary(result.Stdout, result.Stderr))
 		}
 		return result, fmt.Errorf("CLI 执行失败（退出码 %d）：%s", result.ExitCode, failureSummary(result.Stdout, result.Stderr))
+	}
+	// 退出码是 0 也可能什么都没做：WorkBuddy Code CLI 没登录时只在标准错误里
+	// 留一句要登录，标准输出是空的，退出码还是 0。没有结果就按失败处理，
+	// 不然梳理会报成「输出不合规」，看不到真正的原因。
+	if strings.TrimSpace(result.Stdout) == "" {
+		if cause := failureSummary(result.Stdout, result.Stderr); cause != "无输出" {
+			return result, fmt.Errorf("CLI 没有输出（退出码 %d）：%s", result.ExitCode, cause)
+		}
+		return result, fmt.Errorf("CLI 没有输出（退出码 %d）", result.ExitCode)
 	}
 	return result, nil
 }

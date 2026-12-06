@@ -9,8 +9,13 @@ func TestCLISettingsValidate(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "未配置", cli: CLISettings{}},
-		{name: "合法", cli: CLISettings{Client: "zcode", TimeoutMinutes: 30}},
+		{name: "ZCode", cli: CLISettings{Client: "zcode", TimeoutMinutes: 30}},
+		{name: "WorkBuddy 国内版", cli: CLISettings{Client: "workbuddy"}},
+		{name: "WorkBuddy 国际版", cli: CLISettings{Client: "workbuddy-ai"}},
+		{name: "Qoder", cli: CLISettings{Client: "qoder"}},
 		{name: "未知 CLI", cli: CLISettings{Client: "cursor"}, wantErr: true},
+		// 国内版一直叫 workbuddy，没有另起的名字。
+		{name: "不存在的国内版写法", cli: CLISettings{Client: "workbuddy-cn"}, wantErr: true},
 		{name: "超时越界", cli: CLISettings{Client: "zcode", TimeoutMinutes: 300}, wantErr: true},
 	}
 	for _, tc := range cases {

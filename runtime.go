@@ -1579,7 +1579,9 @@ func (r *workbenchRuntime) testCLI(cli application.CLISettings, done func(string
 		defer r.guardPanic("CLI 自检")
 		spec, ok := agentcli.SpecFor(agentcli.Kind(cli.Client))
 		if !ok {
-			r.cx.Post(func() { done("", "请先选择 CLI（workbuddy / zcode / qoder）") })
+			r.cx.Post(func() {
+				done("", "请先选择 CLI（WorkBuddy 国内版、WorkBuddy AI 国际版、ZCode 或 Qoder）")
+			})
 			return
 		}
 		timeout := time.Duration(cli.TimeoutMinutes) * time.Minute

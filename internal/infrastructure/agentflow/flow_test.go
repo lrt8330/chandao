@@ -401,8 +401,8 @@ func TestApproveRunsToEnd(t *testing.T) {
 		t.Errorf("验证通过时不该有错误说明：%s", record.Error)
 	}
 
-	if len(runner.calls) != 2 || runner.calls[1].ReadOnly {
-		t.Errorf("执行不应只读，实际调用 %d 次，options %+v", len(runner.calls), runner.calls)
+	if len(runner.calls) != 2 || !runner.calls[1].Execute || runner.calls[1].ReadOnly {
+		t.Errorf("执行应当带执行开关、不带只读开关，实际调用 %d 次，options %+v", len(runner.calls), runner.calls)
 	}
 	prompt := runner.prompts[1]
 	for _, want := range []string{"把 a - b 改成 a + b。", "go test ./... 通过", "Add(1, 2) == 3", "不要提交"} {
@@ -445,6 +445,43 @@ func TestApproveRunsToEnd(t *testing.T) {
 	}
 	if !strings.Contains(read(t, flow.Store, record, "plan/approved.md"), "- Add(1, 2) == 3") {
 		t.Error("批准的方案没有存盘")
+	}
+}
+
+// 换成 WorkBuddy Code CLI：梳理是只读调用，提示词按它自己的只读说明写（只能读
+// 和搜索）；人批准后的执行带执行开关，它的无界面模式默认可什么都不让改。
+func TestWorkBuddyCallsCarryTheirSwitches(t *testing.T) {
+	for name, kind := range map[string]agentcli.Kind{"国内版": agentcli.KindWorkBuddy, "国际版": agentcli.KindWorkBuddyAI} {
+		repo := newRepo(t)
+		runner := &fakeRunner{}
+		runner.respond = func(call int, _, workdir string) (string, error) {
+			if call == 0 {
+				return goodReport, nil
+			}
+			return fixCalc(call, "", workdir)
+		}
+		flow := newFlow(t, repo, runner, nil)
+		spec, _ := agentcli.SpecFor(kind)
+		flow.Spec = spec
+		record, err := flow.Start(context.Background(), bug())
+		if err != nil {
+			t.Fatalf("%s：%v", name, err)
+		}
+		mustStage(t, record, StagePlanReview)
+		if len(runner.calls) != 1 || !runner.calls[0].ReadOnly || runner.calls[0].Execute {
+			t.Fatalf("%s：梳理应当是只读调用：%+v", name, runner.calls)
+		}
+		if !strings.Contains(runner.prompts[0], spec.ReadOnlyNote) || strings.Contains(runner.prompts[0], "git show") {
+			t.Errorf("%s：梳理提示词应当按 WorkBuddy 的只读说明写", name)
+		}
+		record, err = flow.Approve(context.Background(), record, approvedPlan())
+		if err != nil {
+			t.Fatalf("%s：%v", name, err)
+		}
+		mustStage(t, record, StageResultReview)
+		if len(runner.calls) != 2 || !runner.calls[1].Execute || runner.calls[1].ReadOnly {
+			t.Fatalf("%s：执行应当带执行开关：%+v", name, runner.calls)
+		}
 	}
 }
 

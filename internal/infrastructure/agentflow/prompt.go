@@ -69,10 +69,11 @@ func itemBlock(item domain.Item, detail domain.ItemDetail, attachments []Attachm
 	return b.String()
 }
 
-// InvestigatePrompt 让 CLI 只读地梳理事项，产出九个小节的报告。
-func InvestigatePrompt(facts ItemFacts, feedback string) string {
+// InvestigatePrompt 让 CLI 只读地梳理事项，产出九个小节的报告。readOnly 说明
+// 这个 CLI 在只读模式下能做什么（agentcli.Spec.ReadOnlyNote），留空用通用说法。
+func InvestigatePrompt(facts ItemFacts, feedback, readOnly string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "你要帮我梳理一条禅道%s，产出一份我可以直接批准执行的方案。这一步只读：不要修改、新建或删除任何文件，不要运行会改动仓库或环境的命令（不格式化、不安装依赖、不生成文件）。看代码用只读的办法：读文件、git log、git show、git blame、grep、find 这些只读命令都可以用；验证命令、构建、格式化、安装依赖这类会改动环境的会被拒绝，被拒绝了不要换办法重试，也不要交给子代理去做。\n\n", typeLabel(facts.Item.Type))
+	fmt.Fprintf(&b, "你要帮我梳理一条禅道%s，产出一份我可以直接批准执行的方案。这一步只读：不要修改、新建或删除任何文件，不要运行会改动仓库或环境的命令（不格式化、不安装依赖、不生成文件）。%s\n\n", typeLabel(facts.Item.Type), readOnlyGuidance(readOnly))
 	b.WriteString(itemBlock(facts.Item, facts.Detail, facts.Attachments))
 	b.WriteString("## 仓库现状\n\n")
 	fmt.Fprintf(&b, "- 代码目录：%s\n", facts.Repo)
@@ -143,6 +144,17 @@ func InvestigatePrompt(facts ItemFacts, feedback string) string {
 		fmt.Fprintf(&b, "%s\n\n", hint)
 	}
 	return b.String()
+}
+
+// defaultReadOnlyGuidance 是通用说法：CLI 自己分得清只读命令和会改动环境的命令。
+const defaultReadOnlyGuidance = "看代码用只读的办法：读文件、git log、git show、git blame、grep、find 这些只读命令都可以用；验证命令、构建、格式化、安装依赖这类会改动环境的会被拒绝，被拒绝了不要换办法重试，也不要交给子代理去做。"
+
+// readOnlyGuidance 取这个 CLI 的只读说明；没给就用通用说法。
+func readOnlyGuidance(note string) string {
+	if note = strings.TrimSpace(note); note != "" {
+		return note
+	}
+	return defaultReadOnlyGuidance
 }
 
 // ExecutePrompt 让 CLI 按已批准的方案在代码目录里修改，并以四个小节结尾。

@@ -552,7 +552,7 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 	if err != nil {
 		return f.fail(record, FailedAtInvestigate, "拍快照失败："+err.Error())
 	}
-	prompt := InvestigatePrompt(f.facts(record), feedback)
+	prompt := InvestigatePrompt(f.facts(record), feedback, f.Spec.ReadOnlyNote)
 	step := f.beginStep(record, "investigate", "梳理", prompt, before)
 	record.Pending = &step
 	f.emit(&record, "cli", "investigate_start", feedbackSummary(feedback))
@@ -773,7 +773,10 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 	record.Pending = &step
 	f.emit(&record, "cli", "execute_start", feedbackSummary(feedback))
 
-	result, runErr := f.Runner.Run(ctx, f.Spec, f.Options, prompt, f.Repo.Dir)
+	// 人批准后的执行：有的 CLI 在无界面模式下默认拒绝一切改动，要带上执行开关。
+	options := f.Options
+	options.Execute = true
+	result, runErr := f.Runner.Run(ctx, f.Spec, options, prompt, f.Repo.Dir)
 	f.endStep(record, &step, result, runErr)
 	after, err := f.Repo.Snapshot(ctx)
 	if err != nil {

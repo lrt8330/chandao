@@ -192,7 +192,7 @@ func TestPromptsCarryFacts(t *testing.T) {
 		Dirty: []string{" M a.go"}, TopLevel: []string{"src/", "go.mod"},
 		ProjectNotes: "先写测试再改代码。", Verify: "go test ./...", Protected: []string{"internal/gen"},
 	}
-	investigate := InvestigatePrompt(facts, "影响面再看细一点")
+	investigate := InvestigatePrompt(facts, "影响面再看细一点", "")
 	for _, want := range []string{"禅道任务 #7", "导出报表", "正文", "指派给我", "昨天 创建", "截图.png", "task-view-7.html", "D:\\code\\demo", "分支：main", "abc1234", " M a.go", "src/、go.mod", "go test ./...", "internal/gen", "先写测试再改代码。", "先写清要做什么、不做什么", "影响面再看细一点", "只读"} {
 		if !strings.Contains(investigate, want) {
 			t.Errorf("梳理提示词里没有 %q", want)
@@ -203,9 +203,18 @@ func TestPromptsCarryFacts(t *testing.T) {
 			t.Errorf("梳理提示词里没有要求输出「%s」", title)
 		}
 	}
-	bugPrompt := InvestigatePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, "")
+	bugPrompt := InvestigatePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, "", "")
 	if !strings.Contains(bugPrompt, "如实写「推测」") || strings.Contains(bugPrompt, "先写清要做什么") {
 		t.Error("Bug 与任务的梳理要求应当不同")
+	}
+	// CLI 给了自己的只读说明时用它：WorkBuddy Code CLI 只读时只能读和搜索，
+	// 再说「git log 这些只读命令都可以用」就与事实不符。
+	noted := InvestigatePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, "", "这次只能读文件和搜索。")
+	if !strings.Contains(noted, "这次只能读文件和搜索。") || strings.Contains(noted, "git log") {
+		t.Error("给了只读说明时应当用它，不再用通用说法")
+	}
+	if blank := InvestigatePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, "", "  "); !strings.Contains(blank, "git log") {
+		t.Error("只读说明只有空白时应当用通用说法")
 	}
 
 	plan := Plan{Text: "加一个导出接口。", Acceptance: []string{"导出 100 行不超过 3 秒"}, Constraints: "不要引入新依赖", Answers: []QA{{Question: "格式用 CSV 吗？", Answer: "用 CSV"}}}

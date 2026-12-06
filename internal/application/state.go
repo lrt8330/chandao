@@ -128,8 +128,10 @@ func (s Snapshot) Validate() error {
 // 命令行版本，方案要人批准、结果要人确认，之后才由人决定写不写回禅道。
 // 默认关闭；打开后事项详情页才有「生成修复方案」入口。
 type CLISettings struct {
-	Enabled bool   `json:"enabled"`
-	Client  string `json:"client"` // "" 未配置 / workbuddy / zcode / qoder
+	Enabled bool `json:"enabled"`
+	// Client 是 CLI 的种类：workbuddy 是 WorkBuddy Code CLI 国内版，workbuddy-ai
+	// 是国际版（同一条 codebuddy 命令，靠环境变量区分），其余是 zcode、qoder。
+	Client  string `json:"client"`
 	ExePath string `json:"exePath"`
 	// Args 覆盖内置参数模板；空表示用 agentcli.Specs() 的默认模板。
 	Args     []string `json:"args,omitempty"`
@@ -144,9 +146,9 @@ type CLISettings struct {
 // Validate 检查 CLI 配置。
 func (c CLISettings) Validate() error {
 	switch c.Client {
-	case "", "workbuddy", "zcode", "qoder":
+	case "", "workbuddy", "workbuddy-ai", "zcode", "qoder":
 	default:
-		return fmt.Errorf("CLI 只能是 workbuddy、zcode 或 qoder，收到 %q", c.Client)
+		return fmt.Errorf("CLI 只能是 workbuddy、workbuddy-ai、zcode 或 qoder，收到 %q", c.Client)
 	}
 	if c.TimeoutMinutes < 0 || c.TimeoutMinutes > 240 {
 		return fmt.Errorf("CLI 超时必须是 0 到 240 分钟，收到 %d", c.TimeoutMinutes)

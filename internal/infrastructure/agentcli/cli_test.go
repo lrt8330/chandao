@@ -17,9 +17,14 @@ func init() {
 }
 
 // helper 让测试用当前测试进程冒充 CLI：按环境变量输出并返回指定退出码。
+// 设了 AGENTCLI_ENV_REPORT 就把那个环境变量的值写到标准输出，用来核对传给
+// 子进程的环境变量。
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("AGENTCLI_HELPER") != "1" {
 		return
+	}
+	if name := os.Getenv("AGENTCLI_ENV_REPORT"); name != "" {
+		os.Stdout.WriteString("env:" + os.Getenv(name) + "\n")
 	}
 	if msg := os.Getenv("AGENTCLI_STDOUT"); msg != "" {
 		os.Stdout.WriteString(msg)
@@ -108,6 +113,7 @@ func TestRunCapturesOutputAndExitCode(t *testing.T) {
 // 模板时也照样追加。
 func TestRunReadOnlyAppendsSpecFlags(t *testing.T) {
 	t.Setenv("AGENTCLI_HELPER", "1")
+	t.Setenv("AGENTCLI_STDOUT", "完成")
 	spec, _ := SpecFor(KindZCode)
 	plain, err := helperRunner().Run(context.Background(), spec, Options{Model: "m"}, "正文", "")
 	if err != nil {
@@ -130,13 +136,153 @@ func TestRunReadOnlyAppendsSpecFlags(t *testing.T) {
 		}
 	}
 	// 没有只读模式的 CLI 什么也不追加。
-	workbuddy, _ := SpecFor(KindWorkBuddy)
-	result, err := helperRunner().Run(context.Background(), workbuddy, Options{Args: []string{"-p", "{prompt}"}, ReadOnly: true}, "正文", "")
+	qoder, _ := SpecFor(KindQoder)
+	result, err := helperRunner().Run(context.Background(), qoder, Options{Args: []string{"-p", "{prompt}"}, ReadOnly: true}, "正文", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Command != "workbuddy -p <prompt>" {
-		t.Fatalf("WorkBuddy 没有只读开关，命令应为 %q，得到 %q", "workbuddy -p <prompt>", result.Command)
+	if result.Command != "qoder -p <prompt>" {
+		t.Fatalf("Qoder 没有只读开关，命令应为 %q，得到 %q", "qoder -p <prompt>", result.Command)
+	}
+}
+
+// WorkBuddy Code CLI 的国内版和国际版是同一条 codebuddy 命令，靠环境变量
+// 区分；只读和执行的开关是实测出来的那两组。
+func TestWorkBuddyEditionsShareCommandAndDifferByEnvironment(t *testing.T) {
+	china, ok := SpecFor(KindWorkBuddy)
+	if !ok {
+		t.Fatal("workbuddy spec missing")
+	}
+	international, ok := SpecFor(KindWorkBuddyAI)
+	if !ok {
+		t.Fatal("workbuddy-ai spec missing")
+	}
+	for name, spec := range map[string]Spec{"国内版": china, "国际版": international} {
+		if spec.Executable != "codebuddy" {
+			t.Errorf("%s：可执行文件 = %q，应为 codebuddy", name, spec.Executable)
+		}
+		if got := strings.Join(spec.ReadOnlyArgs, " "); got != "--tools Read,Grep,Glob" {
+			t.Errorf("%s：只读开关 = %q", name, got)
+		}
+		if got := strings.Join(spec.ExecuteArgs, " "); got != "-y" {
+			t.Errorf("%s：执行开关 = %q", name, got)
+		}
+		if spec.ReadOnlyNote == "" || spec.Setup == "" || spec.ModelHint == "" {
+			t.Errorf("%s：给用户看的说明不全：%+v", name, spec)
+		}
+		args, useStdin, err := Expand(spec.Args, Values{Prompt: "正文", Model: "m", Thinking: "high", Context: "200k"})
+		if err != nil || useStdin {
+			t.Fatalf("%s：展开模板：%v", name, err)
+		}
+		// 没有 --thinking / --context：推理强度是 --effort，上下文是 --context-window。
+		if want := "-p 正文 --model m --effort high --context-window 200k"; strings.Join(args, " ") != want {
+			t.Errorf("%s：参数 = %q，应为 %q", name, strings.Join(args, " "), want)
+		}
+	}
+	// 两个版本都必须显式带环境变量：CLI 会把上次带着它运行时的值记在配置
+	// 目录里，之后不带变量的运行沿用它（实测国内版跑过一次以后就是国内版）。
+	if strings.Join(china.Env, ",") != "CODEBUDDY_INTERNET_ENVIRONMENT=internal" {
+		t.Errorf("国内版应带 CODEBUDDY_INTERNET_ENVIRONMENT=internal：%v", china.Env)
+	}
+	if strings.Join(international.Env, ",") != "CODEBUDDY_INTERNET_ENVIRONMENT=external" {
+		t.Errorf("国际版应带 CODEBUDDY_INTERNET_ENVIRONMENT=external：%v", international.Env)
+	}
+	if china.ModelHint == international.ModelHint || !strings.Contains(china.Setup, "internal") {
+		t.Errorf("两个版本的模型与登录说明应各说各的：%q / %q", china.ModelHint, international.ModelHint)
+	}
+	// 登录也要带着变量去，否则登错版本。
+	if setup := international.Setup; !strings.Contains(setup, "CODEBUDDY_INTERNET_ENVIRONMENT=external") || strings.Contains(setup, "internal") {
+		t.Errorf("国际版的登录说明应带 external、不提 internal：%q", setup)
+	}
+}
+
+// 调用时把 Spec 的环境变量带给子进程；外层有同名的以 Spec 为准。
+func TestRunPassesSpecEnvironment(t *testing.T) {
+	t.Setenv("AGENTCLI_HELPER", "1")
+	t.Setenv("AGENTCLI_ENV_REPORT", "CODEBUDDY_INTERNET_ENVIRONMENT")
+	t.Setenv("CODEBUDDY_INTERNET_ENVIRONMENT", "ioa")
+	china, _ := SpecFor(KindWorkBuddy)
+	result, err := helperRunner().Run(context.Background(), china, Options{}, "正文", "")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if result.Stdout != "env:internal\n" {
+		t.Fatalf("子进程看到的环境变量 = %q，应为 internal", result.Stdout)
+	}
+	if !strings.HasPrefix(result.Command, "CODEBUDDY_INTERNET_ENVIRONMENT=internal ") {
+		t.Errorf("记录下来的命令应带上环境变量：%q", result.Command)
+	}
+	// 外层留着国内版的值时，国际版不能沿用：不带变量的话 CLI 连的还是国内版。
+	international, _ := SpecFor(KindWorkBuddyAI)
+	result, err = helperRunner().Run(context.Background(), international, Options{}, "正文", "")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if result.Stdout != "env:external\n" {
+		t.Fatalf("子进程看到的环境变量 = %q，应为 external", result.Stdout)
+	}
+	if !strings.HasPrefix(result.Command, "CODEBUDDY_INTERNET_ENVIRONMENT=external ") {
+		t.Errorf("记录下来的命令应带上环境变量：%q", result.Command)
+	}
+}
+
+// 人批准后的执行带执行开关；只读调用不带它，连通性自检两个都不带。
+func TestRunExecuteAppendsExecuteArgs(t *testing.T) {
+	t.Setenv("AGENTCLI_HELPER", "1")
+	t.Setenv("AGENTCLI_STDOUT", "完成")
+	china, _ := SpecFor(KindWorkBuddy)
+	execute, err := helperRunner().Run(context.Background(), china, Options{Execute: true}, "正文", "")
+	if err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !strings.HasSuffix(execute.Command, "-p <prompt> -y") {
+		t.Errorf("执行调用应以 -y 结尾：%q", execute.Command)
+	}
+	both, err := helperRunner().Run(context.Background(), china, Options{Execute: true, ReadOnly: true}, "正文", "")
+	if err != nil {
+		t.Fatalf("read-only: %v", err)
+	}
+	if !strings.HasSuffix(both.Command, "--tools Read,Grep,Glob") || strings.Contains(both.Command, " -y") {
+		t.Errorf("只读优先于执行：%q", both.Command)
+	}
+	plain, err := helperRunner().Run(context.Background(), china, Options{}, "正文", "")
+	if err != nil {
+		t.Fatalf("plain: %v", err)
+	}
+	if plain.Command != "CODEBUDDY_INTERNET_ENVIRONMENT=internal codebuddy -p <prompt>" {
+		t.Errorf("连通性自检不该带权限开关：%q", plain.Command)
+	}
+	// 默认就能改的 CLI 没有执行开关。
+	zcode, _ := SpecFor(KindZCode)
+	result, err := helperRunner().Run(context.Background(), zcode, Options{Execute: true}, "正文", "")
+	if err != nil {
+		t.Fatalf("zcode execute: %v", err)
+	}
+	if result.Command != "zcode -p <prompt>" {
+		t.Errorf("ZCode 执行调用不该多带参数：%q", result.Command)
+	}
+}
+
+// WorkBuddy Code CLI 没登录时退出码是 0、标准输出是空的，提示只写在标准错误
+// 里：要按失败处理，并把那句提示当原因，不能让它走到「输出不合规」。
+func TestRunTreatsEmptyOutputAsFailure(t *testing.T) {
+	t.Setenv("AGENTCLI_HELPER", "1")
+	t.Setenv("AGENTCLI_STDERR", "Authentication required. Please use /login command to sign in to your account")
+	china, _ := SpecFor(KindWorkBuddy)
+	result, err := helperRunner().Run(context.Background(), china, Options{}, "正文", "")
+	if err == nil {
+		t.Fatal("没有输出必须算失败")
+	}
+	if want := "CLI 没有输出（退出码 0）：Authentication required. Please use /login command to sign in to your account"; err.Error() != want {
+		t.Fatalf("err = %q，应为 %q", err, want)
+	}
+	if result.ExitCode != 0 {
+		t.Fatalf("exit code = %d", result.ExitCode)
+	}
+	t.Setenv("AGENTCLI_STDERR", "")
+	_, err = helperRunner().Run(context.Background(), china, Options{}, "正文", "")
+	if err == nil || err.Error() != "CLI 没有输出（退出码 0）" {
+		t.Fatalf("什么都没有时 err = %v", err)
 	}
 }
 
@@ -262,6 +408,7 @@ func TestRunResolvesBareNameToNodeShim(t *testing.T) {
 		t.Skip("只有 Windows 上有 .cmd 垫片")
 	}
 	t.Setenv("AGENTCLI_HELPER", "1")
+	t.Setenv("AGENTCLI_STDOUT", "完成")
 	shim, node, script := writeNodeShim(t)
 	t.Setenv("PATH", filepath.Dir(shim))
 	lookPath = exec.LookPath
@@ -276,6 +423,37 @@ func TestRunResolvesBareNameToNodeShim(t *testing.T) {
 	want := node + " " + script + " -p <prompt> --mode build"
 	if result.Command != want {
 		t.Fatalf("command = %q, want %q", result.Command, want)
+	}
+}
+
+// WorkBuddy Code CLI 的 npm 垫片引用的入口不带扩展名（bin\codebuddy，一个带
+// shebang 的脚本），新版 npm 写 %dp0%、旧版写 %~dp0：两种都要认出来直接起 node，
+// 否则多行的提示词又要经 cmd.exe 转手被拆坏。
+func TestResolveNodeShimRunsExtensionlessEntry(t *testing.T) {
+	shim, node, _ := writeNodeShim(t)
+	dir := filepath.Dir(shim)
+	entry := filepath.Join(dir, "node_modules", "demo", "bin", "codebuddy")
+	if err := os.WriteFile(entry, []byte("#!/usr/bin/env node\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, reference := range map[string]string{
+		"新版 npm": `"%dp0%\node_modules\demo\bin\codebuddy"`,
+		"旧版 npm": `"%~dp0\node_modules\demo\bin\codebuddy"`,
+	} {
+		content := "@ECHO off\r\nSET _prog=node\r\nendLocal & \"%_prog%\"  " + reference + " %*\r\n"
+		if err := os.WriteFile(shim, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gotNode, gotArgs, ok := resolveNodeShim(shim, []string{"-p", "多行\n提示词"})
+		if !ok {
+			t.Fatalf("%s：没认出不带扩展名的入口", name)
+		}
+		if gotNode != node {
+			t.Errorf("%s：node = %q，应为 %q", name, gotNode, node)
+		}
+		if want := []string{entry, "-p", "多行\n提示词"}; strings.Join(gotArgs, "\x00") != strings.Join(want, "\x00") {
+			t.Errorf("%s：args = %v，应为 %v", name, gotArgs, want)
+		}
 	}
 }
 

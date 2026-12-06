@@ -2235,6 +2235,52 @@ func TestSettingsSendKeyOption(t *testing.T) {
 	}
 }
 
+// CLI 选的是 WorkBuddy 的哪个版本，下面就跟着说明怎么装、怎么登录；ZCode 没有
+// 这方面的说明。选中的版本随保存写回。
+func TestSettingsCLIHintsFollowTheSelectedClient(t *testing.T) {
+	var saved application.CLISettings
+	app := startWorkbench(t, WorkbenchProps{
+		Data:          WorkbenchData{Connected: true, PollSeconds: 60},
+		OnCLISettings: func(cli application.CLISettings) { saved = cli },
+	})
+	app.Press("id:open-settings")
+	app.Settle()
+
+	// 默认选中 ZCode：没有安装登录说明，只有填写提示。
+	if app.Exists("id:cli-setup-hint") {
+		t.Fatal("ZCode needs no setup note")
+	}
+	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "模型如 provider/model") {
+		t.Fatalf("ZCode hints = %q", hints)
+	}
+
+	app.Press("id:cli-client-workbuddy")
+	app.Settle()
+	if setup := app.Find("id:cli-setup-hint").Text; !strings.Contains(setup, "npm install -g @tencent-ai/codebuddy-code") || !strings.Contains(setup, "CODEBUDDY_INTERNET_ENVIRONMENT=internal") {
+		t.Fatalf("China edition setup = %q", setup)
+	}
+	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "deepseek-v4-pro") {
+		t.Fatalf("China edition hints = %q", hints)
+	}
+
+	app.Press("id:cli-client-workbuddy-ai")
+	app.Settle()
+	// 登录说明要带上 external：不带变量的话，国内版登录过的机器上 CLI 连的还是国内版。
+	setup := app.Find("id:cli-setup-hint").Text
+	if strings.Contains(setup, "internal") || !strings.Contains(setup, "CODEBUDDY_INTERNET_ENVIRONMENT=external") || !strings.Contains(setup, "/login") {
+		t.Fatalf("international setup = %q", setup)
+	}
+	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "gpt-5.5") {
+		t.Fatalf("international hints = %q", hints)
+	}
+
+	app.Press("id:save-settings")
+	app.Settle()
+	if saved.Client != "workbuddy-ai" {
+		t.Fatalf("saved client = %q, want workbuddy-ai", saved.Client)
+	}
+}
+
 // 导航栏「处理」分组里的「处理流程」带着等人数，点下去右侧内容区换成处理
 // 流程页：方案确认面板与批准按钮都在页面上，没人点就不会往下走。
 func TestSidebarOpensFlowsPage(t *testing.T) {

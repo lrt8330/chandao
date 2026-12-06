@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"chandao/zentaotray/internal/application"
+	"chandao/zentaotray/internal/infrastructure/agentcli"
 	"chandao/zentaotray/internal/infrastructure/zentao"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -22,7 +23,7 @@ const (
 	popupErrorText   = "消息弹窗保留时间必须是 0 到 60 之间的整数"
 	baseURLErrorText = "请输入有效的禅道服务地址。"
 	agentErrorText   = "智能体客户端只能是 zcode 或 qoder；超时必须是 1 到 240 分钟"
-	cliErrorText     = "CLI 配置不完整：请选择 CLI，超时 1-240 分钟，重做次数 0-5"
+	cliErrorText     = "CLI 配置不完整：请选择 CLI，超时 1-240 分钟"
 )
 
 // sendKeyText 空发送键按 enter 展示。
@@ -569,12 +570,30 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						ui.Tabs[string]{
 							Label: "CLI", Value: cliClient.Get, OnChange: cliClient.Set,
 							Options: []ui.Option[string]{
-								{Value: "workbuddy", Label: "WorkBuddy CLI", TestID: "cli-client-workbuddy"},
+								{Value: "workbuddy", Label: "WorkBuddy 国内版", TestID: "cli-client-workbuddy"},
+								{Value: "workbuddy-ai", Label: "WorkBuddy AI 国际版", TestID: "cli-client-workbuddy-ai"},
 								{Value: "zcode", Label: "ZCode CLI", TestID: "cli-client-zcode"},
 								{Value: "qoder", Label: "Qoder CLI", TestID: "cli-client-qoder"},
 							},
 						},
-						ui.Input{TestID: "cli-exe", Placeholder: "可执行文件，如 zcode（留空则用 PATH 里的同名命令）", Value: cliExe.Get, OnChange: cliExe.Set},
+						// 选中的 CLI 怎么装、怎么登录，模型、思考级别、上下文各填什么，
+						// 都跟着选项变。WorkBuddy 的两个版本没登录时调用不出结果，
+						// 所以先在这里说清楚。
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							spec := cliSpecOf(cliClient.Get())
+							colors := ui.ColorsOf(cx)
+							children := make([]core.Node, 0, 2)
+							if spec.Setup != "" {
+								children = append(children, core.Text{TestID: "cli-setup-hint", Content: spec.Setup, Selectable: core.SelectableOn,
+									Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)})
+							}
+							if hints := cliFieldHints(spec); hints != "" {
+								children = append(children, core.Text{TestID: "cli-field-hints", Content: hints, Selectable: core.SelectableOn,
+									Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+							}
+							return core.View{TestID: "cli-hints", Style: core.Style{Gap: 4}, Children: children}
+						}),
+						ui.Input{TestID: "cli-exe", Placeholder: "可执行文件，留空则用 PATH 里的默认命令（如 codebuddy、zcode、qoder）", Value: cliExe.Get, OnChange: cliExe.Set},
 						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
 							ui.Input{TestID: "cli-model", Placeholder: "模型（留空用 CLI 默认）", Value: cliModel.Get, OnChange: cliModel.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
 							ui.Input{TestID: "cli-thinking", Placeholder: "思考级别 low/medium/high", Value: cliThinking.Get, OnChange: cliThinking.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
@@ -728,4 +747,24 @@ func defaultCLIClient(client string) string {
 		return "zcode"
 	}
 	return client
+}
+
+// cliSpecOf 取选中的 CLI 的内置定义；选得不对时得到的是空定义。
+func cliSpecOf(client string) agentcli.Spec {
+	spec, _ := agentcli.SpecFor(agentcli.Kind(strings.ToLower(strings.TrimSpace(client))))
+	return spec
+}
+
+// cliFieldHints 把一个 CLI 的模型、思考级别、上下文三条填写提示拼成一句。
+func cliFieldHints(spec agentcli.Spec) string {
+	var hints []string
+	for _, hint := range []string{spec.ModelHint, spec.ThinkingHint, spec.ContextHint} {
+		if hint = strings.TrimSpace(hint); hint != "" {
+			hints = append(hints, hint)
+		}
+	}
+	if len(hints) == 0 {
+		return ""
+	}
+	return strings.Join(hints, "；") + "。"
 }

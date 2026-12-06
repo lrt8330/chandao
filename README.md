@@ -165,10 +165,14 @@ cp dist/禅道助手-0.2.1-windows_x64/禅道助手.exe \
 分期与实施记录见
 [docs/plans/2026-12-06-agent-flow-design.md](docs/plans/2026-12-06-agent-flow-design.md)。
 
-1. **启用**：设置里打开「处理流程」，选 CLI（workbuddy / zcode / qoder）；可执行
-   文件留空就用 PATH 里的那个；「模型」填 CLI 认的模型 id（ZCode 是
-   `provider/model`，以 ZCode 自己列出的为准），留空用 CLI 的默认模型。先点
-   「试运行 CLI」确认能通；
+1. **启用**：设置里打开「处理流程」，选 CLI（WorkBuddy 国内版、WorkBuddy AI
+   国际版、ZCode、Qoder）；可执行文件留空就用 PATH 里的那个；「模型」填 CLI
+   认的模型 id（ZCode 是 `provider/model`，以 ZCode 自己列出的为准），留空用
+   CLI 的默认模型。WorkBuddy 两个版本用的是同一条 `codebuddy` 命令
+   （`npm install -g @tencent-ai/codebuddy-code`），靠环境变量
+   `CODEBUDDY_INTERNET_ENVIRONMENT` 区分（国内版 `internal`、国际版
+   `external`），工具调用时自己带上；两个版本要各自登录一次，设置页里写着
+   怎么办。先点「试运行 CLI」确认能通；
 2. **给项目配一份** `处理配置.json`，放在「设置 → 桌面智能体」里项目根路径下的
    `<项目名>/`（项目名以禅道里的为准；在 `项目对照表.json` 里映射过的项目放
    映射到的目录）：
@@ -254,7 +258,7 @@ internal/application/          控制器：轮询、增量/对账、操作、详
 internal/infrastructure/zentao/          禅道客户端与解析、REST API 适配、通道网关
 internal/infrastructure/agentdispatch/   桌面智能体调度（项目目录、prompt、注入、回传、runs）
 internal/infrastructure/agentflow/       处理流程（状态机、记录、机械校验、验证、写回记录）
-internal/infrastructure/agentcli/        调用桌面智能体的命令行（workbuddy / zcode / qoder）
+internal/infrastructure/agentcli/        调用桌面智能体的命令行（WorkBuddy 国内版 / 国际版、zcode、qoder）
 internal/infrastructure/gitrepo/         代码仓库的快照与差异（不动暂存区和工作目录）
 internal/infrastructure/localapi/        GUI 本机 HTTP API（MCP 子进程通道）
 internal/mcpserver/                      --mcp stdio MCP 服务（四个工具）

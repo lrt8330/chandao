@@ -330,6 +330,38 @@ func gitStatus(t *testing.T, dir string) string {
 	return string(out)
 }
 
+// 选的是 WorkBuddy 而命令行没装：除了说找不到，还要带上怎么装、怎么登录；
+// 两个版本各自提自己那个环境变量（登录也要带着它去，否则会登错版本）。
+func TestFlowPreflightExplainsWorkBuddySetup(t *testing.T) {
+	editions := map[string]string{"workbuddy": "internal", "workbuddy-ai": "external"}
+	for name, client := range map[string]string{"国内版": "workbuddy", "国际版": "workbuddy-ai"} {
+		fx := newFlowFixture(t)
+		var message string
+		fx.ui(t, func() {
+			fx.data.Update(func(data ui.WorkbenchData) ui.WorkbenchData {
+				data.CLI.Client, data.CLI.ExePath = client, filepath.Join(fx.root, "nope", "codebuddy.exe")
+				return data
+			})
+			_, _, message = fx.runtime.flowPreflight(flowBug())
+		})
+		for _, want := range []string{"找不到 CLI 可执行文件", "npm install -g @tencent-ai/codebuddy-code", "/login"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("%s：preflight message = %q，应包含 %q", name, message, want)
+			}
+		}
+		other := "external"
+		if editions[client] == "external" {
+			other = "internal"
+		}
+		if want := "CODEBUDDY_INTERNET_ENVIRONMENT=" + editions[client]; !strings.Contains(message, want) {
+			t.Errorf("%s：preflight message = %q，应包含 %q", name, message, want)
+		}
+		if strings.Contains(message, "CODEBUDDY_INTERNET_ENVIRONMENT="+other) {
+			t.Errorf("%s：preflight message = %q，不该提另一个版本的变量值 %s", name, message, other)
+		}
+	}
+}
+
 // 前置检查不过时说明怎么补，并且不留记录、不调 CLI。
 func TestFlowPreflightExplainsWhatIsMissing(t *testing.T) {
 	cases := []struct {

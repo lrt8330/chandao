@@ -262,6 +262,142 @@ func TestFlowsPageBaselineFailed(t *testing.T) {
 	}
 }
 
+// 操作栏固定在面板底部，不跟着正文滚动：报告再长、停在最上面没滚，「批准」
+// 也在面板里点得到。
+func TestFlowsPageActionsStayPinnedBelowTheScrollArea(t *testing.T) {
+	long := strings.Repeat("现状写得很长，一行一行往下排，正文比面板高出很多。\n\n", 150)
+	record := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) { record.Report.Sections["现状"] = long })
+	app := startFlows(t, false, FlowHandlers{}, record)
+
+	body, scroll := app.Find("id:flow-plan"), scrollArea(app.Find("id:flow-plan"))
+	if scroll == nil {
+		t.Fatal("the report must be in the scroll area")
+	}
+	if body.Frame.Size.Height <= scroll.Frame.Size.Height {
+		t.Fatalf("the report is %g pt tall in a %g pt scroll area; the test needs a longer one", body.Frame.Size.Height, scroll.Frame.Size.Height)
+	}
+	button := app.Find("id:flow-approve")
+	if scrollArea(button) != nil || scrollArea(app.Find("id:flow-plan-actions")) != nil {
+		t.Fatal("the action bar must not scroll with the report")
+	}
+	paneTop, paneBottom := frameInWindow(app.Find("id:flow-detail"))
+	buttonTop, buttonBottom := frameInWindow(button)
+	if buttonTop < paneTop || buttonBottom > paneBottom+0.5 {
+		t.Fatalf("the approve button (y %g..%g) is outside the pane (y %g..%g)", buttonTop, buttonBottom, paneTop, paneBottom)
+	}
+	if gap := paneBottom - buttonBottom; gap > 40 {
+		t.Errorf("the approve button sits %g pt above the pane's bottom; it should be pinned there", gap)
+	}
+}
+
+// 每个没结束的阶段都有自己的操作栏，都贴在面板底部、不在滚动区里；结束了的
+// 流程没有操作栏。
+func TestFlowsPageEveryOpenStageHasAPinnedActionBar(t *testing.T) {
+	const busy, plan, baseline, failed, result, writeback = "flow-busy-actions", "flow-plan-actions", "flow-baseline-actions", "flow-failed-actions", "flow-result-actions", "flow-writeback-actions"
+	cases := []struct {
+		stage agentflow.Stage
+		bar   string // 空的是已经结束的流程
+	}{
+		{agentflow.StageInvestigating, busy},
+		{agentflow.StageBaseline, busy},
+		{agentflow.StageExecuting, busy},
+		{agentflow.StageVerifying, busy},
+		{agentflow.StagePlanReview, plan},
+		{agentflow.StageBaselineFailed, baseline},
+		{agentflow.StageExecFailed, failed},
+		{agentflow.StageResultReview, result},
+		{agentflow.StageWriteback, writeback},
+		{agentflow.StageArchived, ""},
+		{agentflow.StageRejected, ""},
+		{agentflow.StageAbandoned, ""},
+	}
+	for _, tc := range cases {
+		app := startFlows(t, false, FlowHandlers{}, flowRecord(tc.stage, nil))
+		for _, bar := range []string{busy, plan, baseline, failed, result, writeback} {
+			if got, want := app.Exists("id:"+bar), bar == tc.bar; got != want {
+				t.Errorf("%s: %s exists = %v, want %v", tc.stage, bar, got, want)
+			}
+		}
+		if tc.bar == "" {
+			continue
+		}
+		view := app.Find("id:" + tc.bar)
+		if scrollArea(view) != nil {
+			t.Errorf("%s: the action bar is in the scroll area", tc.stage)
+		}
+		paneTop, paneBottom := frameInWindow(app.Find("id:flow-detail"))
+		barTop, barBottom := frameInWindow(view)
+		if barTop < paneTop || barBottom > paneBottom+0.5 {
+			t.Errorf("%s: the action bar (y %g..%g) is outside the pane (y %g..%g)", tc.stage, barTop, barBottom, paneTop, paneBottom)
+		}
+		if gap := paneBottom - barBottom; gap > 40 {
+			t.Errorf("%s: the action bar sits %g pt above the pane's bottom; it should be pinned there", tc.stage, gap)
+		}
+		if app.Exists("id:flow-message") {
+			t.Errorf("%s: nothing failed, yet the failure box is drawn", tc.stage)
+		}
+	}
+}
+
+// 没成的原因显示在操作栏里，不跟着正文滚动；没有要说的就不画空框。
+func TestFlowsPageFailureReasonShowsInTheActionBar(t *testing.T) {
+	busy := true
+	app := startFlows(t, false, FlowHandlers{
+		Approve: func(key string, plan agentflow.Plan, done func(string)) {
+			if busy {
+				done("运行时正忙，稍后再试")
+				return
+			}
+			done("")
+		},
+	}, flowRecord(agentflow.StagePlanReview, nil))
+	if app.Exists("id:flow-message") {
+		t.Fatal("no failure yet, yet the failure box is drawn")
+	}
+
+	app.Press("id:flow-approve")
+	app.Settle()
+	reason := app.Find("text:运行时正忙，稍后再试")
+	if !within(reason, app.Find("id:flow-plan-actions")) || scrollArea(reason) != nil {
+		t.Fatal("the failure reason must show in the action bar, outside the scroll area")
+	}
+
+	busy = false
+	app.Press("id:flow-approve")
+	app.Settle()
+	if app.Exists("id:flow-message") {
+		t.Fatal("the failure reason must go once the action goes through")
+	}
+}
+
+// within 报告 view 是不是在 ancestor 里面。
+func within(view, ancestor *nsgotest.View) bool {
+	for v := view; v != nil; v = v.Parent {
+		if v.ID == ancestor.ID {
+			return true
+		}
+	}
+	return false
+}
+
+// scrollArea 是包住这个视图的滚动区，没有就返回 nil。
+func scrollArea(view *nsgotest.View) *nsgotest.View {
+	for v := view.Parent; v != nil; v = v.Parent {
+		if v.Kind == nsgotest.KindScroll {
+			return v
+		}
+	}
+	return nil
+}
+
+// frameInWindow 把视图的坐标一路加上父级的，得到它在窗口里的上下边。
+func frameInWindow(view *nsgotest.View) (top, bottom float32) {
+	for v := view; v != nil; v = v.Parent {
+		top += float32(v.Frame.Origin.Y)
+	}
+	return top, top + float32(view.Frame.Size.Height)
+}
+
 // 详情里的「生成修复方案」：只有接上了处理流程、禅道不是只读、事项未完结
 // 且读得到项目名时才出现；点下去把事项交给运行时。
 func TestDetailOffersStartFlow(t *testing.T) {

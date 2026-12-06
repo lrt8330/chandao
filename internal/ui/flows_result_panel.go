@@ -11,17 +11,17 @@ import (
 )
 
 // flowResultPanel 是「结果待确认」的面板：一屏看完验证结果、CLI 的结论、
-// 改动清单与执行记录，由人决定接受、重做还是放弃。
+// 改动清单与执行记录，由人决定接受、重做还是放弃；三个按钮在固定于面板底部
+// 的操作栏里。
 type flowResultPanel struct{ flowPanel }
 
-func (p flowResultPanel) Render(cx *core.Scope) core.Node {
-	record := p.current()
+func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 	message := core.NewSignal(cx, "")
 	feedback := core.NewSignal(cx, "")
-	files := newFlowFiles(cx, p.props, record.Key())
-	key := record.Key()
+	files := newFlowFiles(cx, p.props, p.current().Key())
+	key := p.current().Key()
 
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	body = core.Dynamic(func(cx *core.Scope) core.Node {
 		record := p.current()
 		children := []core.Node{p.head(cx)}
 		children = append(children, flowResultSummary(cx, record)...)
@@ -29,44 +29,39 @@ func (p flowResultPanel) Render(cx *core.Scope) core.Node {
 		children = append(children, flowOutcome(cx, record)...)
 		children = append(children, flowResultChanges(cx, files, record)...)
 		children = append(children,
+			flowLabel(cx, "重做时要说的话（可留空）"),
+			flowHint(cx, "要带着意见重做，写在这里，再点底部的「带意见重做」。"),
+			ui.Input{TestID: "flow-redo-feedback", Placeholder: "哪里没做对、还差什么", Value: feedback.Get, OnChange: feedback.Set},
 			flowLabel(cx, "验证输出"),
 			files.node(cx, "verify/baseline.txt", "改动之前的验证（基线）"),
 			files.node(cx, "verify/final.txt", "改动之后的验证"),
 			flowStepsSection(cx, files, record),
-			core.View{TestID: "flow-result-actions", Style: core.Style{Gap: 8}, Children: []core.Node{
-				flowHint(cx, "改动已经在你的工作目录里，没有提交。接受后进入写回：写不写回禅道、提交不提交代码都由你决定。"),
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-					ui.Input{TestID: "flow-redo-feedback", Placeholder: "重做的意见：哪里没做对、还差什么", Value: feedback.Get, OnChange: feedback.Set,
-						Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-					ui.Button{Text: "带意见重做", TestID: "flow-redo", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
-						Disabled: func() bool { return p.props.Flow.Execute == nil },
-						OnPress: func() {
-							if p.props.Flow.Execute == nil {
-								return
-							}
-							p.act(cx, message, "已开始重做", func(done func(string)) {
-								p.props.Flow.Execute(key, strings.TrimSpace(feedback.Get()), done)
-							})
-						}},
-				}},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-					ui.Button{Text: "接受结果", TestID: "flow-accept", Variant: ui.ButtonPrimary, Size: ui.SizeLarge,
-						Disabled: func() bool { return p.props.Flow.Accept == nil },
-						OnPress: func() {
-							if p.props.Flow.Accept == nil {
-								return
-							}
-							p.act(cx, message, "已接受结果", func(done func(string)) { p.props.Flow.Accept(key, done) })
-						}},
-					ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost,
-						OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
-				}},
-				flowHint(cx, "放弃不会撤销已经写进工作目录的改动；要撤回请自己用上面的差异反向打补丁。"),
-				p.messageBox(cx, message),
-			}},
 		)
 		return core.View{TestID: "flow-result", Style: core.Style{Gap: 12}, Children: children}
 	})
+	actions = p.actionBar(cx, message, "flow-result-actions", []core.Node{
+		ui.Button{Text: "带意见重做", TestID: "flow-redo", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return p.props.Flow.Execute == nil },
+			OnPress: func() {
+				if p.props.Flow.Execute == nil {
+					return
+				}
+				p.act(cx, message, "已开始重做", func(done func(string)) {
+					p.props.Flow.Execute(key, strings.TrimSpace(feedback.Get()), done)
+				})
+			}},
+		ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost, Style: core.Style{FlexShrink: 0},
+			OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
+	}, ui.Button{Text: "接受结果", TestID: "flow-accept", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
+		Disabled: func() bool { return p.props.Flow.Accept == nil },
+		OnPress: func() {
+			if p.props.Flow.Accept == nil {
+				return
+			}
+			p.act(cx, message, "已接受结果", func(done func(string)) { p.props.Flow.Accept(key, done) })
+		}},
+		"改动已经在你的工作目录里，没有提交。接受后进入写回，写不写回禅道、提交不提交代码都由你决定；放弃不会撤销这些改动，要撤回请用上面的差异反向打补丁。")
+	return body, actions
 }
 
 // flowResultSummary 是结论卡：验证结果、改动规模、执行了几次。
@@ -191,10 +186,11 @@ func flowResultChanges(cx *core.Scope, files *flowFiles, record agentflow.Record
 }
 
 // flowWritebackPanel 是「写回待定」的面板：备注先预览、可改，改状态回到事项
-// 详情用原来的表单；每一项单独执行、单独记录。
+// 详情用原来的表单；每一项单独执行、单独记录。三个按钮在固定于面板底部的
+// 操作栏里。
 type flowWritebackPanel struct{ flowPanel }
 
-func (p flowWritebackPanel) Render(cx *core.Scope) core.Node {
+func (p flowWritebackPanel) Render(cx *core.Scope) (body, actions core.Node) {
 	colors := ui.ColorsOf(cx)
 	record := p.current()
 	comment := core.NewSignal(cx, agentflow.DefaultWritebackComment(record))
@@ -203,7 +199,7 @@ func (p flowWritebackPanel) Render(cx *core.Scope) core.Node {
 	key := record.Key()
 	readOnly := p.props.data().ReadOnly
 
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	body = core.Dynamic(func(cx *core.Scope) core.Node {
 		record := p.current()
 		children := []core.Node{
 			p.head(cx),
@@ -212,54 +208,51 @@ func (p flowWritebackPanel) Render(cx *core.Scope) core.Node {
 		children = append(children, flowResultSummary(cx, record)...)
 		// 写备注。
 		children = append(children, flowLabel(cx, "写备注"),
-			flowHint(cx, "内容由梳理报告和执行结论拼出，可以改；提交前请过一遍。"))
+			flowHint(cx, "内容由梳理报告和执行结论拼出，可以改；改完点底部的「写入禅道备注」。"))
 		if readOnly {
 			children = append(children, readOnlyBadge(cx))
 		}
 		children = append(children,
 			ui.Input{TestID: "flow-writeback-comment", Multiline: true, Readonly: readOnly, Value: comment.Get, OnChange: comment.Set, Style: core.Style{MinHeight: core.Pt(200)}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				ui.Button{Text: "写入禅道备注", TestID: "flow-writeback-comment-submit", Variant: ui.ButtonPrimary,
-					Disabled: func() bool { return readOnly || p.props.Flow.Comment == nil || strings.TrimSpace(comment.Get()) == "" },
-					OnPress: func() {
-						if p.props.Flow.Comment == nil {
-							return
-						}
-						p.act(cx, message, "备注已写入禅道", func(done func(string)) { p.props.Flow.Comment(key, comment.Get(), done) })
-					}},
-			}},
 			// 改状态：回到事项详情，用原来的操作表单。
 			flowLabel(cx, "改状态"),
-			flowHint(cx, "Bug 通常是「解决」，任务通常是「完成」。在事项详情里照禅道原来的表单填，提交前照常复核事项状态没被别人改过；做过什么会记到下面的写回记录里。"),
-			ui.Button{Text: "去事项详情改状态", TestID: "flow-writeback-status", Variant: ui.ButtonOutline,
-				Disabled: func() bool { return readOnly || p.props.OnOpenItemByID == nil },
-				OnPress: func() {
-					if p.props.OnOpenItemByID == nil {
-						return
-					}
-					p.props.OnOpenItemByID(domain.ItemType(record.ItemType), record.ItemID, func(_ domain.Item, errorMessage string) {
-						if errorMessage != "" {
-							showFeedback(p.toaster, ui.ToastError, "打不开事项", errorMessage)
-						}
-					})
-				}},
+			flowHint(cx, "Bug 通常是「解决」，任务通常是「完成」。点底部的「去事项详情改状态」，在事项详情里照禅道原来的表单填，提交前照常复核事项状态没被别人改过；做过什么会记到下面的写回记录里。"),
 			flowWritebackLedger(cx, record),
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				ui.Button{Text: "完成并归档", TestID: "flow-finish", Variant: ui.ButtonPrimary, Size: ui.SizeLarge,
-					Disabled: func() bool { return p.props.Flow.Finish == nil },
-					OnPress: func() {
-						if p.props.Flow.Finish == nil {
-							return
-						}
-						p.act(cx, message, "已归档", func(done func(string)) { p.props.Flow.Finish(key, done) })
-					}},
-			}},
-			flowHint(cx, "写回几项、写不写都由你决定；归档只是结束这条流程的记录，以后还能在「处理流程」里翻看。"),
-			p.messageBox(cx, message),
 			flowStepsSection(cx, files, record),
 		)
 		return core.View{TestID: "flow-writeback", Style: core.Style{Gap: 12}, Children: children}
 	})
+	actions = p.actionBar(cx, message, "flow-writeback-actions", []core.Node{
+		ui.Button{Text: "写入禅道备注", TestID: "flow-writeback-comment-submit", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return readOnly || p.props.Flow.Comment == nil || strings.TrimSpace(comment.Get()) == "" },
+			OnPress: func() {
+				if p.props.Flow.Comment == nil {
+					return
+				}
+				p.act(cx, message, "备注已写入禅道", func(done func(string)) { p.props.Flow.Comment(key, comment.Get(), done) })
+			}},
+		ui.Button{Text: "去事项详情改状态", TestID: "flow-writeback-status", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return readOnly || p.props.OnOpenItemByID == nil },
+			OnPress: func() {
+				if p.props.OnOpenItemByID == nil {
+					return
+				}
+				p.props.OnOpenItemByID(domain.ItemType(record.ItemType), record.ItemID, func(_ domain.Item, errorMessage string) {
+					if errorMessage != "" {
+						showFeedback(p.toaster, ui.ToastError, "打不开事项", errorMessage)
+					}
+				})
+			}},
+	}, ui.Button{Text: "完成并归档", TestID: "flow-finish", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
+		Disabled: func() bool { return p.props.Flow.Finish == nil },
+		OnPress: func() {
+			if p.props.Flow.Finish == nil {
+				return
+			}
+			p.act(cx, message, "已归档", func(done func(string)) { p.props.Flow.Finish(key, done) })
+		}},
+		"写回几项、写不写都由你决定；归档只是结束这条流程的记录，以后还能在「处理流程」里翻看。")
+	return body, actions
 }
 
 // flowWritebackLedger 是写回记录：每一项做了什么、成没成。

@@ -137,7 +137,8 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 							Children: []core.Node{ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}}, Children: rows}},
 						},
 						// 右栏：没选时是提示，选了是那条流程的面板。面板按
-						// 「流程 + 阶段 + 梳理次数」各占一个作用域。
+						// 「流程 + 阶段 + 梳理次数」各占一个作用域。正文在滚动区
+						// 里，操作栏固定在面板底部：正文再长，按钮都点得到。
 						core.Dynamic(func(cx *core.Scope) core.Node {
 							if len(current.Get()) == 0 {
 								return core.View{TestID: "flow-detail-empty", Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), StyleFunc: paneChrome, Children: []core.Node{
@@ -147,12 +148,14 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 							return core.View{
 								TestID: "flow-detail", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
 								Children: []core.Node{core.Each(current.Get, flowPanelKey, func(rowCx *core.Scope, record func() agentflow.Record, _ func() int) core.Node {
+									body, actions := flowPanelFor(rowCx, props, toaster, record)
 									return core.View{
 										Style:     core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(14)},
 										StyleFunc: paneChrome,
-										Children: []core.Node{ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4}}, Children: []core.Node{
-											flowPanelFor(rowCx, props, toaster, record),
-										}}},
+										Children: []core.Node{
+											ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4, Bottom: 6}}, Children: []core.Node{body}},
+											core.Show{When: func() bool { return actions != nil }, Then: func(*core.Scope) core.Node { return actions }},
+										},
 									}
 								})},
 							}
@@ -181,9 +184,10 @@ func flowPanelKey(record agentflow.Record) string {
 	return record.Key() + "@" + string(record.Stage) + "@" + fmt.Sprint(record.Investigations)
 }
 
-// flowPanelFor 按阶段给出右栏的面板。cx 是这条流程在这个阶段里的作用域，
-// 输入框里的草稿存在这里。
-func flowPanelFor(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster, record func() agentflow.Record) core.Node {
+// flowPanelFor 按阶段给出右栏的两部分：随内容滚动的正文，和固定在面板底部、
+// 不随内容滚动的操作栏。cx 是这条流程在这个阶段里的作用域，输入框里的草稿
+// 存在这里。已经结束的流程没有操作栏。
+func flowPanelFor(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster, record func() agentflow.Record) (body, actions core.Node) {
 	panel := flowPanel{props: props, toaster: toaster, current: record}
 	switch record().Stage {
 	case agentflow.StagePlanReview:
@@ -235,9 +239,30 @@ func (p flowPanel) abandon(cx *core.Scope, message *core.Signal[string], reason 
 	})
 }
 
-// messageBox 是面板底下的那条「没成的原因」。
+// messageBox 是操作栏里那条「没成的原因」；没有要说的就不占地方。
 func (p flowPanel) messageBox(cx *core.Scope, message *core.Signal[string]) core.Node {
-	return settingsError(cx, message.Get, "flow-message")
+	return core.Show{When: func() bool { return strings.TrimSpace(message.Get()) != "" }, Then: func(cx *core.Scope) core.Node {
+		return settingsError(cx, message.Get, "flow-message")
+	}}
+}
+
+// actionBar 是固定在面板底部的操作栏：次要的在左，主要的在右，下面跟一句
+// 说明，没成的原因也显示在这里。它不在滚动区里，正文再长按钮都点得到。
+// secondary 可以为空，primary 可以为空。
+func (p flowPanel) actionBar(cx *core.Scope, message *core.Signal[string], testID string, secondary []core.Node, primary core.Node, note string) core.Node {
+	colors := ui.ColorsOf(cx)
+	row := core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap, FlexGrow: 1, MinWidth: core.Pt(0)}, Children: secondary}
+	children := []core.Node{row}
+	if primary != nil {
+		children = append(children, primary)
+	}
+	bar := []core.Node{p.messageBox(cx, message), core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: children}}
+	if note = strings.TrimSpace(note); note != "" {
+		bar = append(bar, flowHint(cx, note))
+	}
+	return core.View{TestID: testID, Style: core.Style{Gap: 8, Padding: core.Edges{Top: 10}, FlexShrink: 0}, StyleFunc: func() core.Style {
+		return core.Style{BorderColor: colors.Line(), Borders: core.Edges{Top: 1}}
+	}, Children: bar}
 }
 
 // flowCard 是左侧的一张流程卡片。
@@ -320,7 +345,7 @@ func (p flowPanel) openDirButton() core.Node {
 }
 
 // busy 是工具正在推进时的面板：说明在做什么，可以停止。
-func (p flowPanel) busy(cx *core.Scope) core.Node {
+func (p flowPanel) busy(cx *core.Scope) (body, actions core.Node) {
 	colors := ui.ColorsOf(cx)
 	files := newFlowFiles(cx, p.props, p.current().Key())
 	describe := map[agentflow.Stage]string{
@@ -329,26 +354,26 @@ func (p flowPanel) busy(cx *core.Scope) core.Node {
 		agentflow.StageExecuting:     "CLI 正按已批准的方案在你的工作目录里改代码。这期间请不要在同一个目录里手工改代码，否则会算进这一步的改动。",
 		agentflow.StageVerifying:     "正在跑整体验证命令。",
 	}
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	body = core.Dynamic(func(cx *core.Scope) core.Node {
 		record := p.current()
 		return core.View{TestID: "flow-busy", Style: core.Style{Gap: 12}, Children: []core.Node{
 			p.head(cx),
 			core.Text{Content: describe[record.Stage], Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Text)},
 			core.Text{Content: "从 " + flowStartedAt(record).Local().Format("15:04:05") + " 开始", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				ui.Button{Text: "停止", TestID: "flow-stop", Variant: ui.ButtonOutline,
-					Disabled: func() bool { return p.props.Flow.Stop == nil },
-					OnPress: func() {
-						if p.props.Flow.Stop != nil {
-							p.props.Flow.Stop(record.Key())
-						}
-					}},
-				core.Text{Content: "停止后这一步记为失败；已经写进工作目录的改动不会自动撤销。", MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			}},
 			p.openDirButton(),
 			flowStepsSection(cx, files, record),
 		}}
 	})
+	actions = p.actionBar(cx, core.NewSignal(cx, ""), "flow-busy-actions", []core.Node{
+		ui.Button{Text: "停止", TestID: "flow-stop", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return p.props.Flow.Stop == nil },
+			OnPress: func() {
+				if p.props.Flow.Stop != nil {
+					p.props.Flow.Stop(p.current().Key())
+				}
+			}},
+	}, nil, "停止后这一步记为失败；已经写进工作目录的改动不会自动撤销。")
+	return body, actions
 }
 
 // flowStartedAt 是当前这一步开始的时间：正在进行的那个，或者最近一步。
@@ -363,12 +388,24 @@ func flowStartedAt(record agentflow.Record) time.Time {
 }
 
 // failed 是「执行失败」的面板：说明原因，由人重试或放弃。
-func (p flowPanel) failed(cx *core.Scope) core.Node {
+func (p flowPanel) failed(cx *core.Scope) (body, actions core.Node) {
 	colors := ui.ColorsOf(cx)
 	message := core.NewSignal(cx, "")
 	feedback := core.NewSignal(cx, "")
 	files := newFlowFiles(cx, p.props, p.current().Key())
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	body = core.Dynamic(func(cx *core.Scope) core.Node {
+		record := p.current()
+		return core.View{TestID: "flow-failed", Style: core.Style{Gap: 12}, Children: []core.Node{
+			p.head(cx),
+			flowNotice(cx, record.Error, colors.Danger, "flow-failed-reason"),
+			core.Show{When: func() bool { return record.FailedAt != agentflow.FailedAtVerify }, Then: func(*core.Scope) core.Node {
+				return ui.Input{TestID: "flow-retry-feedback", Multiline: true, Placeholder: "意见（可留空）：比如哪里没改对、要补什么",
+					Value: feedback.Get, OnChange: feedback.Set, Style: core.Style{MinHeight: core.Pt(64)}}
+			}},
+			flowStepsSection(cx, files, record),
+		}}
+	})
+	actions = core.Dynamic(func(cx *core.Scope) core.Node {
 		record := p.current()
 		retry, retryLabel, note := p.props.Flow.Execute, "重试这一步", "重试会从当前的工作目录接着做，可以附一句意见。"
 		switch record.FailedAt {
@@ -378,36 +415,26 @@ func (p flowPanel) failed(cx *core.Scope) core.Node {
 		case agentflow.FailedAtVerify:
 			retryLabel, note = "重新验证", "上次的整体验证没有跑完，这次只补验证，不再执行一遍。"
 		}
-		return core.View{TestID: "flow-failed", Style: core.Style{Gap: 12}, Children: []core.Node{
-			p.head(cx),
-			flowNotice(cx, record.Error, colors.Danger, "flow-failed-reason"),
-			core.Show{When: func() bool { return record.FailedAt != agentflow.FailedAtVerify }, Then: func(*core.Scope) core.Node {
-				return ui.Input{TestID: "flow-retry-feedback", Multiline: true, Placeholder: "意见（可留空）：比如哪里没改对、要补什么",
-					Value: feedback.Get, OnChange: feedback.Set, Style: core.Style{MinHeight: core.Pt(64)}}
+		return p.actionBar(cx, message, "flow-failed-actions", []core.Node{
+			ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost, Style: core.Style{FlexShrink: 0},
+				OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
+		}, ui.Button{Text: retryLabel, TestID: "flow-retry", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return retry == nil },
+			OnPress: func() {
+				if retry != nil {
+					p.act(cx, message, retryLabel, func(done func(string)) { retry(record.Key(), strings.TrimSpace(feedback.Get()), done) })
+				}
 			}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				ui.Button{Text: retryLabel, TestID: "flow-retry", Variant: ui.ButtonPrimary,
-					Disabled: func() bool { return retry == nil },
-					OnPress: func() {
-						if retry != nil {
-							p.act(cx, message, retryLabel, func(done func(string)) { retry(record.Key(), strings.TrimSpace(feedback.Get()), done) })
-						}
-					}},
-				ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost,
-					OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
-			}},
-			core.Text{Content: note + " 改动留在工作目录里，没有提交。", MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			p.messageBox(cx, message),
-			flowStepsSection(cx, files, record),
-		}}
+			note+" 改动留在工作目录里，没有提交。")
 	})
+	return body, actions
 }
 
 // baselineFailed 是基线验证没通过的面板：人选择带着已知失败继续，或者放弃。
-func (p flowPanel) baselineFailed(cx *core.Scope) core.Node {
+func (p flowPanel) baselineFailed(cx *core.Scope) (body, actions core.Node) {
 	colors := ui.ColorsOf(cx)
 	message := core.NewSignal(cx, "")
-	return core.Dynamic(func(cx *core.Scope) core.Node {
+	body = core.Dynamic(func(cx *core.Scope) core.Node {
 		record := p.current()
 		return core.View{TestID: "flow-baseline-failed", Style: core.Style{Gap: 12}, Children: []core.Node{
 			p.head(cx),
@@ -418,25 +445,26 @@ func (p flowPanel) baselineFailed(cx *core.Scope) core.Node {
 			}, Then: func(cx *core.Scope) core.Node {
 				return core.Text{Content: record.BaselineVerify.Output, Selectable: core.SelectableOn, MaxLines: 30, Style: monoStyle(), StyleFunc: ui.Colored(colors.Text)}
 			}},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-				ui.Button{Text: "继续，记为已知失败", TestID: "flow-baseline-continue", Variant: ui.ButtonPrimary,
-					Disabled: func() bool { return p.props.Flow.Continue == nil },
-					OnPress: func() {
-						if p.props.Flow.Continue != nil {
-							p.act(cx, message, "已继续", func(done func(string)) { p.props.Flow.Continue(record.Key(), done) })
-						}
-					}},
-				ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost,
-					OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
-			}},
-			core.Text{Content: "还没动代码。继续后 CLI 才开始按已批准的方案修改。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-			p.messageBox(cx, message),
 		}}
 	})
+	actions = core.Dynamic(func(cx *core.Scope) core.Node {
+		return p.actionBar(cx, message, "flow-baseline-actions", []core.Node{
+			ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost, Style: core.Style{FlexShrink: 0},
+				OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
+		}, ui.Button{Text: "继续，记为已知失败", TestID: "flow-baseline-continue", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return p.props.Flow.Continue == nil },
+			OnPress: func() {
+				if p.props.Flow.Continue != nil {
+					p.act(cx, message, "已继续", func(done func(string)) { p.props.Flow.Continue(p.current().Key(), done) })
+				}
+			}},
+			"还没动代码。继续后 CLI 才开始按已批准的方案修改。")
+	})
+	return body, actions
 }
 
 // closed 是已经结束的流程（归档、驳回、放弃）：留下记录，不能再操作。
-func (p flowPanel) closed(cx *core.Scope) core.Node {
+func (p flowPanel) closed(cx *core.Scope) (body, actions core.Node) {
 	colors := ui.ColorsOf(cx)
 	files := newFlowFiles(cx, p.props, p.current().Key())
 	return core.Dynamic(func(cx *core.Scope) core.Node {
@@ -449,7 +477,7 @@ func (p flowPanel) closed(cx *core.Scope) core.Node {
 			reason = "放弃理由：" + reason
 		}
 		children := []core.Node{p.head(cx)}
-		if reason = strings.TrimSpace(reason); reason != "" {
+		if reason != "" {
 			children = append(children, flowNotice(cx, reason, colors.Muted, "flow-closed-reason"))
 		}
 		if record.Stage == agentflow.StageArchived {
@@ -458,7 +486,7 @@ func (p flowPanel) closed(cx *core.Scope) core.Node {
 		}
 		children = append(children, p.openDirButton(), flowStepsSection(cx, files, record))
 		return core.View{TestID: "flow-closed", Style: core.Style{Gap: 12}, Children: children}
-	})
+	}), nil
 }
 
 // flowNotice 是面板里的一条提示：说明、警告或错误。

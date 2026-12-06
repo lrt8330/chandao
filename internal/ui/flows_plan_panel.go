@@ -17,10 +17,10 @@ const (
 
 // flowPlanPanel 是「方案待确认」的面板：上半部分是只读的梳理报告与工具的
 // 校验结果，下半部分可以改方案与验收标准、确认假设、回答问题。批准后才会
-// 动代码。
+// 动代码。批准、重查、驳回在固定于面板底部的操作栏里。
 type flowPlanPanel struct{ flowPanel }
 
-func (p flowPlanPanel) Render(cx *core.Scope) core.Node {
+func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 	colors := ui.ColorsOf(cx)
 	record := p.current()
 	report := record.Report
@@ -138,50 +138,45 @@ func (p flowPlanPanel) Render(cx *core.Scope) core.Node {
 			Value: constraints.Get, OnChange: constraints.Set, Style: core.Style{MinHeight: core.Pt(64)}},
 		ui.Input{TestID: "flow-plan-protected", Placeholder: "不许改动的路径，逗号或换行分隔，相对仓库根，如 migrations/、config/prod.yml",
 			Value: protected.Get, OnChange: protected.Set},
+		flowLabel(cx, "重查或驳回时要说的话（可留空）"),
+		flowHint(cx, "写在这里，再点底部的「带意见重查」或「驳回方案」；留空也可以直接点。"),
+		ui.Input{TestID: "flow-reinvestigate-feedback", Placeholder: "重查的意见：比如影响面漏了哪里、要换哪个方案", Value: feedback.Get, OnChange: feedback.Set},
+		ui.Input{TestID: "flow-reject-reason", Placeholder: "驳回理由（可留空）", Value: reason.Get, OnChange: reason.Set},
 	)
 
-	actions := core.View{TestID: "flow-plan-actions", Style: core.Style{Gap: 8}, Children: []core.Node{
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-			ui.Input{TestID: "flow-reinvestigate-feedback", Placeholder: "意见（可留空）：比如影响面漏了哪里、要换哪个方案", Value: feedback.Get, OnChange: feedback.Set,
-				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-			ui.Button{Text: "带意见重查", TestID: "flow-reinvestigate", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
-				Disabled: func() bool { return p.props.Flow.Reinvestigate == nil },
-				OnPress: func() {
-					if p.props.Flow.Reinvestigate == nil {
-						return
-					}
-					p.act(cx, message, "已重新梳理", func(done func(string)) {
-						p.props.Flow.Reinvestigate(key, strings.TrimSpace(feedback.Get()), done)
-					})
-				}},
-		}},
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
-			ui.Input{TestID: "flow-reject-reason", Placeholder: "驳回理由（可留空）", Value: reason.Get, OnChange: reason.Set,
-				Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-			ui.Button{Text: "驳回方案", TestID: "flow-reject", Variant: ui.ButtonGhost, Style: core.Style{FlexShrink: 0},
-				Disabled: func() bool { return p.props.Flow.Reject == nil },
-				OnPress: func() {
-					if p.props.Flow.Reject == nil {
-						return
-					}
-					text := strings.TrimSpace(reason.Get())
-					if text == "" {
-						text = "人工驳回"
-					}
-					p.act(cx, message, "已驳回方案", func(done func(string)) { p.props.Flow.Reject(key, text, done) })
-				}},
-		}},
-		ui.Button{Text: "批准并执行", TestID: "flow-approve", Variant: ui.ButtonPrimary, Size: ui.SizeLarge,
-			Disabled: func() bool { return p.props.Flow.Approve == nil },
+	// 操作栏固定在面板底部：报告再长，「批准」也始终点得到。
+	actions = p.actionBar(cx, message, "flow-plan-actions", []core.Node{
+		ui.Button{Text: "带意见重查", TestID: "flow-reinvestigate", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return p.props.Flow.Reinvestigate == nil },
 			OnPress: func() {
-				if p.props.Flow.Approve == nil {
+				if p.props.Flow.Reinvestigate == nil {
 					return
 				}
-				p.act(cx, message, "方案已批准", func(done func(string)) { p.props.Flow.Approve(key, plan(), done) })
+				p.act(cx, message, "已重新梳理", func(done func(string)) {
+					p.props.Flow.Reinvestigate(key, strings.TrimSpace(feedback.Get()), done)
+				})
 			}},
-		flowHint(cx, "批准后：先在你的工作目录里跑一遍验证命令（基线），再让 CLI 按上面的方案改代码，最后再跑一遍验证，结果回来等你确认。这期间请不要在同一个目录里手工改代码。"),
-		p.messageBox(cx, message),
-	}}
+		ui.Button{Text: "驳回方案", TestID: "flow-reject", Variant: ui.ButtonGhost, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool { return p.props.Flow.Reject == nil },
+			OnPress: func() {
+				if p.props.Flow.Reject == nil {
+					return
+				}
+				text := strings.TrimSpace(reason.Get())
+				if text == "" {
+					text = "人工驳回"
+				}
+				p.act(cx, message, "已驳回方案", func(done func(string)) { p.props.Flow.Reject(key, text, done) })
+			}},
+	}, ui.Button{Text: "批准并执行", TestID: "flow-approve", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
+		Disabled: func() bool { return p.props.Flow.Approve == nil },
+		OnPress: func() {
+			if p.props.Flow.Approve == nil {
+				return
+			}
+			p.act(cx, message, "方案已批准", func(done func(string)) { p.props.Flow.Approve(key, plan(), done) })
+		}},
+		"批准后：先在你的工作目录里跑一遍验证命令（基线），再让 CLI 按上面的方案改代码，最后再跑一遍验证，结果回来等你确认。这期间请不要在同一个目录里手工改代码。")
 
 	children := []core.Node{
 		p.head(cx),
@@ -191,8 +186,7 @@ func (p flowPlanPanel) Render(cx *core.Scope) core.Node {
 	children = append(children, flowLabel(cx, "工具的校验"))
 	children = append(children, flowChecks(cx, record.Checks)...)
 	children = append(children, editable...)
-	children = append(children, actions)
-	return core.View{TestID: "flow-plan", Style: core.Style{Gap: 10}, Children: children}
+	return core.View{TestID: "flow-plan", Style: core.Style{Gap: 10}, Children: children}, actions
 }
 
 func flowLabel(cx *core.Scope, text string) core.Node {

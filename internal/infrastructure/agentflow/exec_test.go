@@ -37,7 +37,9 @@ func TestShellCommandRunsAndCapsOutput(t *testing.T) {
 	samples := shellSamples()
 	dir := t.TempDir()
 	result, err := ShellCommand(context.Background(), dir, samples["echo"], 0)
-	if err != nil || result.ExitCode != 0 || !strings.Contains(result.Output, "hello") || result.DurationSeconds != 0 {
+	// 用时按整秒四舍五入：机器忙的时候 cmd.exe 起得慢，半秒以上就是 1 秒，
+	// 所以只要求它很快跑完，不卡在「正好是 0」上。
+	if err != nil || result.ExitCode != 0 || !strings.Contains(result.Output, "hello") || result.DurationSeconds > 5 {
 		t.Fatalf("最简单的命令应当跑通：%+v %v", result, err)
 	}
 	if result.Err != "" || result.OK {

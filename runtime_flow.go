@@ -236,10 +236,11 @@ func waitingNotice(record agentflow.Record, alreadyWaiting bool) (string, string
 
 // flowSetup 是前置检查通过后定下来的运行参数。
 type flowSetup struct {
-	config  agentflow.Config
-	spec    agentcli.Spec
-	options agentcli.Options
-	notes   string
+	config     agentflow.Config
+	spec       agentcli.Spec
+	options    agentcli.Options
+	notes      string
+	projectDir string
 }
 
 // flowPreflight 是发起前的检查，任何一项不过都说明怎么补。不读禅道。
@@ -307,7 +308,7 @@ func (r *workbenchRuntime) flowPreflight(item domain.Item) (flowSetup, *gitrepo.
 	if config.Model != "" {
 		options.Model = config.Model
 	}
-	return flowSetup{config: config, spec: spec, options: options, notes: projectNotes(projectDir)}, repo, ""
+	return flowSetup{config: config, spec: spec, options: options, notes: projectNotes(projectDir), projectDir: projectDir}, repo, ""
 }
 
 // cliInstalled 判断 CLI 的可执行文件找得到：写的是名字就到 PATH 里找。
@@ -323,8 +324,9 @@ func cliInstalled(exe string) bool {
 	return err == nil
 }
 
-// projectNotes 读项目目录里的说明与指引，给提示词当项目约定；没有就不给。
-// 每份最多带到 maxProjectNotesBytes，太长的说明不把提示词撑满。
+// projectNotes 读项目目录里的说明与指引，给提示词当项目约定，每次调用 CLI 都
+// 带；没有就不给。每份最多带到 maxProjectNotesBytes，太长的说明不把提示词
+// 撑满——放不下的业务细节按主题拆到 业务/ 子目录里，那里只列索引、按需读。
 func projectNotes(projectDir string) string {
 	var parts []string
 	for _, file := range []string{agentdispatch.ProjectBriefFile, agentdispatch.AgentGuideFile} {
@@ -391,6 +393,7 @@ func (r *workbenchRuntime) startFlow(item domain.Item, done func(errorMessage st
 			Store: r.flowStore(), Repo: repo, Runner: r.flowRunner(), Spec: setup.spec, Options: setup.options,
 			VerifyCommand: setup.config.Verify, VerifyTimeout: setup.config.VerifyTimeout(),
 			ProtectedPaths: setup.config.ProtectedPaths, ProjectNotes: setup.notes,
+			ProjectDir:       setup.projectDir,
 			FetchAttachments: r.flowAttachmentSaver(detail, session),
 			RunCommand:       r.flowVerifyCommand,
 			OnUpdate:         r.flowUpdated,
@@ -488,7 +491,8 @@ func (r *workbenchRuntime) flowRunner() agentflow.Runner {
 }
 
 // flowFor 为一条已有记录组装流程对象：验证命令、保护的路径用发起时记下的，
-// CLI 参数用当前设置，事项数据从记录目录读回。needRepo 为 false 时代码目录
+// CLI 参数用当前设置，事项数据从记录目录读回。项目约定每次调用都要带，所以
+// 在这里重新读一遍（两次操作之间可能改过）。needRepo 为 false 时代码目录
 // 不可用也不算错（驳回、放弃用不到它）。
 func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*agentflow.Flow, error) {
 	settings := r.data.Get()
@@ -505,11 +509,12 @@ func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*age
 		VerifyCommand: record.VerifyCommand, ProtectedPaths: record.ProtectedPaths,
 		RunCommand: r.flowVerifyCommand, OnUpdate: r.flowUpdated,
 	}
-	if config, err := r.flowProjectConfig(record.Project); err == nil {
+	if config, projectDir, err := r.flowProjectConfig(record.Project); err == nil {
 		flow.VerifyTimeout = config.VerifyTimeout()
 		if config.Model != "" {
 			flow.Options.Model = config.Model
 		}
+		flow.ProjectNotes, flow.ProjectDir = projectNotes(projectDir), projectDir
 	}
 	repo, err := gitrepo.Open(record.Repo)
 	if err != nil && needRepo {
@@ -523,13 +528,15 @@ func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*age
 }
 
 // flowProjectConfig 重新读一遍项目的处理配置：验证用时上限、模型可能改过。
-func (r *workbenchRuntime) flowProjectConfig(project string) (agentflow.Config, error) {
+// 顺带返回项目目录，项目约定也从它里面读。
+func (r *workbenchRuntime) flowProjectConfig(project string) (agentflow.Config, string, error) {
 	settings := r.data.Get()
 	projectDir, err := agentdispatch.ProjectContextDir(settings.Agent.ProjectsDir, project)
 	if err != nil {
-		return agentflow.Config{}, err
+		return agentflow.Config{}, "", err
 	}
-	return agentflow.LoadConfig(projectDir)
+	config, err := agentflow.LoadConfig(projectDir)
+	return config, projectDir, err
 }
 
 // flowAction 是界面上对一条流程能做的一个动作。advance 为 true 表示会调 CLI

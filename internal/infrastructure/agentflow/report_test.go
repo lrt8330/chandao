@@ -120,3 +120,69 @@ func TestCheckEvidence(t *testing.T) {
 		t.Errorf("按仓库根解析的证据应当对得上：%+v", evidence)
 	}
 }
+
+// 报告里引用业务文档和附件时它们在代码目录之外，通常只写文件名：按文件名在
+// 给定的外部文件里找，行号照常核对；仓库里有同名文件时以仓库里的为准；没给
+// 外部文件时还是「文件不存在」。
+func TestCheckEvidenceResolvesOutsideFiles(t *testing.T) {
+	ctx := context.Background()
+	repo, docs := t.TempDir(), t.TempDir()
+	writeFile(t, repo, "src/calc.go", "a\nb\nc\n")
+	writeFile(t, docs, "计算约定.md", "1\n2\n3\n4\n5\n6\n7\n")
+	writeFile(t, docs, "01-steps.txt", "一\n二\n三\n四\n")
+	steps := filepath.Join(docs, "01-steps.txt")
+	outside := []OutsideFile{
+		{Name: "计算约定.md", Path: filepath.Join(docs, "计算约定.md")},
+		{Name: "01-steps.txt", Path: steps},
+		{Name: "steps.txt", Path: steps},
+	}
+	text := strings.Join([]string{
+		"- 计算约定.md:7 对得上",
+		"- 业务/计算约定.md:99 超出行数",
+		"- 01-steps.txt:2 存下来的附件名",
+		"- steps.txt:4 禅道里的原名",
+		"- src/calc.go:3 仓库里的",
+		"- src/nope.go:1 仓库里没有、外面也没有",
+		"- 与计算约定.md:7 中文行文里和前面的字连在一起",
+		"- 且与计算约定.md:99 连在一起时行号也核对",
+	}, "\n")
+	byRef := map[string]Evidence{}
+	for _, item := range CheckEvidence(ctx, text, repo, outside...) {
+		byRef[item.Ref] = item
+	}
+	for ref, want := range map[string]bool{
+		"计算约定.md:7": true, "业务/计算约定.md:99": false, "01-steps.txt:2": true, "steps.txt:4": true, "src/calc.go:3": true, "src/nope.go:1": false,
+		"与计算约定.md:7": true, "且与计算约定.md:99": false,
+	} {
+		if item, ok := byRef[ref]; !ok || item.OK != want {
+			t.Errorf("%s = %+v，存在且对得上应为 %v", ref, item, want)
+		}
+	}
+	if note := byRef["业务/计算约定.md:99"].Note; !strings.Contains(note, "只有 7 行") {
+		t.Errorf("外部文件的行号也该核对，原因 = %q", note)
+	}
+	if note := byRef["src/nope.go:1"].Note; note != "文件不存在" {
+		t.Errorf("哪里都没有的原因 = %q", note)
+	}
+
+	// 文件名前面隔着的不只是汉字（字母、数字）就不算：那是另一个文件名。
+	glued := []OutsideFile{{Name: "a.md", Path: filepath.Join(docs, "01-steps.txt")}}
+	for _, ref := range []string{"docs/data.md:3", "见v2a.md:1"} {
+		if evidence := CheckEvidence(ctx, ref, repo, glued...); len(evidence) != 1 || evidence[0].OK {
+			t.Errorf("%s 不该被算成外部文件：%+v", ref, evidence)
+		}
+	}
+
+	// 仓库里有同名文件时以仓库里的为准：它只有 1 行。
+	writeFile(t, repo, "计算约定.md", "x\n")
+	byRef = map[string]Evidence{}
+	for _, item := range CheckEvidence(ctx, "计算约定.md:1 计算约定.md:2", repo, outside...) {
+		byRef[item.Ref] = item
+	}
+	if !byRef["计算约定.md:1"].OK || byRef["计算约定.md:2"].OK || !strings.Contains(byRef["计算约定.md:2"].Note, "只有 1 行") {
+		t.Errorf("仓库里的同名文件应当优先：%+v", byRef)
+	}
+	if evidence := CheckEvidence(ctx, "别的文档.md:1", repo); len(evidence) != 1 || evidence[0].OK || evidence[0].Note != "文件不存在" {
+		t.Errorf("没给外部文件时应当还是文件不存在：%+v", evidence)
+	}
+}

@@ -350,8 +350,10 @@ type ItemFacts struct {
 	Dirty        []string
 	TopLevel     []string
 	ProjectNotes string
-	Verify       string
-	Protected    []string
+	// ProjectDocs 是项目目录 业务/ 下的业务文档，提示词里只列索引，按需读。
+	ProjectDocs []ProjectDoc
+	Verify      string
+	Protected   []string
 }
 
 // Flow 推进一条事项的处理流程。发起时要给全事项数据（Item、Detail）；之后的
@@ -366,8 +368,12 @@ type Flow struct {
 	VerifyCommand  string
 	VerifyTimeout  time.Duration
 	ProtectedPaths []string
-	ProjectNotes   string
-	Limits         Limits
+	// ProjectNotes 是每次调用都带的项目约定（项目说明.md、Agent指引.md）。
+	ProjectNotes string
+	// ProjectDir 是应用这边的项目目录（projects/<项目名>/）：业务文档从它的
+	// 业务/ 里找，只读梳理时也把这个子目录放给 CLI 读。留空就没有业务文档。
+	ProjectDir string
+	Limits     Limits
 	// FetchAttachments 在发起时把事项附件下载到给定目录，返回存下来的清单；
 	// 留空或失败都不影响流程，只是提示词里没有附件。
 	FetchAttachments func(dir string) ([]Attachment, error)
@@ -559,6 +565,9 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 
 	options := f.Options
 	options.ReadOnly = true
+	// 业务文档和附件都在代码目录之外：有的 CLI 只读时读外面的文件要授权，
+	// 把这两处交给它。
+	options.ExtraReadDirs = f.readDirs()
 	result, runErr := f.Runner.Run(ctx, f.Spec, options, prompt, f.Repo.Dir)
 	f.endStep(record, &step, result, runErr)
 	after, err := f.Repo.Snapshot(ctx)
@@ -602,7 +611,7 @@ func (f *Flow) checkReport(ctx context.Context, report Report, changed []gitrepo
 		checks = append(checks, Check{Kind: "missing", Text: "缺「" + title + "」小节"})
 	}
 	for _, title := range []string{"现状", "影响面", "验证思路", "方案"} {
-		record.Evidence = append(record.Evidence, CheckEvidence(ctx, report.Section(title), f.Repo.Dir)...)
+		record.Evidence = append(record.Evidence, CheckEvidence(ctx, report.Section(title), f.Repo.Dir, f.outsideFiles()...)...)
 	}
 	for _, evidence := range record.Evidence {
 		if !evidence.OK {
@@ -948,7 +957,7 @@ func (f *Flow) facts(record Record) ItemFacts {
 	return ItemFacts{
 		Item: f.Item, Detail: f.Detail, Attachments: f.Attachments,
 		Repo: f.Repo.Dir, Branch: record.Branch, Commit: record.BaseCommit, Log: record.Log, Dirty: record.Dirty,
-		TopLevel: topLevel(f.Repo.Dir), ProjectNotes: f.ProjectNotes,
+		TopLevel: topLevel(f.Repo.Dir), ProjectNotes: f.ProjectNotes, ProjectDocs: ProjectDocs(f.ProjectDir),
 		Verify: f.VerifyCommand, Protected: protectedPaths(f.ProtectedPaths, record.Plan.ProtectedPaths),
 	}
 }

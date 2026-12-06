@@ -151,9 +151,18 @@ var (
 	evidencePattern = regexp.MustCompile("([^\\s\"'`()（）\\[\\]{}<>，,；;：]+\\.[A-Za-z0-9]{1,6}):(\\d{1,6})")
 )
 
+// OutsideFile 是代码目录之外、报告里可以引用「文件:行」的文件：项目目录里的
+// 业务文档、下载到记录目录的附件。Name 是报告里可能写的文件名。
+type OutsideFile struct {
+	Name string
+	Path string
+}
+
 // CheckEvidence 核对正文里每一处「文件:行」：文件要在，行号不能超出文件的行数。
-// 路径按仓库根解析；CLI 在仓库子目录里工作时写成的相对路径也试一次。
-func CheckEvidence(ctx context.Context, text, repoDir string) []Evidence {
+// 路径按仓库根解析；CLI 在仓库子目录里工作时写成的相对路径也试一次；仓库里
+// 没有、文件名对得上 outside 里的某一份时按它算（提示词让 CLI 去读业务文档和
+// 附件，读了的结论会写成「计算约定.md:7」这样的引用）。
+func CheckEvidence(ctx context.Context, text, repoDir string, outside ...OutsideFile) []Evidence {
 	seen := map[string]bool{}
 	var result []Evidence
 	for _, match := range evidencePattern.FindAllStringSubmatch(text, -1) {
@@ -162,12 +171,12 @@ func CheckEvidence(ctx context.Context, text, repoDir string) []Evidence {
 			continue
 		}
 		seen[ref] = true
-		result = append(result, checkOneEvidence(ctx, ref, match[1], match[2], repoDir))
+		result = append(result, checkOneEvidence(ctx, ref, match[1], match[2], repoDir, outside))
 	}
 	return result
 }
 
-func checkOneEvidence(ctx context.Context, ref, path, line, repoDir string) Evidence {
+func checkOneEvidence(ctx context.Context, ref, path, line, repoDir string, outside []OutsideFile) Evidence {
 	evidence := Evidence{Ref: ref}
 	if strings.Contains(path, "://") {
 		evidence.Note, evidence.OK = "是网址，不是文件", true
@@ -188,6 +197,9 @@ func checkOneEvidence(ctx context.Context, ref, path, line, repoDir string) Evid
 				break
 			}
 		}
+		if full == "" {
+			full = outsidePath(path, outside)
+		}
 	}
 	info, err := os.Stat(full)
 	if full == "" || err != nil || info.IsDir() {
@@ -201,6 +213,33 @@ func checkOneEvidence(ctx context.Context, ref, path, line, repoDir string) Evid
 	}
 	evidence.OK = true
 	return evidence
+}
+
+// outsidePath 按文件名在代码目录之外的文件里找：报告里引用业务文档和附件时
+// 通常只写文件名，或者写成相对项目目录的路径。中文行文里又常和前面的字连在
+// 一起（「与计算约定.md:7 一致」），所以文件名前面只隔着汉字的也算。
+func outsidePath(path string, outside []OutsideFile) string {
+	base := filepath.Base(filepath.FromSlash(path))
+	for _, file := range outside {
+		name := filepath.Base(file.Name)
+		if strings.EqualFold(base, name) {
+			return file.Path
+		}
+		if prefix, ok := strings.CutSuffix(base, name); ok && onlyHan(prefix) {
+			return file.Path
+		}
+	}
+	return ""
+}
+
+// onlyHan 报告 text 是不是只有汉字：没有字母、数字、标点，也没有路径分隔符。
+func onlyHan(text string) bool {
+	for _, r := range text {
+		if r < 0x4E00 || r > 0x9FFF {
+			return false
+		}
+	}
+	return text != ""
 }
 
 func countLines(path string) (int, error) {

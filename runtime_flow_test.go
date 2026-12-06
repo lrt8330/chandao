@@ -514,6 +514,58 @@ func TestFlowRunsAfterApprovalAndWritesBackByHand(t *testing.T) {
 	}
 }
 
+// 项目约定在后面的步骤里也要带：批准后的执行是另一个入口组装的流程对象，
+// 那里同样要读到项目说明和业务文档的索引。只读梳理把附件目录和 业务/ 交给
+// CLI；执行调用不用交。
+func TestFlowCarriesProjectNotesInLaterSteps(t *testing.T) {
+	fx := newFlowFixture(t)
+	projectDir := filepath.Join(fx.root, flowProject)
+	docsDir := filepath.Join(projectDir, agentflow.DocsDirName)
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{
+		filepath.Join(projectDir, "项目说明.md"): "改 src/calc.go 之前先读业务文档。",
+		filepath.Join(docsDir, "计算.md"):      "# 计算\n\n> 改 Add 时读\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fx.cli.script = []cliLine{{output: flowReport}, {output: flowOutcome, edit: func(workdir string) error {
+		return os.WriteFile(filepath.Join(workdir, "src", "calc.go"), []byte(strings.Replace(flowCalcContent, "a - b", "a + b", 1)), 0o644)
+	}}}
+	check := func(name, prompt string) {
+		t.Helper()
+		for _, want := range []string{"## 项目约定", "改 src/calc.go 之前先读业务文档。", "### 业务文档（按需阅读）", "- 计算：" + filepath.Join(docsDir, "计算.md") + "（改 Add 时读）"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s提示词里没有 %q", name, want)
+			}
+		}
+	}
+
+	record := fx.startFlow(t, flowBug())
+	key := record.Key()
+	if readable := filepath.Join(record.Dir, "attachments") + "|" + docsDir; strings.Join(fx.cli.calls[0].ExtraReadDirs, "|") != readable {
+		t.Errorf("只读梳理可读的目录 = %v，应为 %q", fx.cli.calls[0].ExtraReadDirs, readable)
+	}
+	check("梳理", fx.cli.prompts[0])
+
+	messages := newMessageLog(fx.app)
+	fx.app.Post(func() {
+		fx.runtime.approveFlow(key, agentflow.Plan{Text: "把 a - b 改成 a + b。", Acceptance: []string{"go test ./... 通过"}}, messages.done)
+	})
+	messages.wait(t, 1)
+	if messages.values[0] != "" {
+		t.Fatalf("approveFlow = %q", messages.values[0])
+	}
+	fx.waitFlow(t, key, func(current agentflow.Record) bool { return current.Stage == agentflow.StageResultReview })
+	if len(fx.cli.calls) != 2 || len(fx.cli.calls[1].ExtraReadDirs) != 0 {
+		t.Fatalf("执行调用不该带额外目录：%+v", fx.cli.calls)
+	}
+	check("执行", fx.cli.prompts[1])
+}
+
 // 流程不在「写回待定」时，详情页的写操作不记账；备注为空、禅道只读时不发。
 func TestFlowWritebackGuards(t *testing.T) {
 	fx := newFlowFixture(t)

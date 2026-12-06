@@ -191,9 +191,12 @@ func TestPromptsCarryFacts(t *testing.T) {
 		Repo:        `D:\code\demo`, Branch: "main", Commit: "abc1234567890", Log: []string{"abc1234 2026-12-05 初始化"},
 		Dirty: []string{" M a.go"}, TopLevel: []string{"src/", "go.mod"},
 		ProjectNotes: "先写测试再改代码。", Verify: "go test ./...", Protected: []string{"internal/gen"},
+		ProjectDocs: []ProjectDoc{{Title: "结算", When: "涉及结算、对账时读", Path: `D:\projects\演示项目\业务\结算.md`}, {Title: "没有写适用范围", Path: `D:\projects\演示项目\业务\导入.md`}},
 	}
 	investigate := InvestigatePrompt(facts, "影响面再看细一点", "")
-	for _, want := range []string{"禅道任务 #7", "导出报表", "正文", "指派给我", "昨天 创建", "截图.png", "task-view-7.html", "D:\\code\\demo", "分支：main", "abc1234", " M a.go", "src/、go.mod", "go test ./...", "internal/gen", "先写测试再改代码。", "先写清要做什么、不做什么", "影响面再看细一点", "只读"} {
+	for _, want := range []string{"禅道任务 #7", "导出报表", "正文", "指派给我", "昨天 创建", "截图.png", "task-view-7.html", "D:\\code\\demo", "分支：main", "abc1234", " M a.go", "src/、go.mod", "go test ./...", "internal/gen", "先写测试再改代码。", "先写清要做什么、不做什么", "影响面再看细一点", "只读",
+		// 业务文档只列索引：绝对路径和适用范围，让 CLI 按需去读。
+		"### 业务文档（按需阅读）", "梳理前先读和这条事项相关的业务文档", "读不到就如实写进「假设」", "- 结算：D:\\projects\\演示项目\\业务\\结算.md（涉及结算、对账时读）", "- 没有写适用范围：D:\\projects\\演示项目\\业务\\导入.md"} {
 		if !strings.Contains(investigate, want) {
 			t.Errorf("梳理提示词里没有 %q", want)
 		}
@@ -216,13 +219,24 @@ func TestPromptsCarryFacts(t *testing.T) {
 	if blank := InvestigatePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, "", "  "); !strings.Contains(blank, "git log") {
 		t.Error("只读说明只有空白时应当用通用说法")
 	}
+	// 没有业务文档时不列索引；没有项目约定时明说，不留空白小节。
+	if plain := InvestigatePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, "", ""); strings.Contains(plain, "业务文档（按需阅读）") {
+		t.Error("没有业务文档时不该有业务文档的索引")
+	} else if !strings.Contains(plain, "## 项目约定\n\n（没有提供）\n\n## 梳理要求") {
+		t.Error("没有项目约定时应当写明「没有提供」")
+	}
 
 	plan := Plan{Text: "加一个导出接口。", Acceptance: []string{"导出 100 行不超过 3 秒"}, Constraints: "不要引入新依赖", Answers: []QA{{Question: "格式用 CSV 吗？", Answer: "用 CSV"}}}
 	execute := ExecutePrompt(facts, plan, "")
-	for _, want := range []string{"禅道任务 #7", "加一个导出接口。", "- 导出 100 行不超过 3 秒", "不要引入新依赖", "格式用 CSV 吗？", "用 CSV", "不要提交、不要推送、不要切换分支", "不要动这些原有的未提交改动", " M a.go", "不要改这些路径：internal/gen", "不要为了通过验证而删改测试", "## 已完成", "## 验证结果", "## 偏离方案", "## 需要你决定"} {
+	// 执行也带项目约定和业务文档的索引：写代码的那一次才用得上里面的规则。
+	for _, want := range []string{"禅道任务 #7", "加一个导出接口。", "- 导出 100 行不超过 3 秒", "不要引入新依赖", "格式用 CSV 吗？", "用 CSV", "不要提交、不要推送、不要切换分支", "不要动这些原有的未提交改动", " M a.go", "不要改这些路径：internal/gen", "不要为了通过验证而删改测试", "## 已完成", "## 验证结果", "## 偏离方案", "## 需要你决定",
+		"## 项目约定", "先写测试再改代码。", "### 业务文档（按需阅读）", "需要业务细节时先读相关的业务文档", "读不到就在「需要你决定」里写明", "D:\\projects\\演示项目\\业务\\结算.md"} {
 		if !strings.Contains(execute, want) {
 			t.Errorf("执行提示词里没有 %q", want)
 		}
+	}
+	if plain := ExecutePrompt(ItemFacts{Item: domain.Item{ID: "1", Type: domain.ItemBug}}, plan, ""); strings.Contains(plain, "业务文档（按需阅读）") {
+		t.Error("执行提示词里没有业务文档时不该有索引")
 	}
 	if strings.Contains(execute, "上一轮意见") {
 		t.Error("没有意见时不该带「上一轮意见」")

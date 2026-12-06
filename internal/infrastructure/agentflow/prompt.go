@@ -102,13 +102,9 @@ func InvestigatePrompt(facts ItemFacts, feedback, readOnly string) string {
 		fmt.Fprintf(&b, "- 不允许改动的路径：%s\n", strings.Join(facts.Protected, "、"))
 	}
 	b.WriteString("\n## 项目约定\n\n")
-	if notes := strings.TrimSpace(facts.ProjectNotes); notes != "" {
-		b.WriteString(notes)
-	} else {
-		b.WriteString("（没有提供）")
-	}
+	writeProjectNotes(&b, facts, "梳理前先读和这条事项相关的业务文档，再去看代码，不用全读；读不到就如实写进「假设」，不要猜")
 	b.WriteString("\n\n## 梳理要求\n\n")
-	b.WriteString("1. 实际打开相关文件再下结论；凡是对代码的判断都写成「文件:行」并贴出关键代码，路径相对仓库根，行号从文件开头数。\n")
+	b.WriteString("1. 实际打开相关文件再下结论；凡是对代码的判断都写成「文件:行」并贴出关键代码，路径相对仓库根，行号从文件开头数。引用业务文档和附件时同样写成「文件名:行」，放在反引号里，不要和前面的字连在一起写。\n")
 	b.WriteString("2. 查相关文件最近的提交记录，判断问题是不是刚引入的。\n")
 	b.WriteString("3. 找出同类问题以前是怎么修的、相近的功能是怎么做的。\n")
 	b.WriteString("4. 找出所有会受影响的调用方、模块、接口和数据，不只有出错的那一处。\n")
@@ -149,6 +145,29 @@ func InvestigatePrompt(facts ItemFacts, feedback, readOnly string) string {
 // defaultReadOnlyGuidance 是通用说法：CLI 自己分得清只读命令和会改动环境的命令。
 const defaultReadOnlyGuidance = "看代码用只读的办法：读文件、git log、git show、git blame、grep、find 这些只读命令都可以用；验证命令、构建、格式化、安装依赖这类会改动环境的会被拒绝，被拒绝了不要换办法重试，也不要交给子代理去做。"
 
+// writeProjectNotes 写「项目约定」：每次调用都带的说明（项目说明.md、
+// Agent指引.md），后面跟上业务文档的索引。lead 是让 CLI 按需去读业务文档的
+// 一句话，梳理与执行各说各的。
+func writeProjectNotes(b *strings.Builder, facts ItemFacts, lead string) {
+	if notes := strings.TrimSpace(facts.ProjectNotes); notes != "" {
+		b.WriteString(notes)
+	} else {
+		b.WriteString("（没有提供）")
+	}
+	if len(facts.ProjectDocs) == 0 {
+		return
+	}
+	b.WriteString("\n\n### 业务文档（按需阅读）\n\n")
+	b.WriteString(lead + "。每份的绝对路径和适用范围如下：\n\n")
+	for _, doc := range facts.ProjectDocs {
+		line := "- " + doc.Title + "：" + doc.Path
+		if doc.When != "" {
+			line += "（" + doc.When + "）"
+		}
+		b.WriteString(line + "\n")
+	}
+}
+
 // readOnlyGuidance 取这个 CLI 的只读说明；没给就用通用说法。
 func readOnlyGuidance(note string) string {
 	if note = strings.TrimSpace(note); note != "" {
@@ -186,6 +205,10 @@ func ExecutePrompt(facts ItemFacts, plan Plan, feedback string) string {
 		b.WriteString(constraints)
 		b.WriteString("\n")
 	}
+	// 执行也要带着项目约定：写代码的那一次才用得上里面的规则。
+	b.WriteString("\n## 项目约定\n\n")
+	writeProjectNotes(&b, facts, "需要业务细节时先读相关的业务文档，再动手，不用全读；读不到就在「需要你决定」里写明，不要猜")
+	b.WriteString("\n")
 	if len(plan.Answers) > 0 {
 		b.WriteString("\n## 我对方案的确认\n\n")
 		for _, qa := range plan.Answers {

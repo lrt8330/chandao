@@ -565,8 +565,9 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 							core.Text{Content: "启用处理流程", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 						}},
 						core.Text{Content: "打开后，事项详情里可以「生成方案」：先只读梳理、由你批准方案，再让智能体命令行版本在本地代码里改，验证结果由你确认，写不写回禅道也由你决定。不会自动处理任何待办，只提醒。", MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-						// 每个项目的代码目录与验证命令在项目目录的 处理配置.json 里。
-						core.Text{Content: "每个项目要在它的项目目录里放一份 处理配置.json（代码目录 repo、验证命令 verify 必填）；项目目录按上面的「项目根路径」找，对照表或同名目录都行。", MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						// 每个项目的代码目录与验证命令在项目目录的 处理配置.json 里；项目
+						// 说明每次调用都带，业务细节拆到 业务/ 里按需读。
+						core.Text{Content: "每个项目要在它的项目目录里放一份 处理配置.json（代码目录 repo、验证命令 verify 必填），项目目录按上面的「项目根路径」找，对照表或同名目录都行。同目录的 项目说明.md 每次调用都带；业务细节可以按主题拆到 业务/ 子目录，工具只列索引、CLI 按需读。", MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 						ui.Tabs[string]{
 							Label: "CLI", Value: cliClient.Get, OnChange: cliClient.Set,
 							Options: []ui.Option[string]{

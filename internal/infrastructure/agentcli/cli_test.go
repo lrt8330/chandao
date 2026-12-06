@@ -167,6 +167,10 @@ func TestWorkBuddyEditionsShareCommandAndDifferByEnvironment(t *testing.T) {
 		if got := strings.Join(spec.ExecuteArgs, " "); got != "-y" {
 			t.Errorf("%s：执行开关 = %q", name, got)
 		}
+		// 只读时读代码目录之外的文件要预先放行：读文件 + 加目录，两个一起给。
+		if got := strings.Join(spec.ReadDirsArgs, " "); got != "--allowedTools Read --add-dir" {
+			t.Errorf("%s：额外可读目录的写法 = %q", name, got)
+		}
 		if spec.ReadOnlyNote == "" || spec.Setup == "" || spec.ModelHint == "" {
 			t.Errorf("%s：给用户看的说明不全：%+v", name, spec)
 		}
@@ -223,6 +227,44 @@ func TestRunPassesSpecEnvironment(t *testing.T) {
 	}
 	if !strings.HasPrefix(result.Command, "CODEBUDDY_INTERNET_ENVIRONMENT=external ") {
 		t.Errorf("记录下来的命令应带上环境变量：%q", result.Command)
+	}
+}
+
+// 只读调用把代码目录之外可读的目录交给 CLI；不给目录、不是只读调用、CLI 没有
+// 这种写法时都不带。
+func TestRunReadOnlyPassesExtraReadDirs(t *testing.T) {
+	t.Setenv("AGENTCLI_HELPER", "1")
+	t.Setenv("AGENTCLI_STDOUT", "完成")
+	china, _ := SpecFor(KindWorkBuddy)
+	dirs := []string{`D:\flow\attachments`, `D:\projects\演示项目\业务`}
+	result, err := helperRunner().Run(context.Background(), china, Options{ReadOnly: true, ExtraReadDirs: dirs}, "正文", "")
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if want := strings.Join(append([]string{"--tools", "Read,Grep,Glob", "--allowedTools", "Read", "--add-dir"}, dirs...), " "); !strings.HasSuffix(result.Command, want) {
+		t.Errorf("只读调用应把目录跟在 --add-dir 后面：\n got %q\nwant …%s", result.Command, want)
+	}
+	for name, options := range map[string]Options{
+		"只读但没有额外目录": {ReadOnly: true},
+		"有目录但不是只读":  {ExtraReadDirs: dirs},
+		"执行调用":      {Execute: true, ExtraReadDirs: dirs},
+	} {
+		got, err := helperRunner().Run(context.Background(), china, options, "正文", "")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if strings.Contains(got.Command, "--add-dir") || strings.Contains(got.Command, "--allowedTools") {
+			t.Errorf("%s：不该带额外目录的写法：%q", name, got.Command)
+		}
+	}
+	// ZCode 的只读模式本来就能读代码目录之外的文件，没有这种写法。
+	zcode, _ := SpecFor(KindZCode)
+	got, err := helperRunner().Run(context.Background(), zcode, Options{ReadOnly: true, ExtraReadDirs: dirs}, "正文", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Command != "zcode -p <prompt> --mode build" {
+		t.Errorf("ZCode 不该多带参数：%q", got.Command)
 	}
 }
 

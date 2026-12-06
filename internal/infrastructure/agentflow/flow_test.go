@@ -485,6 +485,93 @@ func TestWorkBuddyCallsCarryTheirSwitches(t *testing.T) {
 	}
 }
 
+// 项目约定每次调用都带：第一次梳理、带意见的重查、批准后的执行。业务文档只列
+// 索引；只读梳理时把文档目录和附件目录交给 CLI（只给这两个目录，不给整个项目
+// 目录），执行调用不用交。CLI 读了业务文档后会把结论写成「结算.md:3」，核对
+// 证据时也要找得到这份代码目录之外的文件。
+func TestProjectNotesReachEveryCall(t *testing.T) {
+	repo := newRepo(t)
+	runner := &fakeRunner{}
+	// 第一次梳理的报告引用了业务文档；重查的那份没有。
+	citing := strings.Replace(goodReport, "加减号写反了。", "加减号写反了（见 结算.md:3）。", 1)
+	runner.respond = func(call int, _, workdir string) (string, error) {
+		switch call {
+		case 0:
+			return citing, nil
+		case 1:
+			return goodReport, nil
+		}
+		return fixCalc(call, "", workdir)
+	}
+	flow := newFlow(t, repo, runner, nil)
+	flow.Spec, _ = agentcli.SpecFor(agentcli.KindWorkBuddy)
+	projectDir := t.TempDir()
+	writeFile(t, projectDir, "处理配置.json", "{}")
+	writeFile(t, projectDir, DocsDirName+"/结算.md", "# 结算\n\n> 涉及结算时读\n")
+	flow.ProjectDir, flow.ProjectNotes = projectDir, "改计算相关的代码前先读业务文档。"
+	flow.FetchAttachments = func(dir string) ([]Attachment, error) {
+		path := filepath.Join(dir, "01-截图.png")
+		writeFile(t, dir, "01-截图.png", "png")
+		return []Attachment{{Name: "截图.png", Path: path}}, nil
+	}
+	record, err := flow.Start(context.Background(), bug())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStage(t, record, StagePlanReview)
+	docsDir, attachmentsDir := filepath.Join(projectDir, DocsDirName), filepath.Join(record.Dir, "attachments")
+	readable := attachmentsDir + "|" + docsDir
+	if got := strings.Join(runner.calls[0].ExtraReadDirs, "|"); got != readable {
+		t.Fatalf("只读梳理可读的目录 = %q，应为 %q", got, readable)
+	}
+	check := func(name, prompt, lead string) {
+		t.Helper()
+		for _, want := range []string{"## 项目约定", "改计算相关的代码前先读业务文档。", "### 业务文档（按需阅读）", lead, "- 结算：" + filepath.Join(docsDir, "结算.md") + "（涉及结算时读）"} {
+			if !strings.Contains(prompt, want) {
+				t.Errorf("%s的提示词里没有 %q", name, want)
+			}
+		}
+		if strings.Contains(prompt, "处理配置.json") {
+			t.Errorf("%s的提示词里不该带项目目录下的其它文件", name)
+		}
+	}
+	check("第一次梳理", runner.prompts[0], "梳理前先读和这条事项相关的业务文档")
+	for _, check := range record.Checks {
+		if check.Kind == "evidence" {
+			t.Errorf("引用代码目录之外的业务文档不该被标成证据指不到：%+v", check)
+		}
+	}
+	cited := false
+	for _, evidence := range record.Evidence {
+		if evidence.Ref == "结算.md:3" {
+			cited = evidence.OK
+		}
+	}
+	if !cited {
+		t.Errorf("引用业务文档的证据应当核对得上：%+v", record.Evidence)
+	}
+
+	record, err = flow.Reinvestigate(context.Background(), record, "影响面再看细一点")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStage(t, record, StagePlanReview)
+	if len(runner.calls) != 2 || !runner.calls[1].ReadOnly || strings.Join(runner.calls[1].ExtraReadDirs, "|") != readable {
+		t.Fatalf("重查也应是带可读目录的只读调用：%+v", runner.calls)
+	}
+	check("重查", runner.prompts[1], "梳理前先读和这条事项相关的业务文档")
+
+	record, err = flow.Approve(context.Background(), record, approvedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStage(t, record, StageResultReview)
+	if len(runner.calls) != 3 || !runner.calls[2].Execute || len(runner.calls[2].ExtraReadDirs) != 0 {
+		t.Fatalf("执行调用不用交额外目录：%+v", runner.calls)
+	}
+	check("执行", runner.prompts[2], "需要业务细节时先读相关的业务文档")
+}
+
 func TestApproveRejectsEmptyPlan(t *testing.T) {
 	flow, runner, _, record := investigated(t)
 	for name, plan := range map[string]Plan{

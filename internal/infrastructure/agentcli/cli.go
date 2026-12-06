@@ -54,6 +54,10 @@ type Spec struct {
 	ExecuteArgs []string
 	// Env 是调用时追加给子进程的环境变量（KEY=VALUE）；与外层同名的以这里为准。
 	Env []string
+	// ReadDirsArgs 是把「额外可读的目录」交给 CLI 的写法（见 Options.ExtraReadDirs）：
+	// 开关写在这里，目录跟在后面。留空表示这个 CLI 用不着（只读模式下本来就能读
+	// 代码目录之外的文件）或者不支持。
+	ReadDirsArgs []string
 	// ReadOnlyNote 是只读梳理时写进提示词的一句话：这次能做什么、不能做什么。
 	// 留空用通用说法（只读命令可用，会改动环境的被拒绝）。
 	ReadOnlyNote string
@@ -119,6 +123,12 @@ func Specs() []Spec {
 //   - --tools 只留读和搜索三个工具，写与执行的工具根本不存在，最干净；
 //   - 执行用 -y：新建、修改、跑命令都放开了；高危命令没有人确认，仍被拒。
 //
+// 只读模式下读代码目录之外的文件（业务文档、附件）另外要授权，无界面模式下
+// 没人批准，会被直接拒。--allowedTools Read 预先放行读文件，--add-dir 把目录加
+// 进来，两个一起给才读得到（单给 --add-dir、--permission-mode dontAsk 都不行，
+// 2.189.0 实测）。放行的只有读：写的工具本来就不存在，实测让它建文件、提交
+// 都做不成。
+//
 // 没有 --thinking，推理强度是 --effort；上下文是 --context-window（400k、1m、max）。
 func workBuddySpec(kind Kind, label, environment string) Spec {
 	return Spec{
@@ -126,6 +136,7 @@ func workBuddySpec(kind Kind, label, environment string) Spec {
 		Env:          []string{"CODEBUDDY_INTERNET_ENVIRONMENT=" + environment},
 		Args:         []string{"-p", "{prompt}", "--model", "{model}", "--effort", "{thinking}", "--context-window", "{context}"},
 		ReadOnlyArgs: []string{"--tools", "Read,Grep,Glob"},
+		ReadDirsArgs: []string{"--allowedTools", "Read", "--add-dir"},
 		ExecuteArgs:  []string{"-y"},
 		ReadOnlyNote: "这次只给了你读文件和搜索的工具（Read、Glob、Grep）：不能改文件，也不能运行任何命令，要跑命令才能确认的事写进「验证思路」。git 历史、顶层目录和已有的改动都列在下面，不用再查。",
 		ThinkingHint: "思考级别如 low / medium / high / xhigh / max，留空用 CLI 默认",
@@ -154,6 +165,10 @@ type Options struct {
 	// ReadOnly 表示这次调用只读不改：CLI 自己有只读模式时用 Spec.ReadOnlyArgs
 	// 打开它。调用方仍要在调用后核对工作目录没有改动。
 	ReadOnly bool
+	// ExtraReadDirs 是只读调用时允许 CLI 读的代码目录之外的目录（项目目录里的
+	// 业务文档、下载好的附件）。只在 ReadOnly 时生效，按 Spec.ReadDirsArgs 交给
+	// CLI；CLI 不认这种写法时不起作用，提示词里写的路径它可能读不到。
+	ExtraReadDirs []string
 	// Execute 表示这次调用是人批准后的执行：有的 CLI 在无界面模式下默认拒绝
 	// 一切改动，要靠 Spec.ExecuteArgs 放开。连通性自检两个都不设。
 	Execute bool
@@ -278,10 +293,14 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	if err != nil {
 		return Result{}, err
 	}
-	// 只读调用带只读开关，人批准后的执行带执行开关，连通性自检什么都不加。
+	// 只读调用带只读开关（和代码目录之外可读的目录），人批准后的执行带执行
+	// 开关，连通性自检什么都不加。
 	switch {
 	case opts.ReadOnly:
 		args = append(args, spec.ReadOnlyArgs...)
+		if len(opts.ExtraReadDirs) > 0 && len(spec.ReadDirsArgs) > 0 {
+			args = append(append(args, spec.ReadDirsArgs...), opts.ExtraReadDirs...)
+		}
 	case opts.Execute:
 		args = append(args, spec.ExecuteArgs...)
 	}

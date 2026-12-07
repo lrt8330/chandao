@@ -33,8 +33,8 @@ func TestSidebarSwitchesRightPanel(t *testing.T) {
 				summaryLoads++
 				done(domain.MyDashboard{Greeting: "早上好"}, "")
 			},
-			OnLoadMyListView:      func(domain.MyListView, func([]domain.Item, string)) {},
-			NotifyHistory:          store,
+			OnLoadMyListView: func(domain.MyListView, func([]domain.Item, string)) {},
+			NotifyHistory:    store,
 		})
 	}, workbenchTestOptions()...)
 

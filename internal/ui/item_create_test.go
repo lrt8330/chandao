@@ -367,7 +367,7 @@ func TestCreateEntryAndScopeFailures(t *testing.T) {
 		t.Helper()
 		data := WorkbenchData{Connected: true, Items: testItems()}
 		fixtures := &createFixtures{
-			scopes: map[domain.ItemType][]domain.CreateScope{domain.ItemTask: {{ID: "3", Label: "企业网站第一期"}}},
+			scopes:  map[domain.ItemType][]domain.CreateScope{domain.ItemTask: {{ID: "3", Label: "企业网站第一期"}}},
 			formFor: func(kind domain.ItemType, scopeID string) domain.ActionForm { return createTaskForm(scopeID) },
 		}
 		app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

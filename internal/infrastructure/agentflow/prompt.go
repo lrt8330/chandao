@@ -7,6 +7,66 @@ import (
 	"chandao/zentaotray/internal/domain"
 )
 
+const (
+	maxAnalysisRecords = 24
+	maxAnalysisPromptBytes = 64 << 10
+)
+
+// AnalysisPrompt 组装多条流程的只读业务分析提示词。输入只取流程记录里的
+// 结构化摘要，避免把完整 CLI 输出无界地拼进新提示词。
+func AnalysisPrompt(records []Record) string {
+	var b strings.Builder
+	b.WriteString("请对下面选中的多条处理流程做只读的业务分析，不修改任何文件，不运行会改变环境的命令。\n\n")
+	b.WriteString("输出四个小节：业务共性、业务规则、重复问题与风险、下一步建议。每个结论尽量引用事项编号、项目和流程阶段；不确定的地方写明依据不足。\n\n")
+	for index, record := range records {
+		if index >= maxAnalysisRecords || b.Len() >= maxAnalysisPromptBytes {
+			break
+		}
+		fmt.Fprintf(&b, "## 流程 %d\n\n", index+1)
+		fmt.Fprintf(&b, "- 项目：%s\n- 事项：%s #%s\n- 标题：%s\n- 阶段：%s\n", record.Project, record.ItemType, record.ItemID, record.Title, record.Stage.Label())
+		if text := strings.TrimSpace(record.Report.Section("问题")); text != "" {
+			b.WriteString("- 问题：" + clipAnalysis(text, 1200) + "\n")
+		}
+		if text := strings.TrimSpace(record.Report.Section("方案")); text != "" {
+			b.WriteString("- 方案：" + clipAnalysis(text, 1600) + "\n")
+		}
+		if text := strings.TrimSpace(record.Report.Section("验收标准")); text != "" {
+			b.WriteString("- 验收标准：" + clipAnalysis(text, 1000) + "\n")
+		}
+		if outcome := record.LastOutcome(); outcome.Done != "" || outcome.Verified != "" {
+			b.WriteString("- 执行结论：" + clipAnalysis(outcome.Done, 1400) + "\n- 验证结论：" + clipAnalysis(outcome.Verified, 1000) + "\n")
+		}
+		files, added, deleted := changeStats(record)
+		fmt.Fprintf(&b, "- 改动规模：%d 个文件，+%d / -%d\n\n", files, added, deleted)
+	}
+	text := b.String()
+	if len(text) > maxAnalysisPromptBytes {
+		text = text[:maxAnalysisPromptBytes]
+		text += "\n\n（流程分析输入已达到上限，剩余流程需分批分析。）\n"
+	}
+	return text
+}
+
+func changeStats(record Record) (files, added, deleted int) {
+	seen := map[string]bool{}
+	for _, step := range record.Steps {
+		for _, change := range step.Changes {
+			seen[change.Path] = true
+			added += change.Added
+			deleted += change.Deleted
+		}
+	}
+	return len(seen), added, deleted
+}
+
+func clipAnalysis(text string, limit int) string {
+	text = strings.TrimSpace(text)
+	if len([]rune(text)) <= limit {
+		return text
+	}
+	return string([]rune(text)[:limit]) + "…"
+}
+
 // Attachment 是一个已下载到流程目录的事项附件。
 type Attachment struct {
 	Name string

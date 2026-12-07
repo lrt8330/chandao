@@ -112,6 +112,8 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 					Stop:          runtime.stopFlow,
 					Comment:       runtime.commentFlow,
 					Finish:        runtime.finishFlow,
+					Analyze:       runtime.analyzeFlows,
+					SaveKnowledge: runtime.saveFlowKnowledge,
 					Timeline:      runtime.flowTimeline,
 					File:          runtime.flowFile,
 					OpenDir:       runtime.openFlowDir,

@@ -968,6 +968,73 @@ func (r *workbenchRuntime) finishFlow(key string, done func(string)) {
 	}}, done)
 }
 
+// analyzeFlows 对多条已选流程做只读业务归纳：只把流程记录里的事项、方案、验证
+// 和改动摘要交给 CLI，代码目录保持只读，结果不自动写回禅道或项目知识库。
+func (r *workbenchRuntime) analyzeFlows(keys []string, done func(string, string)) {
+	if done == nil {
+		return
+	}
+	go func() {
+		defer r.guardPanic("分析处理流程")
+		if len(keys) == 0 {
+			r.cx.Post(func() { done("", "请至少选择一条流程。") })
+			return
+		}
+		var records []agentflow.Record
+		for _, key := range keys {
+			if record, ok := r.flows.get(key); ok {
+				records = append(records, record)
+			}
+		}
+		if len(records) == 0 {
+			r.cx.Post(func() { done("", flowMissingMessage) })
+			return
+		}
+		first := records[0]
+		for _, record := range records[1:] {
+			if record.Project != first.Project || !strings.EqualFold(record.Repo, first.Repo) {
+				r.cx.Post(func() { done("跨流程分析必须选择同一项目和代码目录。", "") })
+				return
+			}
+		}
+		flow, err := r.flowFor(first, true)
+		if err != nil {
+			r.cx.Post(func() { done("", err.Error()) })
+			return
+		}
+		prompt := agentflow.AnalysisPrompt(records)
+		options := flow.Options
+		options.ReadOnly = true
+		result, runErr := flow.Runner.Run(r.ctx, flow.Spec, options, prompt, first.Repo)
+		if runErr != nil {
+			r.cx.Post(func() { done("", "流程分析失败："+runErr.Error()) })
+			return
+		}
+		if strings.TrimSpace(result.Stdout) == "" {
+			r.cx.Post(func() { done("", "流程分析没有返回内容。") })
+			return
+		}
+		r.cx.Post(func() { done(result.Stdout, "") })
+	}()
+}
+
+func (r *workbenchRuntime) saveFlowKnowledge(project, title, content string, sourceKeys []string, done func(string)) {
+	if done == nil {
+		return
+	}
+	projectDir, err := agentdispatch.ProjectContextDir(strings.TrimSpace(r.data.Get().Agent.ProjectsDir), project)
+	if err != nil {
+		done("找不到项目知识目录：" + err.Error())
+		return
+	}
+	err = (agentflow.KnowledgeStore{ProjectDir: projectDir}).AddDraft(agentflow.KnowledgeEntry{Title: title, Content: content, Project: project, SourceKeys: sourceKeys})
+	if err != nil {
+		done("保存业务知识草稿失败：" + err.Error())
+		return
+	}
+	done("")
+}
+
 // flowTimeline 读一条流程的事件流。
 func (r *workbenchRuntime) flowTimeline(key string, done func([]agentflow.Event, string)) {
 	if done == nil {

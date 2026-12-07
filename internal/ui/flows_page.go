@@ -2,14 +2,17 @@ package ui
 
 import (
 	"fmt"
-	"math"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 
 	"chandao/zentaotray/internal/domain"
 	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"chandao/zentaotray/internal/infrastructure/gitrepo"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
 )
@@ -40,7 +43,18 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	selected := core.NewSignal(cx, "")
+	selectedForAnalysis := core.NewSignalFunc(cx, []string{}, slices.Equal)
+	analysisResult := core.NewSignal(cx, "")
+	analysisError := core.NewSignal(cx, "")
+	analysisBusy := core.NewSignal(cx, false)
 	flows := func() []agentflow.Record { return props.data().Flows }
+	projectFilter := core.NewSignal(cx, "")
+	stageFilter := core.NewSignal(cx, "")
+	typeFilter := core.NewSignal(cx, "")
+	queryFilter := core.NewSignal(cx, "")
+	filteredFlows := func() []agentflow.Record {
+		return filterFlows(flows(), projectFilter.Get(), stageFilter.Get(), typeFilter.Get(), queryFilter.Get())
+	}
 
 	// 没选、或者选的那条已经不在列表里时，自动选第一条等人处理的；没有就选
 	// 最新的那条。打开页面就能直接接着处理。
@@ -66,17 +80,6 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 		core.Untracked(cx, func() bool { selected.Set(final); return true })
 	})
 
-	// current 是选中的那条流程；记录变了它也跟着变。
-	current := core.NewMemoFunc(cx, func() []agentflow.Record {
-		key := selected.Get()
-		for _, record := range flows() {
-			if record.Key() == key {
-				return []agentflow.Record{record}
-			}
-		}
-		return nil
-	}, sameFlow)
-
 	summary := func() string {
 		list := flows()
 		waiting := 0
@@ -94,36 +97,6 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 		return fmt.Sprintf("共 %d 条流程，没有等你处理的", len(list))
 	}
 
-	// 列表栏约占内容区的四成，夹在 250 到 420 之间；其余宽度留给详情。
-	listWidth := func() core.Points {
-		window := cx.Env().Window().Width
-		avail := window - sidebarWidth - 40
-		if window < sidebarWindowWidth {
-			avail = window - 24
-		}
-		return core.Points(math.Round(min(max(250, float64(avail)*0.42), 420)))
-	}
-	paneChrome := func() core.Style {
-		return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 12}
-	}
-
-	// 右栏的面板按「流程 + 阶段 + 梳理次数」各占一个作用域，作用域跟着这条
-	// 键走：同一阶段里记录再变（多了步骤、改了耗时），面板只换内容，不重建，
-	// 滚动位置留得住。
-	panelKeys := func() []string {
-		records := current.Get()
-		if len(records) == 0 {
-			return nil
-		}
-		return []string{flowPanelKey(records[0])}
-	}
-	panelRecord := func() agentflow.Record {
-		if records := current.Get(); len(records) > 0 {
-			return records[0]
-		}
-		return agentflow.Record{}
-	}
-
 	emptyState := func(*core.Scope) core.Node {
 		return core.View{TestID: "flows-empty", Style: ui.FillRest.Merge(core.Style{Gap: 10, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{
 			core.Text{Content: "还没有处理流程。在事项详情里点「生成修复方案」（Bug）或「生成实现方案」（任务、需求）：CLI 先只读梳理、给出方案，等你批准后才动代码；结果由你确认，写不写回禅道也由你决定。", MaxLines: 5,
@@ -131,61 +104,22 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 		}}
 	}
 
-	// 正文分成左右两栏，各在自己的作用域里跟着记录更新。外层用 Show 而不是
-	// Dynamic 盯着流程列表：Show 只在「有没有流程」翻转时重建，轮询（每
-	// 60 秒一次）推来的数据不会把正文拆掉重来——否则右栏的滚动位置每次都
-	// 会跳回顶部。
-	split := func(cx *core.Scope) core.Node {
-		return core.View{
-			TestID: "flows-split",
-			Style:  core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 12},
-			Children: []core.Node{
-				core.View{
-					TestID: "flow-list",
-					Style:  core.Style{FlexShrink: 0, MinHeight: core.Pt(0)},
-					StyleFunc: func() core.Style {
-						return core.Style{Width: core.Pt(listWidth())}
-					},
-					// 卡片跟着记录变；滚动区本身不重建，左栏的滚动位置也留得住。
-					Children: []core.Node{ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}},
-						Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
-							list := flows()
-							rows := make([]core.Node, 0, len(list))
-							for _, record := range list {
-								rows = append(rows, flowCard(cx, record, selected))
-							}
-							return core.Group(rows)
-						})},
-					}},
-				},
-				// 右栏：没选时是提示，选了是那条流程的面板。正文在滚动区里，
-				// 操作栏固定在面板底部：正文再长，按钮都点得到。
-				core.Show{
-					When: func() bool { return len(current.Get()) == 0 },
-					Then: func(*core.Scope) core.Node {
-						return core.View{TestID: "flow-detail-empty", Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), StyleFunc: paneChrome, Children: []core.Node{
-							core.Text{Content: "点左侧任意一条流程，查看它的方案、执行记录或结果。", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
-						}}
-					},
-					Else: func(cx *core.Scope) core.Node {
-						return core.View{
-							TestID: "flow-detail", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
-							Children: []core.Node{core.Each(panelKeys, func(key string) string { return key }, func(rowCx *core.Scope, _ func() string, _ func() int) core.Node {
-								body, actions := flowPanelFor(rowCx, props, toaster, panelRecord)
-								return core.View{
-									Style:     core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(14)},
-									StyleFunc: paneChrome,
-									Children: []core.Node{
-										ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4, Bottom: 6}}, Children: []core.Node{body}},
-										core.Show{When: func() bool { return actions != nil }, Then: func(*core.Scope) core.Node { return actions }},
-									},
-								}
-							})},
-						}
-					},
-				},
-			},
-		}
+	listView := func(cx *core.Scope) core.Node {
+		return core.View{TestID: "flow-list", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 8}, Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				return flowListHeader(cx, filteredFlows, colors, selectedForAnalysis, props.Flow.Analyze, props.Flow.SaveKnowledge, analysisResult, analysisError, analysisBusy, projectFilter, stageFilter, typeFilter, queryFilter)
+			}),
+			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}}, Children: []core.Node{
+				core.Dynamic(func(cx *core.Scope) core.Node {
+					list := flowQueue(filteredFlows())
+					rows := make([]core.Node, 0, len(list))
+					for _, record := range list {
+						rows = append(rows, flowCard(cx, record, selected, func(key string) { openFlowDetailWindow(cx, props, toaster, key) }, selectedForAnalysis))
+					}
+					return core.Group(rows)
+				}),
+			}},
+		}}
 	}
 
 	return core.View{
@@ -193,9 +127,214 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 14},
 		Children: []core.Node{
 			pageHeader(cx, "处理流程", summary),
-			core.Show{When: func() bool { return len(flows()) == 0 }, Then: emptyState, Else: split},
+			core.Show{When: func() bool { return len(flows()) > 0 }, Then: func(cx *core.Scope) core.Node {
+				return flowOverview(cx, flows)
+			}},
+			core.Show{When: func() bool { return len(flows()) == 0 }, Then: emptyState, Else: listView},
 		},
 	}
+}
+
+// flowOverview 把“现在该看什么”放在页面首屏。原来的页面只有一行描述，用户
+// 进入后还要先扫左栏才能判断是否有待处理事项；这里用四个低密度指标建立视觉
+// 锚点，并把待处理数量与人工决策语义明确分开。
+func flowOverview(cx *core.Scope, flows func() []agentflow.Record) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		list := flows()
+		waiting, active, finished := 0, 0, 0
+		for _, record := range list {
+			switch {
+			case record.Stage.Waiting():
+				waiting++
+			case record.Stage.Finished():
+				finished++
+			default:
+				active++
+			}
+		}
+		cards := []core.Node{
+			flowMetric(cx, "全部流程", fmt.Sprint(len(list)), "本地记录", lucide.Layers(), colors.Accent, "flow-metric-total"),
+			flowMetric(cx, "需要你处理", fmt.Sprint(waiting), "人工决策关口", lucide.UserRoundCheck(), colors.Warn, "flow-metric-waiting"),
+			flowMetric(cx, "正在推进", fmt.Sprint(active), "CLI / 验证中", lucide.LoaderCircle(), colors.Accent, "flow-metric-active"),
+			flowMetric(cx, "已完成", fmt.Sprint(finished), "可随时复盘", lucide.CircleCheck(), colors.Accent, "flow-metric-finished"),
+		}
+		return core.View{TestID: "flow-overview", Style: core.Style{Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
+			flowHero(cx),
+			core.View{Style: core.Style{Direction: core.Row, Gap: 8, MinWidth: core.Pt(0), Wrap: core.Wrap}, Children: cards},
+		}}
+	})
+}
+
+func flowListHeader(cx *core.Scope, flows func() []agentflow.Record, colors ui.Colors, selected *core.Signal[[]string], analyze func([]string, func(string, string)), saveKnowledge func(string, string, string, []string, func(string)), result, errorText *core.Signal[string], busy *core.Signal[bool], project, stage, kind, query *core.Signal[string]) core.Node {
+	waiting := 0
+	for _, record := range flows() {
+		if record.Stage.Waiting() {
+			waiting++
+		}
+	}
+	label := "全部流程"
+	if waiting > 0 {
+		label = fmt.Sprintf("待你处理 · %d", waiting)
+	}
+	children := []core.Node{
+		core.View{Style: core.Style{Direction: core.Row, Gap: 6, Wrap: core.Wrap, FlexGrow: 1}, Children: []core.Node{
+			ui.Input{TestID: "flow-filter-query", Placeholder: "搜索标题 / 编号 / 项目", Value: query.Get, OnChange: query.Set, Style: core.Style{Width: core.Pt(190)}},
+			ui.Select[string]{TestID: "flow-filter-project", Label: "项目", Value: project.Get, OnChange: project.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.Project }, "全部项目")},
+			ui.Select[string]{TestID: "flow-filter-stage", Label: "阶段", Value: stage.Get, OnChange: stage.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.Stage.Label() }, "全部阶段")},
+			ui.Select[string]{TestID: "flow-filter-type", Label: "类型", Value: kind.Get, OnChange: kind.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.ItemType }, "全部类型")},
+		}},
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{
+			core.Icon{SVG: lucide.ListChecks(), Label: "流程队列", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},
+			core.Text{Content: label, Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+		}},
+		core.Text{Content: fmt.Sprintf("已选 %d 条 · 点击任务查看详情", len(selected.Get())), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+	}
+	if len(selected.Get()) > 0 {
+		children = append(children, ui.Button{Text: "分析选中流程", TestID: "flow-analyze-selected", Variant: ui.ButtonTinted, Icon: lucide.Sparkles, Busy: busy.Get, BusyLabel: "分析中…", Disabled: func() bool { return analyze == nil || busy.Get() }, OnPress: func() {
+			keys := append([]string(nil), selected.Get()...)
+			if analyze == nil {
+				return
+			}
+			busy.Set(true)
+			errorText.Set("")
+			result.Set("")
+			analyze(keys, func(text, errText string) {
+				busy.Set(false)
+				result.Set(text)
+				errorText.Set(errText)
+				openFlowAnalysisWindow(cx, text, errText, saveKnowledge, keys, flows())
+			})
+		}})
+	}
+	return core.View{TestID: "flow-list-head", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Wrap: core.Wrap, Padding: core.Edges{Left: 2, Right: 4}}, Children: children}
+}
+
+func filterFlows(records []agentflow.Record, project, stage, kind, query string) []agentflow.Record {
+	query = strings.ToLower(strings.TrimSpace(query))
+	out := make([]agentflow.Record, 0, len(records))
+	for _, record := range records {
+		if project != "" && record.Project != project || stage != "" && record.Stage.Label() != stage || kind != "" && record.ItemType != kind {
+			continue
+		}
+		if query != "" && !strings.Contains(strings.ToLower(record.Title+" "+record.ItemID+" "+record.Project), query) {
+			continue
+		}
+		out = append(out, record)
+	}
+	return out
+}
+
+func flowFilterOptions(records []agentflow.Record, value func(agentflow.Record) string, all string) []ui.Option[string] {
+	seen := map[string]bool{"": true}
+	options := []ui.Option[string]{{Value: "", Label: all}}
+	for _, record := range records {
+		v := value(record)
+		if v != "" && !seen[v] {
+			seen[v] = true
+			options = append(options, ui.Option[string]{Value: v, Label: v})
+		}
+	}
+	return options
+}
+
+// flowHero 只保留流程插图，让阶段节点、图标和流动光点承担主视觉。
+func flowHero(cx *core.Scope) core.Node {
+	return core.View{TestID: "flow-hero", Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Padding: core.Symmetric(10, 14), CornerRadius: 12, Overflow: core.Hidden}, StyleFunc: func() core.Style {
+		return core.Style{Background: core.RGB(pine), BorderWidth: 1, BorderColor: core.RGB(accentDeep)}
+	}, Children: []core.Node{flowMotionArt(cx)}}
+}
+
+// flowMotionArt 是原生矢量流程插图。连线承载阶段关系，环形节点标出关键关口，
+// 三颗光点沿折线缓慢移动；系统启用减弱动效时保留静态路径和节点。
+func flowMotionArt(cx *core.Scope) core.Node {
+	const height = 94.0
+	windowWidth := float64(cx.Env().Window().Width)
+	width := min(max(322.0, windowWidth-float64(sidebarWidth)-80), 1100.0)
+	if cx.Env().Window().Width < sidebarWindowWidth {
+		width = min(max(322.0, windowWidth-48), 1100.0)
+	}
+	gap := (width - 36) / 4
+	points := [][2]float64{{18, 43}, {18 + gap, 20}, {18 + 2*gap, 58}, {18 + 3*gap, 20}, {width - 18, 43}}
+	var path strings.Builder
+	fmt.Fprintf(&path, "M %.1f %.1f", points[0][0], points[0][1])
+	for index := 1; index < len(points); index++ {
+		previous, current := points[index-1], points[index]
+		mid := (previous[0] + current[0]) / 2
+		fmt.Fprintf(&path, " C %.1f %.1f %.1f %.1f %.1f %.1f", mid, previous[1], mid, current[1], current[0], current[1])
+	}
+	var drawing strings.Builder
+	fmt.Fprintf(&drawing, `<svg xmlns="http://www.w3.org/2000/svg" width="%.1f" height="%.1f" viewBox="0 0 %.1f %.1f">`, width, height, width, height)
+	fmt.Fprintf(&drawing, `<path d="%s" fill="none" stroke="#DCC49A" stroke-opacity=".2" stroke-width="8" stroke-linecap="round"/><path d="%s" fill="none" stroke="#C6DCD2" stroke-opacity=".72" stroke-width="1.5" stroke-linecap="round"/><path d="%s" fill="none" stroke="#DCC49A" stroke-opacity=".7" stroke-width="1" stroke-dasharray="2 8" stroke-linecap="round"/>`, path.String(), path.String(), path.String())
+	drawing.WriteString(`<g fill="#173E38" stroke="#DCC49A" stroke-width="1.5">`)
+	for _, point := range points {
+		fmt.Fprintf(&drawing, `<circle cx="%.1f" cy="%.1f" r="10"/>`, point[0], point[1])
+	}
+	drawing.WriteString(`</g><g fill="#FAF8ED">`)
+	for _, point := range points {
+		fmt.Fprintf(&drawing, `<circle cx="%.1f" cy="%.1f" r="2.8"/>`, point[0], point[1])
+	}
+	drawing.WriteString(`</g><g fill="#C6DCD2" font-family="Segoe UI, sans-serif" font-size="10" text-anchor="middle">`)
+	for index, label := range []string{"梳理", "方案", "执行", "复核", "写回"} {
+		fmt.Fprintf(&drawing, `<text x="%.1f" y="%.1f">%s</text>`, points[index][0], points[index][1]+23, label)
+	}
+	drawing.WriteString(`</g></svg>`)
+	line := core.MustParseSVG([]byte(drawing.String()))
+	children := []core.Node{core.SVGView{SVG: line, Style: core.Style{Width: core.Pt(core.Points(width)), Height: core.Pt(height)}}}
+	reduced := ui.ReduceMotion(cx)
+	for index := 0; index < 3; index++ {
+		x := core.NewAnimatedValue(cx, points[0][0]-5)
+		y := core.NewAnimatedValue(cx, points[0][1]-5)
+		if reduced {
+			at := float64(index) / 3 * 4
+			x.Set(points[int(at)][0] - 5)
+			y.Set(points[int(at)][1] - 5)
+		} else {
+			xStops, yStops := make([]core.KeyframeStop, 0, len(points)), make([]core.KeyframeStop, 0, len(points))
+			for point, xy := range points {
+				offset := float64(point) / float64(len(points)-1)
+				xStops = append(xStops, core.StopAt(offset, xy[0]-5))
+				yStops = append(yStops, core.StopAt(offset, xy[1]-5))
+			}
+			// X/Y 与进度使用同一套关键帧时长和错峰，形成沿线流动效果。
+			cx.StartAnimation(core.AtFrameRate(core.ValueKeyframes(x, core.KeyframeTiming{Duration: 4200 * time.Millisecond, Delay: time.Duration(index) * 700 * time.Millisecond, Iterations: core.Forever, Easing: core.BezierEasing(core.Linear)}, xStops...), 24), nil)
+			cx.StartAnimation(core.AtFrameRate(core.ValueKeyframes(y, core.KeyframeTiming{Duration: 4200 * time.Millisecond, Delay: time.Duration(index) * 700 * time.Millisecond, Iterations: core.Forever, Easing: core.BezierEasing(core.Linear)}, yStops...), 24), nil)
+		}
+		children = append(children, core.View{TestID: fmt.Sprintf("flow-motion-dot-%d", index), Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Width: core.Pt(10), Height: core.Pt(10), CornerRadius: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(champagneLine, 0.2), Animated: &core.AnimatedStyle{TranslateX: x, TranslateY: y}}, Children: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(4), Height: core.Pt(4), CornerRadius: 2, Background: core.RGB(champagneLine)}},
+		}})
+	}
+	return core.View{TestID: "flow-motion-art", PointerEvents: core.PointerEventsNone, AccessibilityElementsHidden: func() bool { return true }, Style: core.Style{Position: core.Relative, Width: core.Pt(core.Points(width)), Height: core.Pt(height), FlexShrink: 0}, Children: children}
+}
+
+func flowMetric(cx *core.Scope, label, value, note string, icon *core.SVG, ink func() core.Color, testID string) core.Node {
+	colors := ui.ColorsOf(cx)
+	return core.View{TestID: testID, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Padding: core.Edges{Top: 9, Bottom: 9, Left: 12, Right: 14}, CornerRadius: 10, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(132)}, StyleFunc: func() core.Style {
+		return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
+	}, Children: []core.Node{
+		core.View{Style: core.Style{Width: core.Pt(30), Height: core.Pt(30), CornerRadius: 8, FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(ink(), 0.10)} }, Children: []core.Node{
+			core.Icon{SVG: icon, Label: "", Style: core.Style{FontSize: 16}, StyleFunc: ui.Colored(ink)},
+		}},
+		core.View{Style: core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+			core.Text{Content: value, Style: ui.TypeHeading.Merge(core.Style{FontSize: 21, LineHeight: 24, FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: label, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Medium}), StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: note, MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+		}},
+	}}
+}
+
+// flowQueue 把待人工决策的流程稳定地置顶，避免“需要你处理”的事项被运行中或
+// 已归档记录淹没；同一优先级内仍按最近更新时间倒序，轮询刷新时不会随机跳动。
+func flowQueue(list []agentflow.Record) []agentflow.Record {
+	ordered := append([]agentflow.Record(nil), list...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		wi, wj := ordered[i].Stage.Waiting(), ordered[j].Stage.Waiting()
+		if wi != wj {
+			return wi
+		}
+		return ordered[i].UpdatedAt.After(ordered[j].UpdatedAt)
+	})
+	return ordered
 }
 
 func sameFlow(a, b []agentflow.Record) bool {
@@ -297,25 +436,26 @@ func (p flowPanel) actionBar(cx *core.Scope, message *core.Signal[string], testI
 }
 
 // flowCard 是左侧的一张流程卡片。
-func flowCard(cx *core.Scope, record agentflow.Record, selected *core.Signal[string]) core.Node {
+func flowCard(cx *core.Scope, record agentflow.Record, selected *core.Signal[string], openDetail func(string), analysis *core.Signal[[]string]) core.Node {
 	colors := ui.ColorsOf(cx)
-	stageInk := ui.Colored(colors.Accent)
+	stageColor := colors.Accent
 	switch {
 	case record.Stage == agentflow.StageExecFailed || record.Stage == agentflow.StageBaselineFailed:
-		stageInk = ui.Colored(colors.Danger)
+		stageColor = colors.Danger
 	case record.Stage.Finished():
-		stageInk = ui.Colored(colors.Muted)
+		stageColor = colors.Muted
 	case record.Stage.Waiting():
-		stageInk = ui.Colored(colors.Warn)
+		stageColor = colors.Warn
 	}
 	title := record.Title
 	if strings.TrimSpace(title) == "" {
 		title = flowItemLabel(record)
 	}
+	waiting := record.Stage.Waiting()
 	return core.View{
 		TestID: "flow-card-" + record.Key(),
 		Role:   core.RoleButton,
-		Style:  core.Style{Gap: 4, Padding: core.Symmetric(8, 10), CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0), Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: colors.Accent()}},
+		Style:  core.Style{Direction: core.Row, Gap: 8, Padding: core.Symmetric(9, 10), CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0), Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: colors.Accent()}},
 		StyleFunc: func() core.Style {
 			style := core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
 			if selected.Get() == record.Key() {
@@ -323,16 +463,110 @@ func flowCard(cx *core.Scope, record agentflow.Record, selected *core.Signal[str
 			}
 			return style
 		},
-		OnPress: func(core.PressEvent) { selected.Set(record.Key()) },
+		OnPress: func(core.PressEvent) {
+			selected.Set(record.Key())
+			if openDetail != nil {
+				openDetail(record.Key())
+			}
+		},
 		Children: []core.Node{
-			core.Text{Content: title, MaxLines: 2, Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
-				core.Text{Content: record.Stage.Label(), MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: stageInk},
-				core.Text{Content: record.UpdatedAt.Local().Format("01-02 15:04"), Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FlexShrink: 0}), StyleFunc: ui.Colored(colors.Muted)},
+			ui.Checkbox{TestID: "flow-select-" + record.Key(), Label: "选择用于流程分析", Checked: func() bool { return slices.Contains(analysis.Get(), record.Key()) }, OnChange: func(checked bool) {
+				keys := slices.DeleteFunc(slices.Clone(analysis.Get()), func(key string) bool { return key == record.Key() })
+				if checked {
+					keys = append(keys, record.Key())
+				}
+				analysis.Set(keys)
 			}},
-			core.Text{Content: flowItemLabel(record) + " · " + projectName(record.Project), MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			core.View{Style: core.Style{Width: core.Pt(4), CornerRadius: 2, FlexShrink: 0}, StyleFunc: func() core.Style {
+				return core.Style{Background: stageColor()}
+			}},
+			core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinWidth: core.Pt(0)}, Children: []core.Node{
+					core.Text{Content: title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
+					core.Show{When: func() bool { return waiting }, Then: func(*core.Scope) core.Node {
+						return core.Text{Content: "待处理", Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Warn)}
+					}},
+				}},
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
+					core.Text{Content: record.Stage.Label(), MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(stageColor)},
+					core.Text{Content: record.UpdatedAt.Local().Format("01-02 15:04"), Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FlexShrink: 0}), StyleFunc: ui.Colored(colors.Muted)},
+				}},
+				core.Text{Content: flowItemLabel(record) + " · " + projectName(record.Project), MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			}},
 		},
 	}
+}
+
+func openFlowDetailWindow(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster, key string) {
+	desktop.OpenWindow(cx, desktop.WindowOptions{Key: "flow-detail:" + key, Title: "流程详情", Width: 900, Height: 780}, func(windowCx *core.Scope) core.Node {
+		current := func() agentflow.Record {
+			for _, record := range props.data().Flows {
+				if record.Key() == key {
+					return record
+				}
+			}
+			return agentflow.Record{}
+		}
+		body, actions := flowPanelFor(windowCx, props, toaster, current)
+		return WindowChrome(windowCx, "流程详情", core.View{TestID: "flow-detail-window", Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(18)}, Children: []core.Node{
+			ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 6}}, Children: []core.Node{body}},
+			core.Show{When: func() bool { return actions != nil }, Then: func(*core.Scope) core.Node { return actions }},
+		}})
+	})
+}
+
+// openFlowAnalysisWindow 把多流程分析结果放在独立窗口中，避免压缩主列表；
+// 后续知识库存储接入时，这里会增加“保存为业务知识”动作。
+func openFlowAnalysisWindow(cx *core.Scope, result, errorText string, saveKnowledge func(string, string, string, []string, func(string)), sourceKeys []string, records []agentflow.Record) {
+	desktop.OpenWindow(cx, desktop.WindowOptions{Key: "flow-analysis", Title: "流程分析", Width: 860, Height: 720}, func(windowCx *core.Scope) core.Node {
+		useWorkbenchTheme(windowCx)
+		colors := ui.ColorsOf(windowCx)
+		content := strings.TrimSpace(result)
+		if strings.TrimSpace(errorText) != "" {
+			content = "分析失败：\n\n" + errorText
+		}
+		if content == "" {
+			content = "分析已完成，但没有返回可展示的内容。"
+		}
+		title := core.NewSignal(windowCx, "")
+		saved := core.NewSignal(windowCx, "")
+		closeWindow := func() {
+			if window := desktop.CurrentWindow(windowCx); window != nil {
+				window.Close()
+			}
+		}
+		return WindowChrome(windowCx, "流程分析", core.View{TestID: "flow-analysis-window", Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(20), Gap: 12}, Children: []core.Node{
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
+					core.Icon{SVG: lucide.Sparkles(), Label: "流程分析", Style: core.Style{FontSize: 18}, StyleFunc: ui.Colored(colors.Accent)},
+					core.Text{Content: "跨流程业务分析", Role: core.RoleHeader, Style: ui.TypeHeading},
+				}},
+				ui.Button{Text: "关闭", TestID: "close-flow-analysis", Variant: ui.ButtonGhost, OnPress: closeWindow},
+			}},
+			core.View{Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(14), CornerRadius: 10, Gap: 10}, StyleFunc: func() core.Style {
+				return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
+			}, Children: []core.Node{
+				ui.Input{TestID: "flow-knowledge-title", Placeholder: "知识条目标题（可留空）", Value: title.Get, OnChange: title.Set},
+				core.View{Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0)}, Children: []core.Node{ui.TextView{Markdown: content, Selectable: true}}},
+				core.Show{When: func() bool { return strings.TrimSpace(saved.Get()) != "" }, Then: func(*core.Scope) core.Node {
+					return core.Text{Content: saved.Get(), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)}
+				}},
+				ui.Button{Text: "保存为业务知识草稿", TestID: "save-flow-knowledge", Variant: ui.ButtonTinted, Disabled: func() bool { return saveKnowledge == nil || strings.TrimSpace(content) == "" }, OnPress: func() {
+					project := ""
+					if len(records) > 0 {
+						project = records[0].Project
+					}
+					saveKnowledge(project, title.Get(), content, sourceKeys, func(message string) {
+						if message == "" {
+							saved.Set("已保存为业务知识草稿，等待后续人工确认")
+						} else {
+							saved.Set(message)
+						}
+					})
+				}},
+			}},
+		}})
+	})
 }
 
 func flowItemLabel(record agentflow.Record) string {
@@ -583,7 +817,10 @@ func (p flowPanel) closed(cx *core.Scope) (body, actions core.Node) {
 			children = append(children, flowResultSummary(cx, record)...)
 			children = append(children, flowWritebackLedger(cx, record))
 		}
-		children = append(children, p.openDirButton(), flowStepsSection(cx, files, record))
+		children = append(children,
+			core.View{TestID: "flow-record-tools", Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd}, Children: []core.Node{p.openDirButton()}},
+			flowStepsSection(cx, files, record),
+		)
 		return core.View{TestID: "flow-closed", Style: core.Style{Gap: 12}, Children: children}
 	}), nil
 }
@@ -633,48 +870,109 @@ func flowStepsSection(cx *core.Scope, files *flowFiles, record agentflow.Record)
 	if len(steps) == 0 {
 		return core.View{}
 	}
-	rows := make([]core.Node, 0, len(steps))
-	for _, step := range steps {
-		rows = append(rows, flowStepRow(cx, step, files))
-	}
-	return core.View{TestID: "flow-steps", Style: core.Style{Gap: 8}, Children: append([]core.Node{
-		core.Text{Content: "执行记录", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-		core.Text{Content: "每一步实际发出去的提示词、命令、输出和差异都存在记录目录里，可以离线复盘。", MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-	}, rows...)}
+	return core.View{TestID: "flow-steps", Style: core.Style{Gap: 8}, Children: []core.Node{
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 7}, Children: []core.Node{
+			core.Icon{SVG: lucide.ListChecks(), Label: "任务列表", Style: core.Style{FontSize: 16}, StyleFunc: ui.Colored(colors.Accent)},
+			core.Text{Content: "任务列表", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: fmt.Sprintf("%d 步", len(steps)), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+		}},
+		core.Each(func() []agentflow.Step { return steps }, func(step agentflow.Step) int { return step.Seq }, func(rowCx *core.Scope, step func() agentflow.Step, _ func() int) core.Node {
+			return flowStepRow(rowCx, step, files)
+		}),
+	}}
 }
 
-func flowStepRow(cx *core.Scope, step agentflow.Step, files *flowFiles) core.Node {
+func flowStepRow(cx *core.Scope, current func() agentflow.Step, files *flowFiles) core.Node {
+	open := core.NewSignal(cx, false)
+	id := fmt.Sprintf("flow-step-%d", current().Seq)
+	return core.View{Style: core.Style{MinWidth: core.Pt(0)}, Children: []core.Node{
+		core.Dynamic(func(cx *core.Scope) core.Node { return flowStepListItem(cx, current(), open) }),
+		ui.Dialog{
+			TestID: id + "-dialog",
+			Open:   open.Get,
+			OnOpenChange: func(shown bool, _ base.Reason) {
+				if !shown {
+					open.Set(false)
+				}
+			},
+			TitleFunc: func() string { return fmt.Sprintf("第 %d 步 · %s", current().Seq, current().Label) },
+			DescriptionFunc: func() string {
+				step := current()
+				return fmt.Sprintf("%s · %s", step.StartedAt.Local().Format("2006-01-02 15:04:05"), flowStepStatus(step))
+			},
+			Style: core.Style{Width: core.Pt(720)},
+			Children: []core.Node{ui.ScrollView{TestID: id + "-dialog-scroll", Style: core.Style{MaxHeight: core.Pt(560)}, ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}}, Children: []core.Node{
+				core.Dynamic(func(cx *core.Scope) core.Node { return flowStepDetails(cx, current(), files) }),
+			}}},
+			Footer: []core.Node{
+				ui.Button{Text: "关闭", TestID: id + "-dialog-close", Variant: ui.ButtonGhost, OnPress: func() { open.Set(false) }},
+			},
+		},
+	}}
+}
+
+func flowStepStatus(step agentflow.Step) string {
+	if step.FinishedAt.IsZero() && step.Err == "" {
+		return "进行中"
+	}
+	if step.Err != "" {
+		return "执行异常"
+	}
+	if step.ExitCode != 0 {
+		return fmt.Sprintf("退出码 %d", step.ExitCode)
+	}
+	return "已完成"
+}
+
+func flowStepListItem(cx *core.Scope, step agentflow.Step, open *core.Signal[bool]) core.Node {
 	colors := ui.ColorsOf(cx)
 	running := step.FinishedAt.IsZero() && step.Err == ""
-	status, ink := "完成", ui.Colored(colors.Muted)
+	status, statusColor := flowStepStatus(step), colors.Accent
 	switch {
-	case running:
-		status = "进行中"
 	case step.Err != "":
-		status, ink = "没跑完", ui.Colored(colors.Danger)
+		statusColor = colors.Danger
 	case step.ExitCode != 0:
-		status, ink = fmt.Sprintf("退出码 %d", step.ExitCode), ui.Colored(colors.Warn)
+		statusColor = colors.Warn
+	case running:
+		statusColor = colors.Accent
 	}
-	detail := fmt.Sprintf("%s · %s", step.StartedAt.Local().Format("15:04:05"), status)
+	ink := ui.Colored(statusColor)
+	detail := step.StartedAt.Local().Format("15:04:05")
 	if !running && !step.FinishedAt.Before(step.StartedAt) {
 		detail += " · 用时 " + flowDuration(step.FinishedAt.Sub(step.StartedAt))
 	}
+	changeSummary := "无文件改动"
 	if len(step.Changes) > 0 {
+		changeSummary = fmt.Sprintf("%d 个文件", len(step.Changes))
 		added, deleted := 0, 0
 		for _, change := range step.Changes {
 			added, deleted = added+change.Added, deleted+change.Deleted
 		}
-		detail += fmt.Sprintf(" · 改了 %d 个文件", len(step.Changes))
 		if added >= 0 && deleted >= 0 {
-			detail += fmt.Sprintf("（+%d −%d）", added, deleted)
+			changeSummary += fmt.Sprintf(" · +%d −%d", added, deleted)
 		}
 	}
-	children := []core.Node{
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
-			core.Text{Content: fmt.Sprintf("%d. %s", step.Seq, step.Label), Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-			core.Text{Content: detail, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ink},
+	return core.View{TestID: fmt.Sprintf("flow-step-%d", step.Seq), Role: core.RoleButton, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Padding: core.Symmetric(10, 12), CornerRadius: 9, MinWidth: core.Pt(0), Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: colors.Accent()}}, StyleFunc: func() core.Style {
+		return core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
+	}, OnPress: func(core.PressEvent) { open.Set(true) }, Children: []core.Node{
+		core.View{Style: core.Style{Width: core.Pt(28), Height: core.Pt(28), CornerRadius: 14, FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, StyleFunc: func() core.Style {
+			return core.Style{Background: ui.Alpha(statusColor(), 0.12)}
+		}, Children: []core.Node{core.Text{Content: fmt.Sprint(step.Seq), Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ink}}},
+		core.View{Style: core.Style{Gap: 3, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+			core.Text{Content: step.Label, MaxLines: 1, Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: detail + " · " + changeSummary, MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 		}},
-	}
+		core.View{Style: core.Style{Padding: core.Symmetric(3, 7), CornerRadius: 10, FlexShrink: 0}, StyleFunc: func() core.Style {
+			return core.Style{Background: ui.Alpha(statusColor(), 0.10)}
+		}, Children: []core.Node{core.Text{Content: status, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Medium}), StyleFunc: ink}}},
+		core.Icon{SVG: lucide.ChevronRight(), Label: "查看步骤详情", Style: core.Style{FontSize: 16, FlexShrink: 0}, StyleFunc: ui.Colored(colors.Muted)},
+	}}
+}
+
+func flowStepDetails(cx *core.Scope, step agentflow.Step, files *flowFiles) core.Node {
+	colors := ui.ColorsOf(cx)
+	running := step.FinishedAt.IsZero() && step.Err == ""
+	children := []core.Node{}
 	if step.Err != "" {
 		children = append(children, core.Text{Content: step.Err, Selectable: core.SelectableOn, MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Danger)})
 	}
@@ -688,11 +986,7 @@ func flowStepRow(cx *core.Scope, step agentflow.Step, files *flowFiles) core.Nod
 	if !running {
 		children = append(children, flowStepFiles(cx, files, step))
 	}
-	return core.View{TestID: fmt.Sprintf("flow-step-%d", step.Seq), Style: core.Style{Gap: 6, Padding: core.Symmetric(6, 8), CornerRadius: 8},
-		StyleFunc: func() core.Style {
-			return core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
-		},
-		Children: children}
+	return core.View{TestID: fmt.Sprintf("flow-step-%d-details", step.Seq), Style: core.Style{Gap: 10}, Children: children}
 }
 
 // flowChangeList 把改动清单写成一行：状态 + 路径。
@@ -732,7 +1026,7 @@ func flowStepFiles(cx *core.Scope, files *flowFiles, step agentflow.Step) core.N
 	if step.PatchFile != "" {
 		children = append(children, files.node(cx, step.PatchFile, "差异"))
 	}
-	return core.View{TestID: fmt.Sprintf("flow-step-%d-files", step.Seq), Style: core.Style{Gap: 4}, Children: children}
+	return core.View{TestID: fmt.Sprintf("flow-step-%d-files", step.Seq), Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, Wrap: core.Wrap}, Children: children}
 }
 
 // flowFiles 是面板里「看某个记录文件」的状态：哪些展开着、内容是什么。地图

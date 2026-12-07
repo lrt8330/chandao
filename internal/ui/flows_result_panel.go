@@ -268,14 +268,24 @@ func flowWritebackLedger(cx *core.Scope, record agentflow.Record) core.Node {
 		if kind == "" {
 			kind = entry.Kind
 		}
-		line := fmt.Sprintf("%s · %s · %s", entry.At.Local().Format("15:04:05"), kind, entry.Summary)
+		state, tone := "已完成", colors.Accent
 		ink := ui.Colored(colors.Text)
 		if entry.Err != "" {
-			line += "　没成：" + entry.Err
+			state, tone = "失败", colors.Danger
 			ink = ui.Colored(colors.Danger)
 		}
-		children = append(children, core.Text{TestID: fmt.Sprintf("flow-writeback-%d", index), Content: line, Selectable: core.SelectableOn, MaxLines: 3,
-			Style: ui.TypeCaption, StyleFunc: ink})
+		children = append(children, core.View{TestID: fmt.Sprintf("flow-writeback-%d", index), Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap, Padding: core.Symmetric(6, 8), CornerRadius: 7}, StyleFunc: func() core.Style {
+			return core.Style{Background: colors.Inset()}
+		}, Children: []core.Node{
+			core.Text{Content: entry.At.Local().Format("15:04:05"), Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FlexShrink: 0}), StyleFunc: ui.Colored(colors.Muted)},
+			core.View{Style: core.Style{Width: core.Pt(6), Height: core.Pt(6), CornerRadius: 3, FlexShrink: 0}, StyleFunc: func() core.Style { return core.Style{Background: tone()} }},
+			core.Text{Content: kind, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Medium, FlexShrink: 0}), StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: entry.Summary, Selectable: core.SelectableOn, MaxLines: 2, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ink},
+			core.Text{Content: state, Style: ui.TypeCaption, StyleFunc: ui.Colored(tone)},
+			core.Show{When: func() bool { return entry.Err != "" }, Then: func(*core.Scope) core.Node {
+				return core.Text{Content: entry.Err, MaxLines: 2, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Danger)}
+			}},
+		}})
 	}
 	return core.View{TestID: "flow-writeback-ledger", Style: core.Style{Gap: 4}, Children: children}
 }

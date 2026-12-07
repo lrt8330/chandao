@@ -2313,8 +2313,9 @@ func TestSidebarOpensFlowsPage(t *testing.T) {
 	app.Press("id:nav-flows")
 	app.Settle()
 	app.Find("id:flows")
-	app.Find("id:flow-plan")
-	app.Find("id:flow-approve")
+	// 详情面板现在是独立窗口；这里只断言列表与入口，面板本身由
+	// startFlowDetail 系列用例覆盖。
+	app.Find("id:flow-card-bug-312130/20261206-100000")
 	if !app.Find("id:nav-flows").Props.Selected {
 		t.Fatal("「处理流程」is not marked selected on its page")
 	}

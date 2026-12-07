@@ -10,6 +10,7 @@ import (
 	"chandao/zentaotray/internal/infrastructure/gitrepo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/ui"
 )
 
 // startPage 在工作台同款的窗口里单独渲染一页正文，页面靠 FlexGrow 填满。
@@ -50,6 +51,22 @@ func startFlows(t *testing.T, readOnly bool, handlers FlowHandlers, records ...a
 	return startPage(t, func(cx *core.Scope) core.Node { return flowsBody(cx, props, nil) })
 }
 
+// startFlowDetail 单独渲染一条流程的详情面板。详情现在是独立窗口，面板测试
+// 不需要经过列表点击，直接把 flowPanelFor 的结果挂进同款窗口即可。
+func startFlowDetail(t *testing.T, readOnly bool, handlers FlowHandlers, record agentflow.Record) *nsgotest.App {
+	t.Helper()
+	data := WorkbenchData{Connected: true, ReadOnly: readOnly, Flows: []agentflow.Record{record}}
+	props := WorkbenchProps{Data: data, DataFunc: func() WorkbenchData { return data }, Flow: handlers}
+	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		body, actions := flowPanelFor(cx, props, nil, func() agentflow.Record { return record })
+		children := []core.Node{ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14}, Children: []core.Node{body}}}
+		if actions != nil {
+			children = append(children, actions)
+		}
+		return core.View{TestID: "flow-detail", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), Gap: 12}, Children: children}
+	}, append(workbenchTestOptions(), nsgotest.Size(900, 780))...)
+}
+
 func TestFlowsPageEmptyState(t *testing.T) {
 	app := startFlows(t, false, FlowHandlers{})
 	app.Find("id:flows-empty")
@@ -68,7 +85,7 @@ func TestFlowsPagePlanPanelApprovesWithHumanEdits(t *testing.T) {
 	})
 	var approved agentflow.Plan
 	var approveKey string
-	app := startFlows(t, false, FlowHandlers{
+	app := startFlowDetail(t, false, FlowHandlers{
 		Approve: func(key string, plan agentflow.Plan, done func(string)) { approved, approveKey = plan, key; done("") },
 	}, record)
 
@@ -111,7 +128,7 @@ func TestFlowsPagePlanPanelApprovesWithHumanEdits(t *testing.T) {
 // 驳回只改本地记录：不带批准，理由留空时写「人工驳回」。
 func TestFlowsPagePlanPanelRejectsWithoutApproving(t *testing.T) {
 	var approved, rejected, reason string
-	app := startFlows(t, false, FlowHandlers{
+	app := startFlowDetail(t, false, FlowHandlers{
 		Approve: func(string, agentflow.Plan, func(string)) { approved = "yes" },
 		Reject:  func(key, text string, done func(string)) { rejected, reason = key, text; done("") },
 	}, flowRecord(agentflow.StagePlanReview, nil))
@@ -129,7 +146,7 @@ func TestFlowsPagePlanPanelRejectsWithoutApproving(t *testing.T) {
 // 带意见重查：意见原样交给运行时。
 func TestFlowsPagePlanPanelReinvestigatesWithFeedback(t *testing.T) {
 	var gotKey, gotFeedback string
-	app := startFlows(t, false, FlowHandlers{
+	app := startFlowDetail(t, false, FlowHandlers{
 		Reinvestigate: func(key, feedback string, done func(string)) { gotKey, gotFeedback = key, feedback; done("") },
 	}, flowRecord(agentflow.StagePlanReview, nil))
 
@@ -158,7 +175,7 @@ func TestFlowsPageResultPanelShowsWarningsAndAccepts(t *testing.T) {
 		}
 	})
 	var accepted string
-	app := startFlows(t, false, FlowHandlers{Accept: func(key string, done func(string)) { accepted = key; done("") }}, record)
+	app := startFlowDetail(t, false, FlowHandlers{Accept: func(key string, done func(string)) { accepted = key; done("") }}, record)
 
 	app.Find("id:flow-result")
 	app.Find("id:flow-result-verify-failed")
@@ -183,7 +200,7 @@ func TestFlowsPageWritebackComment(t *testing.T) {
 		record.Steps = []agentflow.Step{{Seq: 2, Name: "execute", Outcome: agentflow.Outcome{Done: "- src/login.go:8 判空", Verified: "- go test 通过"}}}
 	})
 	var gotKey, gotComment string
-	app := startFlows(t, false, FlowHandlers{Comment: func(key, comment string, done func(string)) { gotKey, gotComment = key, comment; done("") }}, record)
+	app := startFlowDetail(t, false, FlowHandlers{Comment: func(key, comment string, done func(string)) { gotKey, gotComment = key, comment; done("") }}, record)
 
 	app.Find("id:flow-writeback")
 	app.Press("id:flow-writeback-comment-submit")
@@ -197,7 +214,7 @@ func TestFlowsPageWritebackComment(t *testing.T) {
 		}
 	}
 
-	app = startFlows(t, true, FlowHandlers{}, record)
+	app = startFlowDetail(t, true, FlowHandlers{}, record)
 	app.Find("id:item-readonly")
 	if !app.Find("id:flow-writeback-status").Props.Disabled || !app.Find("id:flow-writeback-comment-submit").Props.Disabled {
 		t.Fatal("read-only mode must not offer write-back actions")
@@ -210,7 +227,7 @@ func TestFlowsPageBusyPanelStops(t *testing.T) {
 		record.Pending = &agentflow.Step{Seq: 2, Name: "execute", Label: "执行", StartedAt: time.Now()}
 	})
 	var stopped string
-	app := startFlows(t, false, FlowHandlers{Stop: func(key string) { stopped = key }}, record)
+	app := startFlowDetail(t, false, FlowHandlers{Stop: func(key string) { stopped = key }}, record)
 	app.Find("id:flow-busy")
 	app.Press("id:flow-stop")
 	app.Settle()
@@ -225,12 +242,40 @@ func TestFlowsPageShowsStageRailAndRecoveryState(t *testing.T) {
 		record.AutoRecoveryState = agentflow.AutoRecoveryStateRecovered
 		record.Pending = &agentflow.Step{Seq: 2, Name: "execute", Label: "执行", StartedAt: time.Now()}
 	})
-	app := startFlows(t, false, FlowHandlers{}, record)
+	app := startFlowDetail(t, false, FlowHandlers{}, record)
 	app.Find("id:flow-stage-rail")
 	app.Find("id:flow-stage-0")
 	app.Find("id:flow-stage-5")
 	app.Find("id:flow-auto-recovery")
 	app.Find("text:已自动恢复 1 次")
+}
+
+// 首屏的状态指标与队列排序把人工决策优先呈现，刷新时同一优先级仍按最近活动排序。
+func TestFlowsPageOverviewAndQueuePrioritizeHumanWork(t *testing.T) {
+	old := flowRecord(agentflow.StageExecuting, func(record *agentflow.Record) {
+		record.ID = "old"
+		record.UpdatedAt = time.Now().Add(-time.Hour)
+	})
+	waiting := flowRecord(agentflow.StageResultReview, func(record *agentflow.Record) {
+		record.ID = "waiting"
+		record.Title = "需要确认的结果"
+		record.UpdatedAt = time.Now().Add(-10 * time.Minute)
+	})
+	newer := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) {
+		record.ID = "newer"
+		record.Title = "需要确认的方案"
+		record.UpdatedAt = time.Now()
+	})
+	app := startFlows(t, false, FlowHandlers{}, old, waiting, newer)
+	for _, id := range []string{"flow-overview", "flow-metric-total", "flow-metric-waiting", "flow-metric-active", "flow-metric-finished", "flow-list-head"} {
+		app.Find("id:" + id)
+	}
+	// DOM order is the user-visible queue order; the newest waiting item comes first.
+	first := app.Find("id:flow-card-" + newer.Key())
+	second := app.Find("id:flow-card-" + waiting.Key())
+	if first.Frame.Origin.Y >= second.Frame.Origin.Y {
+		t.Fatalf("newest waiting flow should be first: newer y=%g, waiting y=%g", first.Frame.Origin.Y, second.Frame.Origin.Y)
+	}
 }
 
 // 执行失败：重试带上意见；验证没跑完时只给「重新验证」。
@@ -239,7 +284,7 @@ func TestFlowsPageFailedPanel(t *testing.T) {
 		record.Error, record.FailedAt = "执行失败：CLI 超时", agentflow.FailedAtExecute
 	})
 	var gotKey, gotFeedback string
-	app := startFlows(t, false, FlowHandlers{Execute: func(key, feedback string, done func(string)) { gotKey, gotFeedback = key, feedback; done("") }}, record)
+	app := startFlowDetail(t, false, FlowHandlers{Execute: func(key, feedback string, done func(string)) { gotKey, gotFeedback = key, feedback; done("") }}, record)
 	app.Find("id:flow-failed-reason")
 	app.Type("id:flow-retry-feedback", "上次超时了")
 	app.Press("id:flow-retry")
@@ -248,7 +293,7 @@ func TestFlowsPageFailedPanel(t *testing.T) {
 		t.Fatalf("retry = %q %q", gotKey, gotFeedback)
 	}
 
-	app = startFlows(t, false, FlowHandlers{}, flowRecord(agentflow.StageExecFailed, func(record *agentflow.Record) {
+	app = startFlowDetail(t, false, FlowHandlers{}, flowRecord(agentflow.StageExecFailed, func(record *agentflow.Record) {
 		record.FailedAt = agentflow.FailedAtVerify
 	}))
 	app.Find("text:重新验证")
@@ -263,7 +308,7 @@ func TestFlowsPageBaselineFailed(t *testing.T) {
 		record.BaselineVerify = &agentflow.RunResult{ExitCode: 1, Output: "FAIL\tdemo", DurationSeconds: 5}
 	})
 	var continued, abandoned string
-	app := startFlows(t, false, FlowHandlers{
+	app := startFlowDetail(t, false, FlowHandlers{
 		Continue: func(key string, done func(string)) { continued = key; done("") },
 		Abandon:  func(key, _ string, done func(string)) { abandoned = key; done("") },
 	}, record)
@@ -281,7 +326,7 @@ func TestFlowsPageBaselineFailed(t *testing.T) {
 func TestFlowsPageActionsStayPinnedBelowTheScrollArea(t *testing.T) {
 	long := strings.Repeat("现状写得很长，一行一行往下排，正文比面板高出很多。\n\n", 150)
 	record := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) { record.Report.Sections["现状"] = long })
-	app := startFlows(t, false, FlowHandlers{}, record)
+	app := startFlowDetail(t, false, FlowHandlers{}, record)
 
 	body, scroll := app.Find("id:flow-plan"), scrollArea(app.Find("id:flow-plan"))
 	if scroll == nil {
@@ -326,7 +371,7 @@ func TestFlowsPageEveryOpenStageHasAPinnedActionBar(t *testing.T) {
 		{agentflow.StageAbandoned, ""},
 	}
 	for _, tc := range cases {
-		app := startFlows(t, false, FlowHandlers{}, flowRecord(tc.stage, nil))
+		app := startFlowDetail(t, false, FlowHandlers{}, flowRecord(tc.stage, nil))
 		for _, bar := range []string{busy, plan, baseline, failed, result, writeback} {
 			if got, want := app.Exists("id:"+bar), bar == tc.bar; got != want {
 				t.Errorf("%s: %s exists = %v, want %v", tc.stage, bar, got, want)
@@ -356,7 +401,7 @@ func TestFlowsPageEveryOpenStageHasAPinnedActionBar(t *testing.T) {
 // 没成的原因显示在操作栏里，不跟着正文滚动；没有要说的就不画空框。
 func TestFlowsPageFailureReasonShowsInTheActionBar(t *testing.T) {
 	busy := true
-	app := startFlows(t, false, FlowHandlers{
+	app := startFlowDetail(t, false, FlowHandlers{
 		Approve: func(key string, plan agentflow.Plan, done func(string)) {
 			if busy {
 				done("运行时正忙，稍后再试")
@@ -392,10 +437,16 @@ func TestFlowsPageKeepsDetailScrollWhenDataRefreshes(t *testing.T) {
 	record := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) { record.Report.Sections["现状"] = long })
 
 	var data *core.Signal[WorkbenchData]
-	app := startPage(t, func(cx *core.Scope) core.Node {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Flows: []agentflow.Record{record}}, nil)
-		return flowsBody(cx, WorkbenchProps{DataFunc: data.Get, Flow: FlowHandlers{}}, nil)
-	})
+		props := WorkbenchProps{DataFunc: data.Get, Flow: FlowHandlers{}}
+		body, actions := flowPanelFor(cx, props, nil, func() agentflow.Record { return data.Get().Flows[0] })
+		children := []core.Node{ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14}, Children: []core.Node{body}}}
+		if actions != nil {
+			children = append(children, actions)
+		}
+		return core.View{TestID: "flow-detail", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), Gap: 12}, Children: children}
+	}, append(workbenchTestOptions(), nsgotest.Size(900, 780))...)
 	app.Find("id:flow-detail")
 	before := app.Find("id:flow-head").Bounds().Origin.Y
 	app.Scroll("id:flow-detail-scroll", 400)

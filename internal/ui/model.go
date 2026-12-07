@@ -135,6 +135,9 @@ type FlowHandlers struct {
 	Comment func(key, comment string, done func(errorMessage string))
 	// Finish 结束流程并归档。
 	Finish func(key string, done func(errorMessage string))
+	// Analyze 对选中的多条流程做只读归纳，返回业务共性、风险和下一步建议。
+	Analyze       func(keys []string, done func(result, errorMessage string))
+	SaveKnowledge func(project, title, content string, sourceKeys []string, done func(errorMessage string))
 	// Timeline 读一条流程的事件流；File 读记录目录里的一个文件（差异、输出、
 	// 提示词、验证结果）。
 	Timeline func(key string, done func(events []agentflow.Event, errorMessage string))

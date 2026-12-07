@@ -115,6 +115,8 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 					Timeline:      runtime.flowTimeline,
 					File:          runtime.flowFile,
 					OpenDir:       runtime.openFlowDir,
+					Projects:      runtime.flowProjects,
+					SaveProjects:  runtime.saveFlowProjects,
 				},
 				OnAutoStart:              runtime.updateAutoStart,
 				OnImportAgentResult:      runtime.importAgentResult,

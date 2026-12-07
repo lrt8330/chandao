@@ -186,6 +186,11 @@ func lookupMapping(root, project string) (string, bool, error) {
 	return "", false, nil
 }
 
+// DirName 把禅道项目名转成文件系统安全的目录名，供调用方建目录时复用。
+func DirName(project string) string {
+	return sanitizeDirName(project)
+}
+
 // validProjectDir 智能判断：root 下与项目名匹配的目录；大小写不敏感。
 func validProjectDir(root, project string) (string, error) {
 	want := sanitizeDirName(project)

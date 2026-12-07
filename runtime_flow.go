@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
 	"chandao/zentaotray/internal/infrastructure/agentcli"
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
@@ -537,6 +539,121 @@ func (r *workbenchRuntime) flowProjectConfig(project string) (agentflow.Config, 
 	}
 	config, err := agentflow.LoadConfig(projectDir)
 	return config, projectDir, err
+}
+
+// flowProjects 读项目根路径下各项目目录的处理配置，供设置页的「项目处理
+// 配置」表回显。读取是宽松的：缺字段也列出来，让人能在界面上补齐。
+func (r *workbenchRuntime) flowProjects() []application.FlowProjectConfig {
+	root := strings.TrimSpace(r.data.Get().Agent.ProjectsDir)
+	if root == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var list []application.FlowProjectConfig
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == "_template" {
+			continue
+		}
+		path := filepath.Join(root, entry.Name(), agentflow.ConfigFileName)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		item := application.FlowProjectConfig{Name: entry.Name()}
+		var raw struct {
+			Repo   string `json:"repo"`
+			Verify string `json:"verify"`
+		}
+		if json.Unmarshal(data, &raw) == nil {
+			item.Repo, item.Verify = raw.Repo, raw.Verify
+		}
+		list = append(list, item)
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
+	return list
+}
+
+// saveFlowProjects 把「项目处理配置」表写回各项目目录：建目录、写处理配置
+// （保留手填的 timeout、protectedPaths 等字段），缺 项目说明.md 时放一份
+// 模板。表格里删掉的项目只删处理配置，目录和说明留给用户自己处理。
+func (r *workbenchRuntime) saveFlowProjects(list []application.FlowProjectConfig) string {
+	root := strings.TrimSpace(r.data.Get().Agent.ProjectsDir)
+	if root == "" {
+		return "请先填写项目根路径"
+	}
+	keep := make(map[string]bool, len(list))
+	for _, item := range list {
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			continue
+		}
+		repo := strings.TrimSpace(item.Repo)
+		verify := strings.TrimSpace(item.Verify)
+		if repo == "" || verify == "" {
+			return "项目「" + name + "」要同时填代码目录和验证命令"
+		}
+		dirName := agentdispatch.DirName(name)
+		if dirName == "" {
+			return "项目名「" + name + "」不能用作目录名"
+		}
+		dir := filepath.Join(root, dirName)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return "创建项目目录失败：" + err.Error()
+		}
+		keep[dirName] = true
+		if err := writeFlowProjectConfig(dir, repo, verify); err != nil {
+			return "写处理配置失败：" + err.Error()
+		}
+		if err := ensureProjectBrief(dir, name, repo, verify); err != nil {
+			return "写项目说明失败：" + err.Error()
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return ""
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || keep[entry.Name()] || entry.Name() == "_template" {
+			continue
+		}
+		_ = os.Remove(filepath.Join(root, entry.Name(), agentflow.ConfigFileName))
+	}
+	return ""
+}
+
+// writeFlowProjectConfig 更新处理配置里的 repo/verify，其余字段原样保留。
+func writeFlowProjectConfig(dir, repo, verify string) error {
+	path := filepath.Join(dir, agentflow.ConfigFileName)
+	fields := map[string]any{}
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &fields)
+	}
+	fields["repo"] = repo
+	fields["verify"] = verify
+	data, err := json.MarshalIndent(fields, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+// ensureProjectBrief 在项目目录里没有 项目说明.md 时放一份带占位符的模板。
+func ensureProjectBrief(dir, name, repo, verify string) error {
+	path := filepath.Join(dir, agentdispatch.ProjectBriefFile)
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	text := "# 项目说明：" + name + "\n\n" +
+		"> 供桌面智能体在处理本项目禅道事项前了解项目背景，每次调用都会带上。\n\n" +
+		"## 项目是什么\n\n- 一句话目标：\n- 服务对象 / 使用方：\n\n" +
+		"## 仓库与运行位置\n\n- 本地仓库路径：`" + repo + "`\n- 分支策略（默认分支、功能分支命名）：\n\n" +
+		"## 技术栈\n\n- 语言与框架：\n- 关键依赖：\n- 数据库 / 中间件：\n\n" +
+		"## 构建与验证命令（智能体必须遵守）\n\n```sh\n" + verify + "\n```\n\n" +
+		"## 注意事项\n\n- 不允许触碰的文件 / 模块：\n- 需要人工确认的操作（如改库、改配置）：\n"
+	return os.WriteFile(path, []byte(text), 0o644)
 }
 
 // flowAction 是界面上对一条流程能做的一个动作。advance 为 true 表示会调 CLI

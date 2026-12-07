@@ -2246,11 +2246,11 @@ func TestSettingsCLIHintsFollowTheSelectedClient(t *testing.T) {
 	app.Press("id:open-settings")
 	app.Settle()
 
-	// 默认选中 ZCode：没有安装登录说明，只有填写提示。
-	if app.Exists("id:cli-setup-hint") {
-		t.Fatal("ZCode needs no setup note")
+	// 默认选中 ZCode：说明 CLI 在哪、缺 provider 配置怎么办，并提示模型不能指定。
+	if setup := app.Find("id:cli-setup-hint").Text; !strings.Contains(setup, "zcode.exe") || !strings.Contains(setup, "zcode-builtin.json") {
+		t.Fatalf("ZCode setup = %q", setup)
 	}
-	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "模型如 provider/model") {
+	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "不支持指定模型") {
 		t.Fatalf("ZCode hints = %q", hints)
 	}
 
@@ -2324,5 +2324,43 @@ func TestSidebarOpensFlowsPage(t *testing.T) {
 	// 没人点批准之前，运行时不会收到任何动作。
 	if approved != "" {
 		t.Fatal("the flow advanced without a click")
+	}
+}
+
+// 设置页的「项目处理配置」表：按现有配置回显、能加行、保存时把表格交回去。
+func TestSettingsFlowProjectsTable(t *testing.T) {
+	var saved []application.FlowProjectConfig
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{
+			Connected: true, PollSeconds: 60,
+			Agent: application.AgentSettings{ProjectsDir: `E:/work`},
+		},
+		Flow: FlowHandlers{
+			Projects: func() []application.FlowProjectConfig {
+				return []application.FlowProjectConfig{{Name: "演示项目", Repo: "E:/code", Verify: "go test ./..."}}
+			},
+			SaveProjects: func(list []application.FlowProjectConfig) string {
+				saved = list
+				return ""
+			},
+		},
+	})
+	app.Press("id:open-settings")
+	app.Settle()
+
+	if !app.Exists("id:flow-row-flow-row-0") {
+		t.Fatal("现有项目没有回显成一行")
+	}
+	app.Press("id:flow-add")
+	app.Settle()
+	if !app.Exists("id:flow-row-flow-row-1") {
+		t.Fatal("点「添加项目」后没有新增一行")
+	}
+
+	app.Press("id:save-settings")
+	app.Settle()
+	// 新增的那行没填项目名，保存时跳过。
+	if len(saved) != 1 || saved[0].Name != "演示项目" || saved[0].Repo != "E:/code" || saved[0].Verify != "go test ./..." {
+		t.Fatalf("保存的项目处理配置 = %#v", saved)
 	}
 }

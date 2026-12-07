@@ -164,6 +164,15 @@ func (c CLISettings) Normalized() CLISettings {
 	return c
 }
 
+// FlowProjectConfig 是设置页「项目处理配置」表的一行：项目名、代码目录、
+// 验证命令。保存时写进项目根路径下 <项目名>/处理配置.json，处理流程从这里
+// 读；表格只是这份文件的编辑器，不另存状态。
+type FlowProjectConfig struct {
+	Name   string
+	Repo   string
+	Verify string
+}
+
 // SidebarSettings 是左侧导航栏的个性化设置。Projects 是用户在「选择显示的
 // 项目」面板里标识、要直接显示在导航栏「项目」分组里的项目；空表示还没
 // 标识过，导航栏只给出选择入口。

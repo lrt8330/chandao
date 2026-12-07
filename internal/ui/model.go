@@ -141,6 +141,10 @@ type FlowHandlers struct {
 	File     func(key, rel string, done func(content, errorMessage string))
 	// OpenDir 在资源管理器里打开记录目录。
 	OpenDir func(key string)
+	// Projects 读项目根路径下各项目的处理配置，供设置页「项目处理配置」表
+	// 回显；SaveProjects 把表格写回各项目目录，返回错误文案（成功为空）。
+	Projects     func() []application.FlowProjectConfig
+	SaveProjects func([]application.FlowProjectConfig) string
 }
 
 // WorkbenchProps connects the workbench to application and platform actions.

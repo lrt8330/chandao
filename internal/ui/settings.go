@@ -140,6 +140,52 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			TimeoutMinutes: minutes,
 		}
 	}
+	// 项目处理配置：每行三个输入（项目名、代码目录、验证命令），保存时写回
+	// 项目根路径下 <项目名>/处理配置.json。表格只是那份文件的编辑器，不另存
+	// 状态；行用序号做 key，输入时不会重建输入框。
+	type flowRowSignal struct {
+		name, repo, verify *core.Signal[string]
+	}
+	flowRows := map[string]*flowRowSignal{}
+	flowOrder := core.NewSignalFunc(cx, []string{}, nil)
+	nextFlowRow := 0
+	addFlowRow := func(name, repo, verify string) {
+		key := "flow-row-" + strconv.Itoa(nextFlowRow)
+		nextFlowRow++
+		flowRows[key] = &flowRowSignal{
+			name:   core.NewSignal(cx, name),
+			repo:   core.NewSignal(cx, repo),
+			verify: core.NewSignal(cx, verify),
+		}
+		flowOrder.Set(append(append([]string{}, flowOrder.Get()...), key))
+	}
+	removeFlowRow := func(key string) {
+		next := make([]string, 0, len(flowOrder.Get()))
+		for _, k := range flowOrder.Get() {
+			if k != key {
+				next = append(next, k)
+			}
+		}
+		flowOrder.Set(next)
+		delete(flowRows, key)
+	}
+	draftFlowProjects := func() []application.FlowProjectConfig {
+		var list []application.FlowProjectConfig
+		for _, key := range flowOrder.Get() {
+			row, ok := flowRows[key]
+			if !ok {
+				continue
+			}
+			if name := strings.TrimSpace(row.name.Get()); name != "" {
+				list = append(list, application.FlowProjectConfig{
+					Name:   name,
+					Repo:   strings.TrimSpace(row.repo.Get()),
+					Verify: strings.TrimSpace(row.verify.Get()),
+				})
+			}
+		}
+		return list
+	}
 	close := func() { open.Set(false) }
 	save := func() {
 		seconds, err := strconv.Atoi(strings.TrimSpace(pollText.Get()))
@@ -205,6 +251,13 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					TimeoutMinutes: timeoutMinutes,
 					ProjectPaths:   projectPaths,
 				})
+			}
+			// 项目处理配置写的是项目目录里的文件，失败时留在对话框里让人改。
+			if props.Flow.SaveProjects != nil {
+				if message := props.Flow.SaveProjects(draftFlowProjects()); message != "" {
+					validationError.Set(message)
+					return
+				}
 			}
 			close()
 		}
@@ -307,6 +360,17 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		pendingPaths = map[string]string{}
 		newProjectName.Set("")
 		newProjectPath.Set("")
+		// 项目处理配置：按项目目录里现有的 处理配置.json 回显。
+		for key := range flowRows {
+			delete(flowRows, key)
+		}
+		flowOrder.Set([]string{})
+		nextFlowRow = 0
+		if props.Flow.Projects != nil {
+			for _, config := range props.Flow.Projects() {
+				addFlowRow(config.Name, config.Repo, config.Verify)
+			}
+		}
 		validationError.Set("")
 		popupError.Set("")
 		readOnlyError.Set("")
@@ -567,7 +631,39 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 						core.Text{Content: "打开后，事项详情里可以「生成方案」：先只读梳理、由你批准方案，再让智能体命令行版本在本地代码里改，验证结果由你确认，写不写回禅道也由你决定。不会自动处理任何待办，只提醒。", MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 						// 每个项目的代码目录与验证命令在项目目录的 处理配置.json 里；项目
 						// 说明每次调用都带，业务细节拆到 业务/ 里按需读。
-						core.Text{Content: "每个项目要在它的项目目录里放一份 处理配置.json（代码目录 repo、验证命令 verify 必填），项目目录按上面的「项目根路径」找，对照表或同名目录都行。同目录的 项目说明.md 每次调用都带；业务细节可以按主题拆到 业务/ 子目录，工具只列索引、CLI 按需读。", MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{Content: "下面为每个项目填代码目录和验证命令：保存时写进项目根路径下「项目名/处理配置.json」，缺 项目说明.md 时放一份模板。项目说明每次调用都带；业务细节可以按主题拆到 业务/ 子目录，工具只列索引、CLI 按需读。", MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Dynamic(func(cx *core.Scope) core.Node {
+							colors := ui.ColorsOf(cx)
+							order := flowOrder.Get()
+							rows := make([]core.Node, 0, len(order)+1)
+							for _, key := range order {
+								row, ok := flowRows[key]
+								if !ok {
+									continue
+								}
+								rowKey := key
+								rows = append(rows, core.View{
+									TestID: "flow-row-" + rowKey,
+									Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+									Children: []core.Node{
+										ui.Input{TestID: "flow-name-" + rowKey, Placeholder: "禅道项目名", Value: row.name.Get, OnChange: row.name.Set,
+											Style: core.Style{Width: core.Pt(120), FlexShrink: 0}},
+										ui.Input{TestID: "flow-repo-" + rowKey, Placeholder: "代码目录", Value: row.repo.Get, OnChange: row.repo.Set,
+											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+										ui.Input{TestID: "flow-verify-" + rowKey, Placeholder: "验证命令", Value: row.verify.Get, OnChange: row.verify.Set,
+											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+										ui.Button{Text: "删除", TestID: "flow-remove-" + rowKey, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+											OnPress: func() { removeFlowRow(rowKey) }},
+									},
+								})
+							}
+							if len(rows) == 0 {
+								rows = append(rows, core.Text{Content: "还没有项目处理配置；点下面的「添加项目」新增一行。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
+							}
+							rows = append(rows, ui.Button{Text: "添加项目", TestID: "flow-add", Variant: ui.ButtonOutline, Size: ui.SizeSmall,
+								OnPress: func() { addFlowRow("", "", "") }})
+							return core.View{TestID: "flow-projects", Style: core.Style{Gap: 6}, Children: rows}
+						}),
 						ui.Tabs[string]{
 							Label: "CLI", Value: cliClient.Get, OnChange: cliClient.Set,
 							Options: []ui.Option[string]{

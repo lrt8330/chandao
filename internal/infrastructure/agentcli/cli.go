@@ -84,10 +84,14 @@ func Specs() []Spec {
 		international,
 		{
 			Kind: KindZCode, Label: "ZCode CLI", Executable: "zcode",
-			// ZCode CLI 用 --effort 控制推理强度，没有 --thinking/--context。
-			Args:         []string{"-p", "{prompt}", "--model", "{model}", "--effort", "{thinking}"},
-			ModelHint:    "模型如 provider/model，留空用 CLI 默认",
-			ThinkingHint: "思考级别如 low / medium / high / xhigh / max，留空用 CLI 默认",
+			// ZCode 0.18.x 的 -p 模式没有 --model / --effort（实测报
+			// "Unknown option '--effort'"），模型与推理强度只能在 ZCode 里切换，
+			// 所以这里只拼 -p；填了模型也不会传参。
+			Args: []string{"-p", "{prompt}"},
+			// 用户最容易踩的两个坑：路径写成别的目录、缺内置 provider 配置。
+			Setup:        "命令是 zcode，随 ZCode 桌面版安装，通常在 %USERPROFILE%\\.zcode\\bin\\zcode.exe；首次使用先在 ZCode 里登录。若报「无法定位 ZCode Built-in Provider Config」，把 ZCode 安装目录下 resources\\config\\provider\\zcode-builtin.json 复制到 %USERPROFILE%\\AppData\\config\\provider\\。",
+			ModelHint:    "ZCode 的 -p 模式不支持指定模型，留空；要换模型在 ZCode 里切换",
+			ThinkingHint: "ZCode 不支持思考级别参数，留空",
 			ContextHint:  "ZCode CLI 不支持上下文参数，留空",
 			// 只读用 --mode build：无界面（-p）模式下没有审批通道，改文件的工具
 			// 和会改动东西的命令一律被 CLI 自己拒绝（实测 sed -i、git commit、
@@ -323,6 +327,11 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	if workdir != "" {
 		cmd.Dir = workdir
 	}
+	// 后台跑：不弹控制台窗口。CLI 自己 fork 的子进程（插件宿主、MCP 服务）
+	// 若继承了标准输出，Wait 会一直等到它们退出——给一个兜底等待，管道关掉
+	// 就返回，别让整条流程挂在已完成的调用上。
+	hideWindow(cmd)
+	cmd.WaitDelay = 5 * time.Second
 	if len(spec.Env) > 0 {
 		// 追加在后面：启动时同名的环境变量保留最后一个，以 Spec 为准。
 		cmd.Env = append(cmd.Environ(), spec.Env...)

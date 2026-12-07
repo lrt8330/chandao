@@ -756,3 +756,77 @@ func TestFlowHelpers(t *testing.T) {
 		t.Errorf("plan notice = %q %q", notice, body)
 	}
 }
+
+// 设置页的「项目处理配置」表读写：回显现有配置、保存时建目录写文件、缺说明
+// 时放模板、表格里删掉的项目只删配置不删目录，手填字段原样保留。
+func TestFlowProjectsRoundTrip(t *testing.T) {
+	fx := newFlowFixture(t)
+	// 原有配置里加一个手填字段，保存后必须还在。
+	configPath := filepath.Join(fx.root, flowProject, agentflow.ConfigFileName)
+	body, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["protectedPaths"] = []string{".git"}
+	if data, err := json.Marshal(fields); err != nil {
+		t.Fatal(err)
+	} else if err := os.WriteFile(configPath, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	list := fx.runtime.flowProjects()
+	if len(list) != 1 || list[0].Name != flowProject || list[0].Repo != fx.repo || list[0].Verify != "go test ./..." {
+		t.Fatalf("flowProjects = %#v", list)
+	}
+
+	message := fx.runtime.saveFlowProjects([]application.FlowProjectConfig{
+		{Name: flowProject, Repo: fx.repo, Verify: "go build ./..."},
+		{Name: "新项目", Repo: "E:/work/new", Verify: "npm test"},
+	})
+	if message != "" {
+		t.Fatalf("saveFlowProjects: %s", message)
+	}
+
+	// 原有项目：verify 更新、手填字段保留。
+	saved, err := agentflow.LoadConfig(filepath.Join(fx.root, flowProject))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if saved.Verify != "go build ./..." || len(saved.ProtectedPaths) != 1 || saved.ProtectedPaths[0] != ".git" {
+		t.Fatalf("saved = %#v", saved)
+	}
+	// 新项目：目录、配置、说明模板都建好。
+	newDir := filepath.Join(fx.root, "新项目")
+	if _, err := os.Stat(filepath.Join(newDir, agentflow.ConfigFileName)); err != nil {
+		t.Fatalf("新项目处理配置: %v", err)
+	}
+	brief, err := os.ReadFile(filepath.Join(newDir, "项目说明.md"))
+	if err != nil {
+		t.Fatalf("项目说明模板: %v", err)
+	}
+	if !strings.Contains(string(brief), "E:/work/new") || !strings.Contains(string(brief), "npm test") {
+		t.Fatalf("项目说明模板内容 = %q", brief)
+	}
+
+	// 表格里删掉的项目：只删处理配置，目录和说明留着。
+	if message := fx.runtime.saveFlowProjects([]application.FlowProjectConfig{
+		{Name: "新项目", Repo: "E:/work/new", Verify: "npm test"},
+	}); message != "" {
+		t.Fatalf("saveFlowProjects = %q", message)
+	}
+	if _, err := os.Stat(configPath); !os.IsNotExist(err) {
+		t.Fatalf("被删项目的处理配置应删除，err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(fx.root, flowProject)); err != nil {
+		t.Fatalf("项目目录不该被删: %v", err)
+	}
+
+	// 缺代码目录或验证命令时给出明确原因，不写半截配置。
+	if got := fx.runtime.saveFlowProjects([]application.FlowProjectConfig{{Name: "半截", Repo: "E:/x"}}); !strings.Contains(got, "验证命令") {
+		t.Fatalf("缺验证命令时的提示 = %q", got)
+	}
+}

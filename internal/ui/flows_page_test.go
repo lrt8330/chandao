@@ -370,6 +370,56 @@ func TestFlowsPageFailureReasonShowsInTheActionBar(t *testing.T) {
 	}
 }
 
+// 右栏滚到下面看正文时，轮询推来的数据（整份 WorkbenchData 重新发布）不能
+// 把面板拆掉重建——否则滚动条每次都跳回顶部。同一阶段里记录多了步骤也一样：
+// 内容跟着变，滚动位置不动。
+func TestFlowsPageKeepsDetailScrollWhenDataRefreshes(t *testing.T) {
+	long := strings.Repeat("现状写得很长，一行一行往下排，正文比面板高出很多。\n\n", 150)
+	record := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) { record.Report.Sections["现状"] = long })
+
+	var data *core.Signal[WorkbenchData]
+	app := startPage(t, func(cx *core.Scope) core.Node {
+		data = core.NewSignalFunc(cx, WorkbenchData{Connected: true, Flows: []agentflow.Record{record}}, nil)
+		return flowsBody(cx, WorkbenchProps{DataFunc: data.Get, Flow: FlowHandlers{}}, nil)
+	})
+	app.Find("id:flow-detail")
+	before := app.Find("id:flow-head").Bounds().Origin.Y
+	app.Scroll("id:flow-detail-scroll", 400)
+	app.Settle()
+	scrolled := app.Find("id:flow-head").Bounds().Origin.Y
+	if scrolled >= before {
+		t.Fatalf("the detail pane did not scroll: head at y %g, then %g", before, scrolled)
+	}
+
+	// 一次轮询：记录没变，只是整份数据重新发布。
+	app.Post(func() {
+		data.Update(func(current WorkbenchData) WorkbenchData {
+			current.PollSeconds++
+			return current
+		})
+	})
+	app.Settle()
+	if got := app.Find("id:flow-head").Bounds().Origin.Y; got != scrolled {
+		t.Fatalf("the detail pane jumped from y %g to %g when the data refreshed", scrolled, got)
+	}
+
+	// 同一阶段里记录变了：面板内容要跟着更新，滚动位置不能动。
+	app.Post(func() {
+		data.Update(func(current WorkbenchData) WorkbenchData {
+			next := record
+			next.UpdatedAt = next.UpdatedAt.Add(time.Minute)
+			next.Title = "登录后白屏（记录更新过）"
+			current.Flows = []agentflow.Record{next}
+			return current
+		})
+	})
+	app.Settle()
+	app.Find("id:flow-head >> text:登录后白屏（记录更新过）")
+	if got := app.Find("id:flow-head").Bounds().Origin.Y; got != scrolled {
+		t.Fatalf("the detail pane jumped from y %g to %g when the flow record changed", scrolled, got)
+	}
+}
+
 // within 报告 view 是不是在 ancestor 里面。
 func within(view, ancestor *nsgotest.View) bool {
 	for v := view; v != nil; v = v.Parent {

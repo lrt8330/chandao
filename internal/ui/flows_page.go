@@ -107,62 +107,93 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 		return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border(), CornerRadius: 12}
 	}
 
+	// 右栏的面板按「流程 + 阶段 + 梳理次数」各占一个作用域，作用域跟着这条
+	// 键走：同一阶段里记录再变（多了步骤、改了耗时），面板只换内容，不重建，
+	// 滚动位置留得住。
+	panelKeys := func() []string {
+		records := current.Get()
+		if len(records) == 0 {
+			return nil
+		}
+		return []string{flowPanelKey(records[0])}
+	}
+	panelRecord := func() agentflow.Record {
+		if records := current.Get(); len(records) > 0 {
+			return records[0]
+		}
+		return agentflow.Record{}
+	}
+
+	emptyState := func(*core.Scope) core.Node {
+		return core.View{TestID: "flows-empty", Style: ui.FillRest.Merge(core.Style{Gap: 10, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{
+			core.Text{Content: "还没有处理流程。在事项详情里点「生成修复方案」（Bug）或「生成实现方案」（任务、需求）：CLI 先只读梳理、给出方案，等你批准后才动代码；结果由你确认，写不写回禅道也由你决定。", MaxLines: 5,
+				Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+		}}
+	}
+
+	// 正文分成左右两栏，各在自己的作用域里跟着记录更新。外层用 Show 而不是
+	// Dynamic 盯着流程列表：Show 只在「有没有流程」翻转时重建，轮询（每
+	// 60 秒一次）推来的数据不会把正文拆掉重来——否则右栏的滚动位置每次都
+	// 会跳回顶部。
+	split := func(cx *core.Scope) core.Node {
+		return core.View{
+			TestID: "flows-split",
+			Style:  core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 12},
+			Children: []core.Node{
+				core.View{
+					TestID: "flow-list",
+					Style:  core.Style{FlexShrink: 0, MinHeight: core.Pt(0)},
+					StyleFunc: func() core.Style {
+						return core.Style{Width: core.Pt(listWidth())}
+					},
+					// 卡片跟着记录变；滚动区本身不重建，左栏的滚动位置也留得住。
+					Children: []core.Node{ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}},
+						Children: []core.Node{core.Dynamic(func(cx *core.Scope) core.Node {
+							list := flows()
+							rows := make([]core.Node, 0, len(list))
+							for _, record := range list {
+								rows = append(rows, flowCard(cx, record, selected))
+							}
+							return core.Group(rows)
+						})},
+					}},
+				},
+				// 右栏：没选时是提示，选了是那条流程的面板。正文在滚动区里，
+				// 操作栏固定在面板底部：正文再长，按钮都点得到。
+				core.Show{
+					When: func() bool { return len(current.Get()) == 0 },
+					Then: func(*core.Scope) core.Node {
+						return core.View{TestID: "flow-detail-empty", Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), StyleFunc: paneChrome, Children: []core.Node{
+							core.Text{Content: "点左侧任意一条流程，查看它的方案、执行记录或结果。", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+						}}
+					},
+					Else: func(cx *core.Scope) core.Node {
+						return core.View{
+							TestID: "flow-detail", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
+							Children: []core.Node{core.Each(panelKeys, func(key string) string { return key }, func(rowCx *core.Scope, _ func() string, _ func() int) core.Node {
+								body, actions := flowPanelFor(rowCx, props, toaster, panelRecord)
+								return core.View{
+									Style:     core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(14)},
+									StyleFunc: paneChrome,
+									Children: []core.Node{
+										ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4, Bottom: 6}}, Children: []core.Node{body}},
+										core.Show{When: func() bool { return actions != nil }, Then: func(*core.Scope) core.Node { return actions }},
+									},
+								}
+							})},
+						}
+					},
+				},
+			},
+		}
+	}
+
 	return core.View{
 		TestID: "flows",
 		Style:  core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 14},
 		Children: []core.Node{
 			pageHeader(cx, "处理流程", summary),
-			core.Dynamic(func(cx *core.Scope) core.Node {
-				list := flows()
-				if len(list) == 0 {
-					return core.View{TestID: "flows-empty", Style: ui.FillRest.Merge(core.Style{Gap: 10, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{
-						core.Text{Content: "还没有处理流程。在事项详情里点「生成修复方案」（Bug）或「生成实现方案」（任务、需求）：CLI 先只读梳理、给出方案，等你批准后才动代码；结果由你确认，写不写回禅道也由你决定。", MaxLines: 5,
-							Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
-					}}
-				}
-				rows := make([]core.Node, 0, len(list))
-				for _, record := range list {
-					rows = append(rows, flowCard(cx, record, selected))
-				}
-				return core.View{
-					TestID: "flows-split",
-					Style:  core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 12},
-					Children: []core.Node{
-						core.View{
-							TestID: "flow-list",
-							Style:  core.Style{FlexShrink: 0, MinHeight: core.Pt(0)},
-							StyleFunc: func() core.Style {
-								return core.Style{Width: core.Pt(listWidth())}
-							},
-							Children: []core.Node{ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}}, Children: rows}},
-						},
-						// 右栏：没选时是提示，选了是那条流程的面板。面板按
-						// 「流程 + 阶段 + 梳理次数」各占一个作用域。正文在滚动区
-						// 里，操作栏固定在面板底部：正文再长，按钮都点得到。
-						core.Dynamic(func(cx *core.Scope) core.Node {
-							if len(current.Get()) == 0 {
-								return core.View{TestID: "flow-detail-empty", Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), StyleFunc: paneChrome, Children: []core.Node{
-									core.Text{Content: "点左侧任意一条流程，查看它的方案、执行记录或结果。", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
-								}}
-							}
-							return core.View{
-								TestID: "flow-detail", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)},
-								Children: []core.Node{core.Each(current.Get, flowPanelKey, func(rowCx *core.Scope, record func() agentflow.Record, _ func() int) core.Node {
-									body, actions := flowPanelFor(rowCx, props, toaster, record)
-									return core.View{
-										Style:     core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(14)},
-										StyleFunc: paneChrome,
-										Children: []core.Node{
-											ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 4, Bottom: 6}}, Children: []core.Node{body}},
-											core.Show{When: func() bool { return actions != nil }, Then: func(*core.Scope) core.Node { return actions }},
-										},
-									}
-								})},
-							}
-						}),
-					},
-				}
-			}),
+			core.Show{When: func() bool { return len(flows()) == 0 }, Then: emptyState, Else: split},
 		},
 	}
 }

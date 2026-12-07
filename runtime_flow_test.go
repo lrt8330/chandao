@@ -595,6 +595,35 @@ func TestFlowWritebackGuards(t *testing.T) {
 	}
 }
 
+func TestAutoRecoveryOnlyRunsLocalCLI(t *testing.T) {
+	fx := newFlowFixture(t)
+	fx.cli.script = []cliLine{{output: flowReport}, {output: flowReport}}
+	item := flowBug()
+	record := fx.startFlow(t, item)
+	key := record.Key()
+	// 构造一个本地租约过期的梳理中流程；自动恢复使用假 CLI，网关没有任何写接口调用。
+	record.Stage = agentflow.StageInvestigating
+	record.Pending = &agentflow.Step{Seq: 2, Name: "investigate", Label: "梳理", StartedAt: time.Now().Add(-time.Minute)}
+	if err := fx.runtime.flowStore().Save(&record); err != nil {
+		t.Fatal(err)
+	}
+	lease := agentflow.Lease{ID: "stale", Stage: agentflow.StageInvestigating, StartedAt: time.Now().Add(-time.Minute), HeartbeatAt: time.Now().Add(-time.Minute), Active: true}
+	if err := fx.runtime.flowStore().SaveLease(record, lease); err != nil {
+		t.Fatal(err)
+	}
+	fx.ui(t, func() { fx.runtime.flows.put(record); fx.runtime.checkInterruptedFlows() })
+	fx.waitFlow(t, key, func(current agentflow.Record) bool {
+		return current.AutoRecoveryCount == 1 && !current.Stage.Busy()
+	})
+	fx.app.WaitUntil(5*time.Second, func() bool {
+		lease, err := fx.runtime.flowStore().LoadLease(record)
+		return err == nil && !lease.Active
+	})
+	if len(fx.gateway.comments) != 0 {
+		t.Fatalf("automatic recovery must not write ZenTao comments: %v", fx.gateway.comments)
+	}
+}
+
 // 上次退出时还在执行的流程，启动时收尾成失败：中断前后的差异照样算出来。
 func TestLoadFlowsRecoversInterruptedFlow(t *testing.T) {
 	fx := newFlowFixture(t)
@@ -755,6 +784,45 @@ func TestFlowHelpers(t *testing.T) {
 	if notice, body := waitingNotice(agentflow.Record{Stage: agentflow.StagePlanReview, Title: "白屏"}, false); notice != "方案待确认" || !strings.Contains(body, "白屏") {
 		t.Errorf("plan notice = %q %q", notice, body)
 	}
+}
+
+func TestFlowStateActionReservationIsExclusive(t *testing.T) {
+	s := &flowState{records: map[string]agentflow.Record{
+		"bug:1/20261207-010000": {ID: "20261207-010000", ItemKey: "bug:1", ItemType: "bug", ItemID: "1", Stage: agentflow.StagePlanReview},
+	}}
+	if _, ok := s.reserveAction("bug:1/20261207-010000", nil); !ok {
+		t.Fatal("first action reservation should succeed")
+	}
+	if _, ok := s.reserveAction("bug:1/20261207-010000", nil); ok {
+		t.Fatal("second action reservation should be rejected while the first is active")
+	}
+	s.release()
+	if _, ok := s.reserveAction("bug:1/20261207-010000", nil); !ok {
+		t.Fatal("reservation should be reusable after release")
+	}
+	s.release()
+}
+
+func TestFlowStateCancelDoesNotCallUnderLock(t *testing.T) {
+	s := &flowState{records: map[string]agentflow.Record{
+		"bug:1/20261207-010000": {ID: "20261207-010000", ItemKey: "bug:1", ItemType: "bug", ItemID: "1", Stage: agentflow.StageExecuting},
+	}}
+	cancelled := make(chan struct{})
+	if _, ok := s.reserveAction("bug:1/20261207-010000", func() {
+		_ = s.busy()
+		close(cancelled)
+	}); !ok {
+		t.Fatal("reservation should succeed")
+	}
+	if !s.cancel("bug:1/20261207-010000") {
+		t.Fatal("cancel should find the active action")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(time.Second):
+		t.Fatal("cancel callback was blocked by flowState.mu")
+	}
+	s.release()
 }
 
 // 设置页的「项目处理配置」表读写：回显现有配置、保存时建目录写文件、缺说明

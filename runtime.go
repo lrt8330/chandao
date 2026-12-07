@@ -313,7 +313,21 @@ func (r *workbenchRuntime) submitItemAction(item domain.Item, action string, fie
 		done("请先登录禅道账号。")
 		return
 	}
+	writebackKey := r.flows.writingBack(item.Key())
+	var releaseWriteback func()
+	if writebackKey != "" {
+		reservedKey, _, ok := r.flows.reserveWriteback(item.Key(), nil)
+		if !ok {
+			done(flowBusyMessage)
+			return
+		}
+		writebackKey = reservedKey
+		releaseWriteback = r.flows.release
+	}
 	go func() {
+		if releaseWriteback != nil {
+			defer releaseWriteback()
+		}
 		r.opMu.Lock()
 		if !r.isCurrent(generation) {
 			r.opMu.Unlock()
@@ -334,6 +348,13 @@ func (r *workbenchRuntime) submitItemAction(item domain.Item, action string, fie
 		}
 		cancel()
 		r.opMu.Unlock()
+		recordMessage := ""
+		if err == nil && writebackKey != "" {
+			entry := agentflow.Writeback{Kind: agentflow.WritebackStatus, Summary: "已执行：" + writebackActionLabel(action)}
+			if recordErr := r.recordWriteback(writebackKey, entry); recordErr != nil {
+				recordMessage = "禅道操作已成功，但本地流程记录失败：" + recordErr.Error()
+			}
+		}
 		r.cx.Post(func() {
 			if !r.isCurrent(generation) {
 				return
@@ -342,8 +363,10 @@ func (r *workbenchRuntime) submitItemAction(item domain.Item, action string, fie
 				done(userMessage(err))
 				return
 			}
-			// 这条事项的处理流程若停在「写回待定」，把这次操作记进它的写回记录。
-			r.noteItemWriteback(item, agentflow.Writeback{Kind: agentflow.WritebackStatus, Summary: "已执行：" + writebackActionLabel(action)})
+			if recordMessage != "" {
+				done(recordMessage)
+				return
+			}
 			r.refresh()
 			done("")
 		})

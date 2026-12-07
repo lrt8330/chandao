@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"chandao/zentaotray/internal/domain"
@@ -99,6 +100,25 @@ var (
 	// ErrLimit 表示重查、重试或重做的次数已用完。
 	ErrLimit = errors.New("已达到次数上限")
 )
+
+const (
+	AutoRecoveryStateNone       = "none"
+	AutoRecoveryStateRecovering = "recovering"
+	AutoRecoveryStateRecovered  = "recovered"
+	AutoRecoveryStateExhausted  = "exhausted"
+	AutoRecoveryStateFailed     = "failed"
+)
+
+// Lease 是正在运行的本地步骤租约。它独立于 flow.json 存储，心跳不会覆盖
+// CLI 执行期间刚写入的流程状态。
+type Lease struct {
+	ID            string    `json:"id"`
+	Stage         Stage     `json:"stage"`
+	StartedAt     time.Time `json:"startedAt"`
+	HeartbeatAt   time.Time `json:"heartbeatAt"`
+	Active        bool      `json:"active"`
+	StopRequested bool      `json:"stopRequested,omitempty"`
+}
 
 const (
 	// maxOutputInRecord 是写进 flow.json 的输出末尾长度；全文另存。
@@ -279,11 +299,13 @@ type Record struct {
 	FinalVerify    *RunResult `json:"finalVerify,omitempty"`
 
 	// Attempts 是执行的次数，Retries 是其中重试的次数，Redos 是其中重做的次数。
-	Attempts  int         `json:"attempts"`
-	Retries   int         `json:"retries,omitempty"`
-	Redos     int         `json:"redos,omitempty"`
-	Steps     []Step      `json:"steps,omitempty"`
-	Writeback []Writeback `json:"writeback,omitempty"`
+	Attempts          int         `json:"attempts"`
+	Retries           int         `json:"retries,omitempty"`
+	Redos             int         `json:"redos,omitempty"`
+	AutoRecoveryCount int         `json:"autoRecoveryCount,omitempty"`
+	AutoRecoveryState string      `json:"autoRecoveryState,omitempty"`
+	Steps             []Step      `json:"steps,omitempty"`
+	Writeback         []Writeback `json:"writeback,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -387,6 +409,100 @@ type Flow struct {
 	Attachments []Attachment
 }
 
+const leaseInterval = 5 * time.Second
+
+type leaseHandle struct {
+	flow   *Flow
+	record Record
+	lease  Lease
+	done   chan struct{}
+	once   sync.Once
+}
+
+func (f *Flow) startLease(record Record) (*leaseHandle, error) {
+	now := f.now()
+	handle := &leaseHandle{
+		flow: f, record: record,
+		lease: Lease{ID: fmt.Sprintf("%d", now.UnixNano()), Stage: record.Stage, StartedAt: now, HeartbeatAt: now, Active: true},
+		done:  make(chan struct{}),
+	}
+	if err := f.Store.SaveLease(record, handle.lease); err != nil {
+		return nil, err
+	}
+	go handle.loop()
+	return handle, nil
+}
+
+func (h *leaseHandle) loop() {
+	ticker := time.NewTicker(leaseInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			if _, err := h.flow.Store.UpdateLease(h.record, func(lease *Lease) {
+				if lease.Active {
+					lease.HeartbeatAt = h.flow.now()
+				}
+			}); err != nil {
+				// 下次心跳继续尝试；流程本身的执行结果不被记录目录短暂不可用阻塞。
+				continue
+			}
+		case <-h.done:
+			return
+		}
+	}
+}
+
+func (h *leaseHandle) finish() error {
+	var err error
+	h.once.Do(func() {
+		close(h.done)
+		_, err = h.flow.Store.UpdateLease(h.record, func(lease *Lease) {
+			lease.Active = false
+			lease.HeartbeatAt = h.flow.now()
+		})
+	})
+	return err
+}
+
+// BeginLease 开始一条本地流程的心跳租约，返回关闭租约的函数。调用方应在
+// 正常返回时调用它；如果执行协程发生 panic，应先重新抛出 panic，让租约
+// 保持 active，交给运行时定时器识别为异常中断。
+func (f *Flow) BeginLease(record Record) (func() error, error) {
+	handle, err := f.startLease(record)
+	if err != nil {
+		return nil, err
+	}
+	return handle.finish, nil
+}
+
+// CloseLease 将异常流程的租约标为失效，供运行时恢复前调用。
+func (f *Flow) CloseLease(record Record) error {
+	_, err := f.Store.UpdateLease(record, func(lease *Lease) {
+		lease.Active = false
+		lease.HeartbeatAt = f.now()
+	})
+	return err
+}
+
+// SetAutoRecoveryState 保存自动恢复状态；increment 为 true 时增加一次自动恢复次数。
+func (f *Flow) SetAutoRecoveryState(record Record, state string, increment bool) (Record, error) {
+	if increment {
+		record.AutoRecoveryCount++
+	}
+	record.AutoRecoveryState = state
+	if err := f.emit(&record, "tool", "auto_recovery_"+state, ""); err != nil {
+		return record, err
+	}
+	return record, nil
+}
+
+// EmitAutoRecoveryState 记录自动恢复状态变化。
+func (f *Flow) EmitAutoRecoveryState(record *Record, state string) error {
+	record.AutoRecoveryState = state
+	return f.emit(record, "tool", "auto_recovery_"+state, "")
+}
+
 // itemFile 是发起时存下的事项数据（正文、历史、附件清单），之后每一步的
 // 提示词都从这里读。
 const itemFile = "item.json"
@@ -433,30 +549,41 @@ func (f *Flow) limits() Limits {
 }
 
 // emit 保存记录、往时间线加一行，再通知界面。
-func (f *Flow) emit(record *Record, actor, event, detail string) {
+func (f *Flow) emit(record *Record, actor, event, detail string) error {
 	record.UpdatedAt = f.now()
-	if err := f.Store.Save(record); err != nil && record.Error == "" {
-		record.Error = "保存记录失败：" + err.Error()
+	if err := f.Store.Save(record); err != nil {
+		if record.Error == "" {
+			record.Error = "保存记录失败：" + err.Error()
+		}
+		return err
 	}
 	if event != "" {
-		_ = f.Store.Append(*record, Event{At: record.UpdatedAt, Actor: actor, Event: event, Detail: detail})
+		if err := f.Store.Append(*record, Event{At: record.UpdatedAt, Actor: actor, Event: event, Detail: detail}); err != nil {
+			return err
+		}
 	}
 	if f.OnUpdate != nil {
 		f.OnUpdate(*record)
 	}
+	return nil
 }
 
 func (f *Flow) fail(record Record, at, message string) Record {
 	record.Stage, record.Error, record.FailedAt = StageExecFailed, message, at
 	record.Pending = nil
-	f.emit(&record, "tool", "failed", message)
+	if err := f.emit(&record, "tool", "failed", message); err != nil {
+		record.Error += "；保存失败记录失败：" + err.Error()
+	}
 	return record
 }
 
 // Start 发起流程：记下起点，然后只读地梳理，停在方案待确认。
-func (f *Flow) Start(ctx context.Context, item domain.Item) (Record, error) {
+func (f *Flow) Start(ctx context.Context, item domain.Item) (record Record, retErr error) {
 	if f.Runner == nil || f.Repo == nil {
 		return Record{}, errors.New("处理流程没有配置好：缺少 CLI 执行器或代码目录")
+	}
+	if len(f.Spec.ReadOnlyArgs) == 0 {
+		return Record{}, errors.New("处理流程要求 CLI 提供可验证的只读模式")
 	}
 	if strings.TrimSpace(f.VerifyCommand) == "" {
 		return Record{}, ErrNoVerify
@@ -465,12 +592,26 @@ func (f *Flow) Start(ctx context.Context, item domain.Item) (Record, error) {
 		return Record{}, fmt.Errorf("代码仓库里有进行到一半的%s，先处理完再来", progressLabel(name))
 	}
 	now := f.now()
-	record := Record{
+	record = Record{
 		ID: f.uniqueID(item, now), ItemKey: item.Key(), ItemType: string(item.Type), ItemID: item.ID,
 		Title: item.Title, Project: item.Project, Repo: f.Repo.Dir, VerifyCommand: f.VerifyCommand,
 		ProtectedPaths: f.ProtectedPaths, Stage: StageInvestigating, CreatedAt: now,
 	}
-	f.emit(&record, "user", "start", item.Title)
+	if err := f.emit(&record, "user", "start", item.Title); err != nil {
+		return record, fmt.Errorf("保存处理流程记录失败：%w", err)
+	}
+	finishLease, err := f.BeginLease(record)
+	if err != nil {
+		return record, fmt.Errorf("启动处理流程心跳失败：%w", err)
+	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			panic(recovered)
+		}
+		if finishErr := finishLease(); finishErr != nil && retErr == nil {
+			retErr = fmt.Errorf("关闭处理流程心跳失败：%w", finishErr)
+		}
+	}()
 
 	branch, commit, err := f.Repo.Head(ctx)
 	if err != nil {
@@ -486,9 +627,11 @@ func (f *Flow) Start(ctx context.Context, item domain.Item) (Record, error) {
 	}
 	log, _ := f.Repo.Log(ctx, 20)
 	record.Branch, record.BaseCommit, record.Dirty, record.BaselineTree, record.Log = branch, commit, dirty, tree, log
-	_ = f.Store.Write(record, "baseline.json", jsonBytes(map[string]any{
+	if err := f.Store.Write(record, "baseline.json", jsonBytes(map[string]any{
 		"branch": branch, "commit": commit, "dirty": dirty, "tree": tree,
-	}))
+	})); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存基线记录失败："+err.Error()), nil
+	}
 	if f.FetchAttachments != nil {
 		attachments, err := f.FetchAttachments(filepath.Join(record.Dir, "attachments"))
 		if err != nil {
@@ -496,9 +639,15 @@ func (f *Flow) Start(ctx context.Context, item domain.Item) (Record, error) {
 		}
 		f.Attachments = append(attachments, f.Attachments...)
 	}
-	_ = f.Store.Write(record, itemFile, jsonBytes(itemFacts{Item: item, Detail: f.Detail, Attachments: f.Attachments}))
-	_ = f.Store.Write(record, "item.md", []byte(itemMarkdown(item, f.Detail, f.Attachments)))
-	f.emit(&record, "tool", "baseline", fmt.Sprintf("分支 %s，提交 %s，原有未提交改动 %d 处，附件 %d 个", branch, shortHash(commit), len(dirty), len(f.Attachments)))
+	if err := f.Store.Write(record, itemFile, jsonBytes(itemFacts{Item: item, Detail: f.Detail, Attachments: f.Attachments})); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存事项数据失败："+err.Error()), nil
+	}
+	if err := f.Store.Write(record, "item.md", []byte(itemMarkdown(item, f.Detail, f.Attachments))); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存事项说明失败："+err.Error()), nil
+	}
+	if err := f.emit(&record, "tool", "baseline", fmt.Sprintf("分支 %s，提交 %s，原有未提交改动 %d 处，附件 %d 个", branch, shortHash(commit), len(dirty), len(f.Attachments))); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存基线事件失败："+err.Error()), nil
+	}
 	return f.investigate(ctx, record, ""), nil
 }
 
@@ -559,9 +708,14 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 		return f.fail(record, FailedAtInvestigate, "拍快照失败："+err.Error())
 	}
 	prompt := InvestigatePrompt(f.facts(record), feedback, f.Spec.ReadOnlyNote)
-	step := f.beginStep(record, "investigate", "梳理", prompt, before)
+	step, err := f.beginStepChecked(record, "investigate", "梳理", prompt, before)
+	if err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存梳理提示词失败："+err.Error())
+	}
 	record.Pending = &step
-	f.emit(&record, "cli", "investigate_start", feedbackSummary(feedback))
+	if err := f.emit(&record, "cli", "investigate_start", feedbackSummary(feedback)); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存梳理开始事件失败："+err.Error())
+	}
 
 	options := f.Options
 	options.ReadOnly = true
@@ -569,7 +723,13 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 	// 把这两处交给它。
 	options.ExtraReadDirs = f.readDirs()
 	result, runErr := f.Runner.Run(ctx, f.Spec, options, prompt, f.Repo.Dir)
-	f.endStep(record, &step, result, runErr)
+	if writeErr := f.endStep(record, &step, result, runErr); writeErr != nil {
+		if runErr == nil {
+			runErr = writeErr
+		} else {
+			runErr = errors.Join(runErr, writeErr)
+		}
+	}
 	after, err := f.Repo.Snapshot(ctx)
 	if err != nil {
 		record.Steps = append(record.Steps, step)
@@ -597,9 +757,13 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 	record.Report = report
 	record.Evidence = nil
 	record.Checks = f.checkReport(ctx, report, step.Changes, &record)
-	_ = f.Store.Write(record, "plan/draft.md", []byte(draftMarkdown(report)))
+	if err := f.Store.Write(record, "plan/draft.md", []byte(draftMarkdown(report))); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存方案草稿失败："+err.Error())
+	}
 	record.Stage = StagePlanReview
-	f.emit(&record, "cli", "plan_ready", fmt.Sprintf("梳理了 %d 次", record.Investigations))
+	if err := f.emit(&record, "cli", "plan_ready", fmt.Sprintf("梳理了 %d 次", record.Investigations)); err != nil {
+		return f.fail(record, FailedAtInvestigate, "保存方案待确认事件失败："+err.Error())
+	}
 	return record
 }
 
@@ -633,13 +797,20 @@ func (f *Flow) checkReport(ctx context.Context, report Report, changed []gitrepo
 // beginStep 在 CLI 开跑前就把这一步记下来并存下提示词：程序中途退出后也知道
 // 它在进行、从哪个快照开始。
 func (f *Flow) beginStep(record Record, name, label, prompt, from string) Step {
-	step := Step{Seq: len(record.Steps) + 1, Name: name, Label: label, From: from, StartedAt: f.now()}
-	_ = f.Store.Write(record, step.base()+".prompt.md", []byte(prompt))
+	step, _ := f.beginStepChecked(record, name, label, prompt, from)
 	return step
 }
 
+func (f *Flow) beginStepChecked(record Record, name, label, prompt, from string) (Step, error) {
+	step := Step{Seq: len(record.Steps) + 1, Name: name, Label: label, From: from, StartedAt: f.now()}
+	if err := f.Store.Write(record, step.base()+".prompt.md", []byte(prompt)); err != nil {
+		return step, err
+	}
+	return step, nil
+}
+
 // endStep 记下命令、输出与结果。
-func (f *Flow) endStep(record Record, step *Step, result agentcli.Result, runErr error) {
+func (f *Flow) endStep(record Record, step *Step, result agentcli.Result, runErr error) error {
 	output := result.Stdout
 	if strings.TrimSpace(result.Stderr) != "" {
 		output = strings.TrimSpace(output) + "\n[标准错误]\n" + result.Stderr
@@ -650,10 +821,19 @@ func (f *Flow) endStep(record Record, step *Step, result agentcli.Result, runErr
 	if runErr != nil {
 		step.Err = runErr.Error()
 	}
+	var writeErr error
 	if step.Command != "" {
-		_ = f.Store.Write(record, step.base()+".cmd.txt", []byte(step.Command))
+		if err := f.Store.Write(record, step.base()+".cmd.txt", []byte(step.Command)); err != nil {
+			writeErr = fmt.Errorf("保存命令记录失败：%w", err)
+		}
 	}
-	_ = f.Store.Write(record, step.base()+".output.txt", []byte(output))
+	if err := f.Store.Write(record, step.base()+".output.txt", []byte(output)); err != nil {
+		writeErr = errors.Join(writeErr, fmt.Errorf("保存 CLI 输出失败：%w", err))
+	}
+	if runErr == nil && writeErr != nil {
+		step.Err = writeErr.Error()
+	}
+	return writeErr
 }
 
 // archiveDiff 算出这一步前后的差异，存成补丁文件并记下文件清单。
@@ -692,7 +872,9 @@ func (f *Flow) Approve(ctx context.Context, record Record, plan Plan) (Record, e
 	if err := f.Store.Write(record, "plan/approved.md", []byte(planMarkdown(plan))); err != nil {
 		return record, err
 	}
-	f.emit(&record, "user", "approve", fmt.Sprintf("验收标准 %d 条", len(plan.Acceptance)))
+	if err := f.emit(&record, "user", "approve", fmt.Sprintf("验收标准 %d 条", len(plan.Acceptance))); err != nil {
+		return record, fmt.Errorf("保存批准记录失败：%w", err)
+	}
 	return f.afterApproval(ctx, record), nil
 }
 
@@ -701,21 +883,29 @@ func (f *Flow) ContinueAfterBaseline(ctx context.Context, record Record) (Record
 	if record.Stage != StageBaselineFailed {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
-	f.emit(&record, "user", "baseline_continue", "带着基线的已知失败继续")
+	if err := f.emit(&record, "user", "baseline_continue", "带着基线的已知失败继续"); err != nil {
+		return record, fmt.Errorf("保存继续记录失败：%w", err)
+	}
 	return f.execute(ctx, record, "执行", ""), nil
 }
 
 func (f *Flow) afterApproval(ctx context.Context, record Record) Record {
 	record.Stage, record.Error, record.FailedAt = StageBaseline, "", ""
-	f.emit(&record, "tool", "baseline_verify_start", record.VerifyCommand)
+	if err := f.emit(&record, "tool", "baseline_verify_start", record.VerifyCommand); err != nil {
+		return f.fail(record, FailedAtVerify, "保存基线验证开始事件失败："+err.Error())
+	}
 	result := f.verify(ctx, record, "baseline")
 	record.BaselineVerify = &result
 	if !result.OK {
 		record.Stage, record.Error = StageBaselineFailed, "基线验证没有通过：这些失败在改动之前就存在"
-		f.emit(&record, "tool", "baseline_verify_failed", result.Err)
+		if err := f.emit(&record, "tool", "baseline_verify_failed", result.Err); err != nil {
+			record.Error += "；保存基线验证事件失败：" + err.Error()
+		}
 		return record
 	}
-	f.emit(&record, "tool", "baseline_verify_ok", "")
+	if err := f.emit(&record, "tool", "baseline_verify_ok", ""); err != nil {
+		return f.fail(record, FailedAtVerify, "保存基线验证结果事件失败："+err.Error())
+	}
 	return f.execute(ctx, record, "执行", "")
 }
 
@@ -736,7 +926,9 @@ func (f *Flow) Execute(ctx context.Context, record Record, feedback string) (Rec
 			}
 			record.Retries++
 			feedback = strings.TrimSpace("上一轮没有做完：" + record.Error + "\n工作目录里可能已经留着上一轮的改动，先看清现状，再按方案继续。\n\n" + feedback)
-			f.emit(&record, "user", "retry", feedbackSummary(feedback))
+			if err := f.emit(&record, "user", "retry", feedbackSummary(feedback)); err != nil {
+				return f.fail(record, FailedAtExecute, "保存重试记录失败："+err.Error()), nil
+			}
 		}
 	case StageResultReview:
 		if record.Redos >= f.limits().Redo {
@@ -745,7 +937,9 @@ func (f *Flow) Execute(ctx context.Context, record Record, feedback string) (Rec
 		record.Redos++
 		label = "重做"
 		feedback = strings.TrimSpace(previousRound(record.LastOutcome()) + "\n" + feedback)
-		f.emit(&record, "user", "redo", feedbackSummary(feedback))
+		if err := f.emit(&record, "user", "redo", feedbackSummary(feedback)); err != nil {
+			return f.fail(record, FailedAtExecute, "保存重做记录失败："+err.Error()), nil
+		}
 	default:
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
@@ -778,15 +972,26 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 		return f.fail(record, FailedAtExecute, "拍快照失败："+err.Error())
 	}
 	prompt := ExecutePrompt(f.facts(record), record.Plan, feedback)
-	step := f.beginStep(record, name, label, prompt, before)
+	step, err := f.beginStepChecked(record, name, label, prompt, before)
+	if err != nil {
+		return f.fail(record, FailedAtExecute, "保存执行提示词失败："+err.Error())
+	}
 	record.Pending = &step
-	f.emit(&record, "cli", "execute_start", feedbackSummary(feedback))
+	if err := f.emit(&record, "cli", "execute_start", feedbackSummary(feedback)); err != nil {
+		return f.fail(record, FailedAtExecute, "保存执行开始事件失败："+err.Error())
+	}
 
 	// 人批准后的执行：有的 CLI 在无界面模式下默认拒绝一切改动，要带上执行开关。
 	options := f.Options
 	options.Execute = true
 	result, runErr := f.Runner.Run(ctx, f.Spec, options, prompt, f.Repo.Dir)
-	f.endStep(record, &step, result, runErr)
+	if writeErr := f.endStep(record, &step, result, runErr); writeErr != nil {
+		if runErr == nil {
+			runErr = writeErr
+		} else {
+			runErr = errors.Join(runErr, writeErr)
+		}
+	}
 	after, err := f.Repo.Snapshot(ctx)
 	if err != nil {
 		record.Steps = append(record.Steps, step)
@@ -803,7 +1008,9 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 	record.Steps = append(record.Steps, step)
 	record.Pending = nil
 	record.Attempts++
-	f.emit(&record, "cli", "execute_done", fmt.Sprintf("%d 个文件改动", len(step.Changes)))
+	if err := f.emit(&record, "cli", "execute_done", fmt.Sprintf("%d 个文件改动", len(step.Changes))); err != nil {
+		return f.fail(record, FailedAtExecute, "保存执行结果事件失败："+err.Error())
+	}
 
 	if runErr != nil {
 		return f.fail(record, FailedAtExecute, "执行失败："+runErr.Error())
@@ -816,14 +1023,18 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 
 func (f *Flow) reverify(ctx context.Context, record Record) Record {
 	record.Stage, record.Error, record.FailedAt = StageVerifying, "", ""
-	f.emit(&record, "tool", "verify_start", record.VerifyCommand)
+	if err := f.emit(&record, "tool", "verify_start", record.VerifyCommand); err != nil {
+		return f.fail(record, FailedAtVerify, "保存验证开始事件失败："+err.Error())
+	}
 	final := f.verify(ctx, record, "final")
 	record.FinalVerify = &final
 	record.Stage = StageResultReview
 	if !final.OK {
 		record.Error = "整体验证没有通过"
 	}
-	f.emit(&record, "tool", "result_ready", finalSummary(final))
+	if err := f.emit(&record, "tool", "result_ready", finalSummary(final)); err != nil {
+		record.Error = "保存验证结果事件失败：" + err.Error()
+	}
 	return record
 }
 
@@ -845,7 +1056,15 @@ func (f *Flow) verify(ctx context.Context, record Record, name string) RunResult
 	result.OK = err == nil && result.ExitCode == 0
 	result.Command, result.File, result.At = f.VerifyCommand, "verify/"+name+".txt", f.now()
 	if result.Output != "" {
-		_ = f.Store.Write(record, result.File, []byte(result.Output))
+		if writeErr := f.Store.Write(record, result.File, []byte(result.Output)); writeErr != nil {
+			result.OK = false
+			writeMessage := "保存验证输出失败：" + writeErr.Error()
+			if result.Err == "" {
+				result.Err = writeMessage
+			} else {
+				result.Err += "；" + writeMessage
+			}
+		}
 	}
 	if kept, truncated := tail(result.Output, maxOutputInRecord); truncated {
 		result.Output = "（只保留末尾，完整输出见记录目录的 " + result.File + "）\n" + kept
@@ -893,7 +1112,9 @@ func (f *Flow) Recover(ctx context.Context, record Record) Record {
 	case StageBaseline:
 		record.Stage, record.Error = StageBaselineFailed, "程序退出时基线验证没有跑完：不确定改动之前它能不能通过"
 		record.FailedAt = ""
-		f.emit(&record, "tool", "recovered", record.Error)
+		if err := f.emit(&record, "tool", "recovered", record.Error); err != nil {
+			record.Error += "；保存收尾记录失败：" + err.Error()
+		}
 		return record
 	case StageVerifying:
 		at = FailedAtVerify
@@ -907,7 +1128,9 @@ func (f *Flow) Reject(record Record, reason string) (Record, error) {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
 	record.Stage, record.Error = StageRejected, strings.TrimSpace(reason)
-	f.emit(&record, "user", "reject", record.Error)
+	if err := f.emit(&record, "user", "reject", record.Error); err != nil {
+		return record, fmt.Errorf("保存驳回记录失败：%w", err)
+	}
 	return record, nil
 }
 
@@ -917,7 +1140,9 @@ func (f *Flow) Abandon(record Record, reason string) (Record, error) {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
 	record.Stage, record.Error = StageAbandoned, strings.TrimSpace(reason)
-	f.emit(&record, "user", "abandon", record.Error)
+	if err := f.emit(&record, "user", "abandon", record.Error); err != nil {
+		return record, fmt.Errorf("保存放弃记录失败：%w", err)
+	}
 	return record, nil
 }
 
@@ -927,7 +1152,9 @@ func (f *Flow) Accept(record Record) (Record, error) {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
 	record.Stage, record.Error = StageWriteback, ""
-	f.emit(&record, "user", "accept", "")
+	if err := f.emit(&record, "user", "accept", ""); err != nil {
+		return record, fmt.Errorf("保存接受记录失败：%w", err)
+	}
 	return record, nil
 }
 
@@ -938,8 +1165,12 @@ func (f *Flow) AddWriteback(record Record, entry Writeback) (Record, error) {
 	}
 	entry.At = f.now()
 	record.Writeback = append(record.Writeback, entry)
-	_ = f.Store.Write(record, "writeback.json", jsonBytes(record.Writeback))
-	f.emit(&record, "user", "writeback", entry.Summary)
+	if err := f.Store.Write(record, "writeback.json", jsonBytes(record.Writeback)); err != nil {
+		return record, fmt.Errorf("保存写回记录失败：%w", err)
+	}
+	if err := f.emit(&record, "user", "writeback", entry.Summary); err != nil {
+		return record, fmt.Errorf("保存写回事件失败：%w", err)
+	}
 	return record, nil
 }
 
@@ -949,7 +1180,9 @@ func (f *Flow) FinishWriteback(record Record) (Record, error) {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
 	record.Stage, record.Error = StageArchived, ""
-	f.emit(&record, "user", "archive", fmt.Sprintf("写回 %d 项", len(record.Writeback)))
+	if err := f.emit(&record, "user", "archive", fmt.Sprintf("写回 %d 项", len(record.Writeback))); err != nil {
+		return record, fmt.Errorf("保存归档记录失败：%w", err)
+	}
 	return record, nil
 }
 

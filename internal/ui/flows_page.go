@@ -353,8 +353,59 @@ func (p flowPanel) head(cx *core.Scope) core.Node {
 			children = append(children, core.Text{Content: "代码目录 " + repo + branchNote(record), MaxLines: 2, Selectable: core.SelectableOn,
 				Style: monoStyle(), StyleFunc: ui.Colored(colors.Muted)})
 		}
+		children = append(children, flowStageRail(cx, record))
+		if status := flowRecoveryStatus(record); status != "" {
+			children = append(children, flowNotice(cx, status, colors.Accent, "flow-auto-recovery"))
+		}
 		return core.View{TestID: "flow-head", Style: core.Style{Gap: 4}, Children: children}
 	})
+}
+
+// flowStageRail 把长流程压缩成一条可扫读的阶段带：当前阶段高亮、已完成阶段
+// 变暗，失败阶段用危险色。用户不需要读完整记录就能判断下一步在哪里。
+func flowStageRail(cx *core.Scope, record agentflow.Record) core.Node {
+	colors := ui.ColorsOf(cx)
+	labels := []string{"梳理", "方案", "基线", "执行", "结果", "写回"}
+	current := flowStageIndex(record.Stage)
+	failure := record.Stage == agentflow.StageBaselineFailed || record.Stage == agentflow.StageExecFailed
+	children := make([]core.Node, 0, len(labels)*2-1)
+	for index, label := range labels {
+		if index > 0 {
+			children = append(children, core.Text{Content: "›", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Line)})
+		}
+		ink := ui.Colored(colors.Muted)
+		if index < current {
+			ink = ui.Colored(colors.Text)
+		}
+		if index == current {
+			ink = ui.Colored(colors.Accent)
+			if failure {
+				ink = ui.Colored(colors.Danger)
+			}
+		}
+		children = append(children, core.Text{TestID: fmt.Sprintf("flow-stage-%d", index), Content: label, MaxLines: 1,
+			Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Medium}), StyleFunc: ink})
+	}
+	return core.View{TestID: "flow-stage-rail", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 4, MinWidth: core.Pt(0)}, Children: children}
+}
+
+func flowStageIndex(stage agentflow.Stage) int {
+	switch stage {
+	case agentflow.StageInvestigating:
+		return 0
+	case agentflow.StagePlanReview, agentflow.StageRejected:
+		return 1
+	case agentflow.StageBaseline, agentflow.StageBaselineFailed:
+		return 2
+	case agentflow.StageExecuting, agentflow.StageVerifying, agentflow.StageExecFailed:
+		return 3
+	case agentflow.StageResultReview:
+		return 4
+	case agentflow.StageWriteback, agentflow.StageArchived, agentflow.StageAbandoned:
+		return 5
+	default:
+		return 0
+	}
 }
 
 func branchNote(record agentflow.Record) string {
@@ -405,6 +456,23 @@ func (p flowPanel) busy(cx *core.Scope) (body, actions core.Node) {
 			}},
 	}, nil, "停止后这一步记为失败；已经写进工作目录的改动不会自动撤销。")
 	return body, actions
+}
+
+func flowRecoveryStatus(record agentflow.Record) string {
+	if record.AutoRecoveryCount == 0 && record.AutoRecoveryState == "" {
+		return ""
+	}
+	switch record.AutoRecoveryState {
+	case agentflow.AutoRecoveryStateRecovering:
+		return fmt.Sprintf("检测到上次进程中断，正在自动恢复（第 %d 次）", record.AutoRecoveryCount)
+	case agentflow.AutoRecoveryStateRecovered:
+		return fmt.Sprintf("已自动恢复 %d 次；如果再次中断，将停下来等你处理", record.AutoRecoveryCount)
+	case agentflow.AutoRecoveryStateExhausted:
+		return "自动恢复次数已用完，请检查工作目录和执行记录后手动重试"
+	case agentflow.AutoRecoveryStateFailed:
+		return "基线验证曾中断，已停下等待人工确认，工具不会替你跳过基线"
+	}
+	return ""
 }
 
 // flowStartedAt 是当前这一步开始的时间：正在进行的那个，或者最近一步。

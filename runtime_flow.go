@@ -36,6 +36,10 @@ const (
 	flowMissingMessage = "没有找到这条流程记录。"
 	// flowBusyMessage 是已有流程在推进、新的动作排不上时的说明。
 	flowBusyMessage = "已有处理流程在推进，请等它结束或先停止它。"
+	// flowLeaseStaleAfter 是心跳超过这个时长仍未更新时的中断判定。
+	flowLeaseStaleAfter      = 30 * time.Second
+	flowAutoRecoveryInterval = 15 * time.Second
+	flowAutoRecoveryLimit    = 1
 )
 
 // flowState 保存全部处理流程的记录与单并发控制。
@@ -115,6 +119,39 @@ func (s *flowState) reserve(cancel context.CancelFunc) bool {
 	return true
 }
 
+// reserveAction 原子地读取一条流程并占住动作名额。调用方拿到记录后在锁外
+// 执行动作，完成后用 release 释放名额。名额覆盖所有会改变流程记录的动作，
+// 不是只有 CLI 调用，这样写回、归档和接受结果不会互相覆盖。
+func (s *flowState) reserveAction(key string, cancel context.CancelFunc) (agentflow.Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != nil {
+		return agentflow.Record{}, false
+	}
+	record, ok := s.records[key]
+	if !ok {
+		return agentflow.Record{}, false
+	}
+	s.run = &flowRun{key: key, cancel: cancel}
+	return record, true
+}
+
+// reserveWriteback 原子地定位写回阶段的事项并占用动作名额。
+func (s *flowState) reserveWriteback(itemKey string, cancel context.CancelFunc) (string, agentflow.Record, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.run != nil {
+		return "", agentflow.Record{}, false
+	}
+	for key, record := range s.records {
+		if record.ItemKey == itemKey && record.Stage == agentflow.StageWriteback {
+			s.run = &flowRun{key: key, cancel: cancel}
+			return key, record, true
+		}
+	}
+	return "", agentflow.Record{}, false
+}
+
 // running 把名额记到一条流程名下。
 func (s *flowState) running(key string) {
 	s.mu.Lock()
@@ -133,11 +170,18 @@ func (s *flowState) release() {
 // cancel 停掉正在推进的流程；它正是 key 这条、或者还没记到名下时才算。
 func (s *flowState) cancel(key string) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.run == nil || s.run.key != "" && s.run.key != key {
+		s.mu.Unlock()
 		return false
 	}
-	s.run.cancel()
+	cancel := s.run.cancel
+	s.mu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	// CancelFunc 可能同步触发 context 的回调；绝不能在持有 flowState.mu
+	// 时调用，避免回调再次读取流程状态形成锁反入。
+	cancel()
 	return true
 }
 
@@ -193,7 +237,12 @@ func (r *workbenchRuntime) recoverFlow(record agentflow.Record) {
 	if repo, err := gitrepo.Open(record.Repo); err == nil {
 		flow.Repo = repo
 	}
+	_ = flow.CloseLease(record)
 	record = flow.Recover(ctx, record)
+	r.flows.put(record)
+	if record.Stage == agentflow.StageExecFailed && record.AutoRecoveryCount < flowAutoRecoveryLimit {
+		r.autoRecoverFlow(record)
+	}
 	r.log.Infof("处理流程收尾 事项=%s 编号=%s 阶段=%s 原因=%s", record.ItemKey, record.ID, record.Stage, record.Error)
 }
 
@@ -270,6 +319,9 @@ func (r *workbenchRuntime) flowPreflight(item domain.Item) (flowSetup, *gitrepo.
 	spec, ok := agentcli.SpecFor(agentcli.Kind(cli.Client))
 	if !ok {
 		return setup, nil, "请先在设置里选择 CLI（WorkBuddy 国内版、WorkBuddy AI 国际版、ZCode 或 Qoder）。"
+	}
+	if len(spec.ReadOnlyArgs) == 0 {
+		return setup, nil, "当前 CLI 没有可验证的只读模式，不能用于处理流程。"
 	}
 	exe := strings.TrimSpace(cli.ExePath)
 	if exe == "" {
@@ -700,33 +752,60 @@ func (r *workbenchRuntime) actOnFlow(key, name string, action flowAction, done f
 	}
 	go func() {
 		defer r.guardPanic(name)
-		record, ok := r.flows.get(key)
-		if !ok {
+		if _, ok := r.flows.get(key); !ok {
 			r.cx.Post(func() { done(flowMissingMessage) })
 			return
 		}
-		ctx := r.ctx
-		if action.advance {
-			runCtx, cancel := context.WithCancel(r.ctx)
-			if !r.flows.reserve(cancel) {
-				cancel()
-				r.cx.Post(func() { done(flowBusyMessage) })
+		runCtx, cancel := context.WithCancel(r.ctx)
+		record, ok := r.flows.reserveAction(key, cancel)
+		if !ok {
+			cancel()
+			r.cx.Post(func() { done(flowBusyMessage) })
+			return
+		}
+		released := false
+		release := func() {
+			if released {
 				return
 			}
-			defer r.flows.release()
-			r.flows.running(key)
-			ctx = runCtx
+			released = true
+			r.flows.release()
+			cancel()
 		}
+		defer release()
 		flow, err := r.flowFor(record, action.advance)
+		if err == nil && action.advance {
+			finishLease, leaseErr := flow.BeginLease(record)
+			if leaseErr != nil {
+				err = fmt.Errorf("启动处理流程心跳失败：%w", leaseErr)
+			} else {
+				defer func() {
+					if recovered := recover(); recovered != nil {
+						panic(recovered)
+					}
+					_ = finishLease()
+				}()
+			}
+		}
 		if err == nil {
-			if _, err = action.run(ctx, flow, record); err == nil {
-				r.cx.Post(func() { done("") })
+			var updated agentflow.Record
+			updated, err = action.run(runCtx, flow, record)
+			if err == nil {
+				// 动作本身通常通过 Flow.emit 回调更新；这里再放一次最终记录，
+				// 保证没有事件的轻量动作也不会只更新磁盘而漏掉界面状态。
+				r.flows.put(updated)
+				release()
+				r.cx.Post(func() {
+					r.publishFlows()
+					done("")
+				})
 				return
 			}
 		}
 		// 处理流程的错误本来就是写给用户看的，原样转述。
 		r.log.Infof("处理流程%s没有完成 事项=%s：%v", name, record.ItemKey, err)
 		message := err.Error()
+		release()
 		r.cx.Post(func() { done(message) })
 	}()
 }
@@ -776,6 +855,9 @@ func (r *workbenchRuntime) abandonFlow(key, reason string, done func(string)) {
 
 // stopFlow 停掉正在推进的这条流程：CLI 被结束，这一步记为失败。
 func (r *workbenchRuntime) stopFlow(key string) {
+	if record, ok := r.flows.get(key); ok {
+		_ = r.flowStore().RequestLeaseStop(record)
+	}
 	r.flows.cancel(key)
 }
 
@@ -784,8 +866,7 @@ func (r *workbenchRuntime) commentFlow(key, comment string, done func(errorMessa
 	if done == nil {
 		return
 	}
-	record, ok := r.flows.get(key)
-	if !ok {
+	if _, ok := r.flows.get(key); !ok {
 		done(flowMissingMessage)
 		return
 	}
@@ -802,24 +883,35 @@ func (r *workbenchRuntime) commentFlow(key, comment string, done func(errorMessa
 		done("请先登录禅道账号。")
 		return
 	}
-	item := domain.Item{ID: record.ItemID, Type: domain.ItemType(record.ItemType)}
+	runCtx, cancel := context.WithCancel(r.ctx)
+	reserved, ok := r.flows.reserveAction(key, cancel)
+	if !ok {
+		cancel()
+		done(flowBusyMessage)
+		return
+	}
+	item := domain.Item{ID: reserved.ItemID, Type: domain.ItemType(reserved.ItemType)}
 	go func() {
 		defer r.guardPanic("处理流程写备注")
+		defer r.flows.release()
 		r.opMu.Lock()
 		if !r.isCurrent(generation) {
 			r.opMu.Unlock()
+			r.cx.Post(func() { done("登录状态变了，请重新发起。") })
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
-		err := controller.AddCommentWithFiles(ctx, item, comment, nil)
-		cancel()
+		requestCtx, requestCancel := context.WithTimeout(runCtx, 30*time.Second)
+		err := controller.AddCommentWithFiles(requestCtx, item, comment, nil)
+		requestCancel()
 		r.opMu.Unlock()
 		entry := agentflow.Writeback{Kind: agentflow.WritebackComment, Summary: "已写备注：" + firstLine(comment)}
 		message := ""
 		if err != nil {
 			entry.Err, message = userMessage(err), userMessage(err)
 		}
-		r.recordWriteback(key, entry)
+		if recordErr := r.recordWriteback(key, entry); recordErr != nil && message == "" {
+			message = "备注已写入禅道，但本地流程记录失败：" + recordErr.Error()
+		}
 		r.cx.Post(func() { done(message) })
 	}()
 }
@@ -827,13 +919,16 @@ func (r *workbenchRuntime) commentFlow(key, comment string, done func(errorMessa
 // noteItemWriteback 把人在详情页做的写操作记到这条事项的流程里：只有停在
 // 「写回待定」的流程才记。
 func (r *workbenchRuntime) noteItemWriteback(item domain.Item, entry agentflow.Writeback) {
-	key := r.flows.writingBack(item.Key())
-	if key == "" {
+	key, _, ok := r.flows.reserveWriteback(item.Key(), nil)
+	if !ok {
 		return
 	}
 	go func() {
 		defer r.guardPanic("记录写回")
-		r.recordWriteback(key, entry)
+		defer r.flows.release()
+		if err := r.recordWriteback(key, entry); err != nil {
+			r.log.Errorf("记录写回失败 流程=%s：%v", key, err)
+		}
 	}()
 }
 
@@ -850,14 +945,20 @@ func (s *flowState) writingBack(itemKey string) string {
 }
 
 // recordWriteback 往流程里记一项写回并刷新界面。
-func (r *workbenchRuntime) recordWriteback(key string, entry agentflow.Writeback) {
+func (r *workbenchRuntime) recordWriteback(key string, entry agentflow.Writeback) error {
 	flow := &agentflow.Flow{Store: r.flowStore()}
-	if _, err := r.flows.update(key, func(record agentflow.Record) (agentflow.Record, error) {
-		return flow.AddWriteback(record, entry)
-	}); err != nil {
-		r.log.Errorf("记录写回失败 流程=%s：%v", key, err)
+	record, ok := r.flows.get(key)
+	if !ok {
+		return errors.New(flowMissingMessage)
 	}
+	updated, err := flow.AddWriteback(record, entry)
+	if err != nil {
+		r.log.Errorf("记录写回失败 流程=%s：%v", key, err)
+		return err
+	}
+	r.flows.put(updated)
 	r.cx.Post(r.publishFlows)
+	return nil
 }
 
 // finishFlow 结束流程：写没写回都归档。
@@ -931,6 +1032,8 @@ func (r *workbenchRuntime) flowLoop(ctx context.Context) {
 	defer first.Stop()
 	ticker := time.NewTicker(flowReminderInterval)
 	defer ticker.Stop()
+	recoveryTicker := time.NewTicker(flowAutoRecoveryInterval)
+	defer recoveryTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -939,8 +1042,71 @@ func (r *workbenchRuntime) flowLoop(ctx context.Context) {
 			r.remindFlowCandidates()
 		case <-ticker.C:
 			r.remindFlowCandidates()
+		case <-recoveryTicker.C:
+			r.checkInterruptedFlows()
 		}
 	}
+}
+
+// checkInterruptedFlows 扫描本地心跳租约。只有 Busy 且租约过期的流程才会
+// 进入自动恢复；活动令牌仍在时跳过，避免把慢任务误判为中断。
+func (r *workbenchRuntime) checkInterruptedFlows() {
+	now := time.Now()
+	for _, record := range r.flows.snapshot() {
+		if !record.Stage.Busy() || record.AutoRecoveryCount >= flowAutoRecoveryLimit {
+			continue
+		}
+		lease, err := r.flowStore().LoadLease(record)
+		if err != nil || !lease.Active || lease.StopRequested || now.Sub(lease.HeartbeatAt) < flowLeaseStaleAfter {
+			continue
+		}
+		r.autoRecoverFlow(record)
+	}
+}
+
+// autoRecoverFlow 先收尾中断步骤，再只续跑一次。基线验证中断不自动跳过，
+// 因为未知的基线结果不能被工具默认为通过。
+func (r *workbenchRuntime) autoRecoverFlow(record agentflow.Record) {
+	r.actOnFlow(record.Key(), "自动恢复", flowAction{advance: true, run: func(ctx context.Context, flow *agentflow.Flow, current agentflow.Record) (agentflow.Record, error) {
+		current = flow.Recover(ctx, current)
+		if current.Stage == agentflow.StageBaselineFailed {
+			current.AutoRecoveryState = agentflow.AutoRecoveryStateFailed
+			if err := flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateFailed); err != nil {
+				return current, err
+			}
+			return current, nil
+		}
+		if current.Stage != agentflow.StageExecFailed {
+			return current, nil
+		}
+		if current.AutoRecoveryCount >= flowAutoRecoveryLimit {
+			current.AutoRecoveryState = agentflow.AutoRecoveryStateExhausted
+			if err := flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateExhausted); err != nil {
+				return current, err
+			}
+			return current, nil
+		}
+		current.AutoRecoveryCount++
+		current.AutoRecoveryState = agentflow.AutoRecoveryStateRecovering
+		if err := flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateRecovering); err != nil {
+			return current, err
+		}
+		var next agentflow.Record
+		var err error
+		if current.FailedAt == agentflow.FailedAtInvestigate {
+			next, err = flow.Reinvestigate(ctx, current, "检测到上次进程异常退出，已自动从中断位置继续梳理。")
+		} else {
+			next, err = flow.Execute(ctx, current, "检测到上次进程异常退出，已自动从中断位置继续。")
+		}
+		if err != nil {
+			return next, err
+		}
+		next.AutoRecoveryState = agentflow.AutoRecoveryStateRecovered
+		if emitErr := flow.EmitAutoRecoveryState(&next, agentflow.AutoRecoveryStateRecovered); emitErr != nil {
+			return next, emitErr
+		}
+		return next, nil
+	}}, nil)
 }
 
 // remindFlowCandidates 提醒有新的待办可以生成方案。要同时满足：处理流程已

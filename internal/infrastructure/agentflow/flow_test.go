@@ -254,6 +254,50 @@ func TestStartStopsAtPlanReview(t *testing.T) {
 	}
 }
 
+func TestStartRequiresReadonlyCLI(t *testing.T) {
+	repo := newRepo(t)
+	runner := &fakeRunner{}
+	flow := newFlow(t, repo, runner, nil)
+	flow.Spec.ReadOnlyArgs = nil
+	if _, err := flow.Start(context.Background(), bug()); err == nil || !strings.Contains(err.Error(), "只读") {
+		t.Fatalf("Start without a verifiable read-only mode = %v", err)
+	}
+	if len(runner.calls) != 0 {
+		t.Fatalf("CLI must not run when read-only mode is unavailable: %d calls", len(runner.calls))
+	}
+}
+
+func TestLeaseRoundTripAndStopRequest(t *testing.T) {
+	repo := newRepo(t)
+	flow := newFlow(t, repo, &fakeRunner{}, nil)
+	record := Record{ID: "20261207-010000", ItemKey: "bug:1", ItemType: "bug", ItemID: "1", Stage: StageExecuting}
+	if err := flow.Store.Save(&record); err != nil {
+		t.Fatal(err)
+	}
+	finish, err := flow.BeginLease(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease, err := flow.Store.LoadLease(record)
+	if err != nil || !lease.Active || lease.HeartbeatAt.IsZero() {
+		t.Fatalf("active lease = %+v, err=%v", lease, err)
+	}
+	if err := flow.Store.RequestLeaseStop(record); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = flow.Store.LoadLease(record)
+	if err != nil || !lease.StopRequested {
+		t.Fatalf("stop request = %+v, err=%v", lease, err)
+	}
+	if err := finish(); err != nil {
+		t.Fatal(err)
+	}
+	lease, err = flow.Store.LoadLease(record)
+	if err != nil || lease.Active || !lease.StopRequested {
+		t.Fatalf("finished lease = %+v, err=%v", lease, err)
+	}
+}
+
 func TestStartChecksReport(t *testing.T) {
 	repo := newRepo(t)
 	runner := &fakeRunner{}

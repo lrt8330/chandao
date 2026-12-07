@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,6 +22,10 @@ import (
 type Store struct {
 	Root string
 }
+
+const LeaseFileName = "lease.json"
+
+var leaseMu sync.Mutex
 
 // Event 是时间线上的一行。
 type Event struct {
@@ -115,6 +120,60 @@ func (s Store) Write(record Record, rel string, data []byte) error {
 		return err
 	}
 	return writeFileAtomic(path, data)
+}
+
+// SaveLease 保存一条流程的运行租约。租约与 flow.json 分开，心跳更新不会覆盖
+// 执行期间刚写入的步骤状态。
+func (s Store) SaveLease(record Record, lease Lease) error {
+	leaseMu.Lock()
+	defer leaseMu.Unlock()
+	return s.saveLease(record, lease)
+}
+
+// LoadLease 读取一条流程的运行租约。
+func (s Store) LoadLease(record Record) (Lease, error) {
+	leaseMu.Lock()
+	defer leaseMu.Unlock()
+	return s.loadLease(record)
+}
+
+func (s Store) saveLease(record Record, lease Lease) error {
+	return s.Write(record, LeaseFileName, jsonBytes(lease))
+}
+
+func (s Store) loadLease(record Record) (Lease, error) {
+	data, err := s.Read(record, LeaseFileName)
+	if err != nil {
+		return Lease{}, err
+	}
+	var lease Lease
+	if err := json.Unmarshal(data, &lease); err != nil {
+		return Lease{}, err
+	}
+	return lease, nil
+}
+
+// UpdateLease 在一个进程内以单次临界区读取、修改并保存租约，避免心跳覆盖
+// 人工停止标记，也避免关闭租约时又被晚到的心跳写回 active。
+func (s Store) UpdateLease(record Record, update func(*Lease)) (Lease, error) {
+	leaseMu.Lock()
+	defer leaseMu.Unlock()
+	lease, err := s.loadLease(record)
+	if err != nil {
+		return Lease{}, err
+	}
+	update(&lease)
+	if err := s.saveLease(record, lease); err != nil {
+		return Lease{}, err
+	}
+	return lease, nil
+}
+
+// RequestLeaseStop 把人工停止请求写入租约。即使进程随后异常退出，恢复扫描器
+// 也不会把用户主动停止的流程重新启动。
+func (s Store) RequestLeaseStop(record Record) error {
+	_, err := s.UpdateLease(record, func(lease *Lease) { lease.StopRequested = true })
+	return err
 }
 
 // Read 读记录目录里的一个文件。

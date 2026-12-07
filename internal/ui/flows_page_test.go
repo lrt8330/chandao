@@ -219,6 +219,20 @@ func TestFlowsPageBusyPanelStops(t *testing.T) {
 	}
 }
 
+func TestFlowsPageShowsStageRailAndRecoveryState(t *testing.T) {
+	record := flowRecord(agentflow.StageExecuting, func(record *agentflow.Record) {
+		record.AutoRecoveryCount = 1
+		record.AutoRecoveryState = agentflow.AutoRecoveryStateRecovered
+		record.Pending = &agentflow.Step{Seq: 2, Name: "execute", Label: "执行", StartedAt: time.Now()}
+	})
+	app := startFlows(t, false, FlowHandlers{}, record)
+	app.Find("id:flow-stage-rail")
+	app.Find("id:flow-stage-0")
+	app.Find("id:flow-stage-5")
+	app.Find("id:flow-auto-recovery")
+	app.Find("text:已自动恢复 1 次")
+}
+
 // 执行失败：重试带上意见；验证没跑完时只给「重新验证」。
 func TestFlowsPageFailedPanel(t *testing.T) {
 	record := flowRecord(agentflow.StageExecFailed, func(record *agentflow.Record) {

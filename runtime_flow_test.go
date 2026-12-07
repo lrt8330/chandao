@@ -830,3 +830,18 @@ func TestFlowProjectsRoundTrip(t *testing.T) {
 		t.Fatalf("缺验证命令时的提示 = %q", got)
 	}
 }
+
+// 项目根路径落在 git 仓库里时，处理配置会被提交，保存要拦下来。
+func TestPathInsideGitRepo(t *testing.T) {
+	dir := t.TempDir()
+	if inside, _ := pathInsideGitRepo(dir); inside {
+		t.Fatal("普通临时目录不该被识别成仓库内")
+	}
+	if err := exec.Command("git", "init", dir).Run(); err != nil {
+		t.Skipf("git 不可用: %v", err)
+	}
+	inside, top := pathInsideGitRepo(dir)
+	if !inside || top == "" {
+		t.Fatalf("git init 后应识别为仓库内：inside=%v top=%q", inside, top)
+	}
+}

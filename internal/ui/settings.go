@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -83,26 +82,6 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	readOnlyError := core.NewSignal(cx, "")
 	agentMode := core.NewSignal(cx, modeText(props.data().Agent.Mode))
 	agentSendKey := core.NewSignal(cx, sendKeyText(props.data().Agent.SendKey))
-	// 项目代码路径：禅道项目名 → 本地代码目录。打开设置时按现有映射与当前
-	// 页事项的项目名生成行，输入值按项目名缓存，避免打字时重建输入框。
-	seedPaths := map[string]string{}
-	pathSignals := map[string]*core.Signal[string]{}
-	pendingPaths := map[string]string{}
-	ensurePathSignal := func(name string) *core.Signal[string] {
-		if s, ok := pathSignals[name]; ok {
-			return s
-		}
-		initial := seedPaths[name]
-		if v, ok := pendingPaths[name]; ok {
-			initial = v
-		}
-		s := core.NewSignal(cx, initial)
-		pathSignals[name] = s
-		return s
-	}
-	projectNames := core.NewSignalFunc(cx, []string{}, nil)
-	newProjectName := core.NewSignal(cx, "")
-	newProjectPath := core.NewSignal(cx, "")
 	// 未设置过超时（0）按默认 30 分钟展示与保存。
 	timeoutText := func(minutes int) string {
 		if minutes <= 0 {
@@ -217,10 +196,13 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			sendKey = "enter"
 		}
 		finish := func() {
-			projectPaths := make(map[string]string)
-			for _, name := range projectNames.Get() {
-				if path := strings.TrimSpace(ensurePathSignal(name).Get()); path != "" {
-					projectPaths[name] = path
+			// 同一张表服务两件事：代码目录写进 projectPaths（调度用），
+			// 代码目录 + 验证命令写进项目目录的 处理配置.json（处理流程用）。
+			drafts := draftFlowProjects()
+			projectPaths := make(map[string]string, len(drafts))
+			for _, config := range drafts {
+				if config.Repo != "" {
+					projectPaths[config.Name] = config.Repo
 				}
 			}
 			if props.OnSettings != nil {
@@ -254,7 +236,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			}
 			// 项目处理配置写的是项目目录里的文件，失败时留在对话框里让人改。
 			if props.Flow.SaveProjects != nil {
-				if message := props.Flow.SaveProjects(draftFlowProjects()); message != "" {
+				if message := props.Flow.SaveProjects(drafts); message != "" {
 					validationError.Set(message)
 					return
 				}
@@ -331,14 +313,38 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		cliThinking.Set(data.CLI.Thinking)
 		cliContext.Set(data.CLI.Context)
 		cliTimeout.Set(timeoutText(data.CLI.TimeoutMinutes))
-		seedPaths = make(map[string]string, len(data.Agent.ProjectPaths))
+		// 项目处理配置：代码目录来自「项目代码路径」映射，验证命令来自项目目录
+		// 里的 处理配置.json，两边按项目名合并成一行；当前页事项的项目名也列
+		// 出来，方便就地补配置。
+		for key := range flowRows {
+			delete(flowRows, key)
+		}
+		flowOrder.Set([]string{})
+		nextFlowRow = 0
+		repos := make(map[string]string, len(data.Agent.ProjectPaths))
 		for name, path := range data.Agent.ProjectPaths {
 			if name = strings.TrimSpace(name); name != "" {
-				seedPaths[name] = strings.TrimSpace(path)
+				repos[name] = strings.TrimSpace(path)
 			}
 		}
-		names := make(map[string]struct{}, len(seedPaths)+len(data.Items))
-		for name := range seedPaths {
+		verifies := map[string]string{}
+		if props.Flow.Projects != nil {
+			for _, config := range props.Flow.Projects() {
+				name := strings.TrimSpace(config.Name)
+				if name == "" {
+					continue
+				}
+				verifies[name] = strings.TrimSpace(config.Verify)
+				if repos[name] == "" {
+					repos[name] = strings.TrimSpace(config.Repo)
+				}
+			}
+		}
+		names := make(map[string]struct{}, len(repos)+len(data.Items))
+		for name := range repos {
+			names[name] = struct{}{}
+		}
+		for name := range verifies {
 			names[name] = struct{}{}
 		}
 		for _, item := range data.Items {
@@ -351,25 +357,8 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			projectList = append(projectList, name)
 		}
 		sort.Strings(projectList)
-		projectNames.Set(projectList)
 		for _, name := range projectList {
-			if s, ok := pathSignals[name]; ok {
-				s.Set(seedPaths[name])
-			}
-		}
-		pendingPaths = map[string]string{}
-		newProjectName.Set("")
-		newProjectPath.Set("")
-		// 项目处理配置：按项目目录里现有的 处理配置.json 回显。
-		for key := range flowRows {
-			delete(flowRows, key)
-		}
-		flowOrder.Set([]string{})
-		nextFlowRow = 0
-		if props.Flow.Projects != nil {
-			for _, config := range props.Flow.Projects() {
-				addFlowRow(config.Name, config.Repo, config.Verify)
-			}
+			addFlowRow(name, repos[name], verifies[name])
 		}
 		validationError.Set("")
 		popupError.Set("")
@@ -583,6 +572,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 							Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)},
 						core.Text{Content: "exe 可留空：客户端已启动时按窗口标题接管；未启动时填写安装路径", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 						ui.Input{TestID: "agent-projects-dir", Placeholder: "如 E:/1.1YPT/1Project", Value: agentProjectsDir.Get, OnChange: agentProjectsDir.Set},
+						core.Text{Content: "项目根路径不要设成代码仓库：处理配置.json 和 项目说明.md 写在这里，进了仓库会被提交上去。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
 							ui.Input{TestID: "agent-client", Placeholder: "zcode / qoder", Value: agentClient.Get, OnChange: agentClient.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
 							ui.Input{TestID: "agent-window-title", Placeholder: "默认 ZCode / Qoder", Value: agentWindowTitle.Get, OnChange: agentWindowTitle.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
@@ -722,60 +712,6 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 							return core.Text{TestID: "cli-test-output", Content: cliTestOutput.Get(), Selectable: core.SelectableOn,
 								Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)}
 						}},
-					}),
-					settingsGroup(cx, []core.Node{
-						core.Text{Content: "项目代码路径", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-						core.Text{Content: "每个禅道项目对应一个本地代码目录；调度时在该目录新建智能体会话。未配置的项目回退到项目根路径下的同名目录。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-						core.Dynamic(func(cx *core.Scope) core.Node {
-							names := projectNames.Get()
-							rows := make([]core.Node, 0, len(names)+2)
-							for _, name := range names {
-								sig := ensurePathSignal(name)
-								rows = append(rows, core.View{
-									Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-									Children: []core.Node{
-										core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{
-											core.Text{Content: name, MaxLines: 1, Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Text)},
-										}},
-										ui.Input{TestID: "project-path-" + name, Placeholder: "如 E:/work/" + name, Value: sig.Get, OnChange: sig.Set,
-											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-									},
-								})
-							}
-							if len(names) == 0 {
-								rows = append(rows, core.Text{Content: "当前列表里还没有项目；可在下面手动新增一条映射。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
-							}
-							rows = append(rows, core.View{
-								Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-								Children: []core.Node{
-									ui.Input{TestID: "new-project-name", Placeholder: "禅道项目名", Value: newProjectName.Get, OnChange: newProjectName.Set,
-										Style: core.Style{Width: core.Pt(150), FlexShrink: 0}},
-									ui.Input{TestID: "new-project-path", Placeholder: "本地代码目录", Value: newProjectPath.Get, OnChange: newProjectPath.Set,
-										Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-									ui.Button{Text: "添加映射", TestID: "add-project-path", Variant: ui.ButtonOutline, OnPress: func() {
-										name := strings.TrimSpace(newProjectName.Get())
-										if name == "" {
-											return
-										}
-										path := strings.TrimSpace(newProjectPath.Get())
-										if sig, ok := pathSignals[name]; ok {
-											sig.Set(path)
-										} else {
-											pendingPaths[name] = path
-											list := append([]string(nil), projectNames.Get()...)
-											if !slices.Contains(list, name) {
-												list = append(list, name)
-												sort.Strings(list)
-											}
-											projectNames.Set(list)
-										}
-										newProjectName.Set("")
-										newProjectPath.Set("")
-									}},
-								},
-							})
-							return core.View{Style: core.Style{Gap: 8}, Children: rows}
-						}),
 					}),
 					settingsGroup(cx, []core.Node{
 						core.View{

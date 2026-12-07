@@ -584,6 +584,11 @@ func (r *workbenchRuntime) saveFlowProjects(list []application.FlowProjectConfig
 	if root == "" {
 		return "请先填写项目根路径"
 	}
+	// 处理配置和项目说明写在项目根路径下。根路径若落在 git 仓库里，这些文件
+	// 会被一起提交上去——配置里带本地代码目录和验证命令，不该进版本管理。
+	if inside, top := pathInsideGitRepo(root); inside {
+		return "项目根路径在 git 仓库里（" + top + "），处理配置会被提交；请换一个代码仓库之外的目录"
+	}
 	keep := make(map[string]bool, len(list))
 	for _, item := range list {
 		name := strings.TrimSpace(item.Name)
@@ -622,6 +627,20 @@ func (r *workbenchRuntime) saveFlowProjects(list []application.FlowProjectConfig
 		_ = os.Remove(filepath.Join(root, entry.Name(), agentflow.ConfigFileName))
 	}
 	return ""
+}
+
+// pathInsideGitRepo 判断目录是否落在某个 git 仓库里，返回仓库根路径。
+func pathInsideGitRepo(dir string) (bool, string) {
+	cmd := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
+	out, err := cmd.Output()
+	if err != nil {
+		return false, ""
+	}
+	top := strings.TrimSpace(string(out))
+	if top == "" {
+		return false, ""
+	}
+	return true, top
 }
 
 // writeFlowProjectConfig 更新处理配置里的 repo/verify，其余字段原样保留。

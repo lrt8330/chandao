@@ -2357,10 +2357,21 @@ func TestSettingsFlowProjectsTable(t *testing.T) {
 		t.Fatal("点「添加项目」后没有新增一行")
 	}
 
+	// 「说明」展开多行编辑框，内容随保存交回去。
+	app.Press("id:flow-brief-toggle-flow-row-0")
+	app.Settle()
+	if !app.Exists("id:flow-brief-flow-row-0") {
+		t.Fatal("点「说明」后没有展开编辑框")
+	}
+	app.Type("id:flow-brief-flow-row-0", "# 演示项目说明")
+
 	app.Press("id:save-settings")
 	app.Settle()
 	// 新增的那行没填项目名，保存时跳过。
 	if len(saved) != 1 || saved[0].Name != "演示项目" || saved[0].Repo != "E:/code" || saved[0].Verify != "go test ./..." {
 		t.Fatalf("保存的项目处理配置 = %#v", saved)
+	}
+	if !strings.Contains(saved[0].Brief, "演示项目说明") {
+		t.Fatalf("项目说明没交回去 = %q", saved[0].Brief)
 	}
 }

@@ -123,18 +123,20 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	// 项目根路径下 <项目名>/处理配置.json。表格只是那份文件的编辑器，不另存
 	// 状态；行用序号做 key，输入时不会重建输入框。
 	type flowRowSignal struct {
-		name, repo, verify *core.Signal[string]
+		name, repo, verify, brief *core.Signal[string]
 	}
 	flowRows := map[string]*flowRowSignal{}
 	flowOrder := core.NewSignalFunc(cx, []string{}, nil)
+	expandedFlow := core.NewSignal(cx, "")
 	nextFlowRow := 0
-	addFlowRow := func(name, repo, verify string) {
+	addFlowRow := func(name, repo, verify, brief string) {
 		key := "flow-row-" + strconv.Itoa(nextFlowRow)
 		nextFlowRow++
 		flowRows[key] = &flowRowSignal{
 			name:   core.NewSignal(cx, name),
 			repo:   core.NewSignal(cx, repo),
 			verify: core.NewSignal(cx, verify),
+			brief:  core.NewSignal(cx, brief),
 		}
 		flowOrder.Set(append(append([]string{}, flowOrder.Get()...), key))
 	}
@@ -160,6 +162,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					Name:   name,
 					Repo:   strings.TrimSpace(row.repo.Get()),
 					Verify: strings.TrimSpace(row.verify.Get()),
+					Brief:  row.brief.Get(),
 				})
 			}
 		}
@@ -328,6 +331,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 			}
 		}
 		verifies := map[string]string{}
+		briefs := map[string]string{}
 		if props.Flow.Projects != nil {
 			for _, config := range props.Flow.Projects() {
 				name := strings.TrimSpace(config.Name)
@@ -335,6 +339,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 					continue
 				}
 				verifies[name] = strings.TrimSpace(config.Verify)
+				briefs[name] = config.Brief
 				if repos[name] == "" {
 					repos[name] = strings.TrimSpace(config.Repo)
 				}
@@ -358,8 +363,9 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 		}
 		sort.Strings(projectList)
 		for _, name := range projectList {
-			addFlowRow(name, repos[name], verifies[name])
+			addFlowRow(name, repos[name], verifies[name], briefs[name])
 		}
+		expandedFlow.Set("")
 		validationError.Set("")
 		popupError.Set("")
 		readOnlyError.Set("")
@@ -634,16 +640,37 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 								rowKey := key
 								rows = append(rows, core.View{
 									TestID: "flow-row-" + rowKey,
-									Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+									Style:  core.Style{Direction: core.Column, Gap: 4},
 									Children: []core.Node{
-										ui.Input{TestID: "flow-name-" + rowKey, Placeholder: "禅道项目名", Value: row.name.Get, OnChange: row.name.Set,
-											Style: core.Style{Width: core.Pt(120), FlexShrink: 0}},
-										ui.Input{TestID: "flow-repo-" + rowKey, Placeholder: "代码目录", Value: row.repo.Get, OnChange: row.repo.Set,
-											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-										ui.Input{TestID: "flow-verify-" + rowKey, Placeholder: "验证命令", Value: row.verify.Get, OnChange: row.verify.Set,
-											Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-										ui.Button{Text: "删除", TestID: "flow-remove-" + rowKey, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
-											OnPress: func() { removeFlowRow(rowKey) }},
+										core.View{
+											Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6},
+											Children: []core.Node{
+												ui.Input{TestID: "flow-name-" + rowKey, Placeholder: "禅道项目名", Value: row.name.Get, OnChange: row.name.Set,
+													Style: core.Style{Width: core.Pt(120), FlexShrink: 0}},
+												ui.Input{TestID: "flow-repo-" + rowKey, Placeholder: "代码目录", Value: row.repo.Get, OnChange: row.repo.Set,
+													Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+												ui.Input{TestID: "flow-verify-" + rowKey, Placeholder: "验证命令", Value: row.verify.Get, OnChange: row.verify.Set,
+													Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+												ui.Button{Text: "说明", TestID: "flow-brief-toggle-" + rowKey, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+													OnPress: func() {
+														if expandedFlow.Get() == rowKey {
+															expandedFlow.Set("")
+															return
+														}
+														expandedFlow.Set(rowKey)
+													}},
+												ui.Button{Text: "删除", TestID: "flow-remove-" + rowKey, Variant: ui.ButtonGhost, Size: ui.SizeSmall,
+													OnPress: func() { removeFlowRow(rowKey) }},
+											},
+										},
+										core.Show{When: func() bool { return expandedFlow.Get() == rowKey }, Then: func(cx *core.Scope) core.Node {
+											return core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
+												ui.Input{TestID: "flow-brief-" + rowKey, Multiline: true, Value: row.brief.Get, OnChange: row.brief.Set,
+													Placeholder: "项目说明：项目是什么、技术栈、构建命令、注意事项……每次调用都会带进提示词",
+													Style:       core.Style{MinHeight: core.Pt(120)}},
+												core.Text{Content: "保存后写进「项目目录/项目说明.md」；业务细节可以按主题拆到 业务/ 子目录，工具只列索引、CLI 按需读。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+											}}
+										}},
 									},
 								})
 							}
@@ -651,7 +678,7 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 								rows = append(rows, core.Text{Content: "还没有项目处理配置；点下面的「添加项目」新增一行。", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)})
 							}
 							rows = append(rows, ui.Button{Text: "添加项目", TestID: "flow-add", Variant: ui.ButtonOutline, Size: ui.SizeSmall,
-								OnPress: func() { addFlowRow("", "", "") }})
+								OnPress: func() { addFlowRow("", "", "", "") }})
 							return core.View{TestID: "flow-projects", Style: core.Style{Gap: 6}, Children: rows}
 						}),
 						ui.Tabs[string]{

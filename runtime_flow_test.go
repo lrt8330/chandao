@@ -784,7 +784,7 @@ func TestFlowProjectsRoundTrip(t *testing.T) {
 	}
 
 	message := fx.runtime.saveFlowProjects([]application.FlowProjectConfig{
-		{Name: flowProject, Repo: fx.repo, Verify: "go build ./..."},
+		{Name: flowProject, Repo: fx.repo, Verify: "go build ./...", Brief: "# 演示项目说明\n\n后端服务，Go 写的。"},
 		{Name: "新项目", Repo: "E:/work/new", Verify: "npm test"},
 	})
 	if message != "" {
@@ -810,6 +810,24 @@ func TestFlowProjectsRoundTrip(t *testing.T) {
 	}
 	if !strings.Contains(string(brief), "E:/work/new") || !strings.Contains(string(brief), "npm test") {
 		t.Fatalf("项目说明模板内容 = %q", brief)
+	}
+	// 人改过的说明写进文件；再保存一次时 Brief 留空，文件不该被清掉。
+	edited, err := os.ReadFile(filepath.Join(fx.root, flowProject, "项目说明.md"))
+	if err != nil {
+		t.Fatalf("项目说明: %v", err)
+	}
+	if !strings.Contains(string(edited), "后端服务，Go 写的") {
+		t.Fatalf("人改过的项目说明没写进去 = %q", edited)
+	}
+	if message := fx.runtime.saveFlowProjects([]application.FlowProjectConfig{
+		{Name: flowProject, Repo: fx.repo, Verify: "go build ./..."},
+		{Name: "新项目", Repo: "E:/work/new", Verify: "npm test"},
+	}); message != "" {
+		t.Fatalf("saveFlowProjects = %q", message)
+	}
+	again, err := os.ReadFile(filepath.Join(fx.root, flowProject, "项目说明.md"))
+	if err != nil || !strings.Contains(string(again), "后端服务，Go 写的") {
+		t.Fatalf("Brief 留空时不该清掉已有说明: %v %q", err, again)
 	}
 
 	// 表格里删掉的项目：只删处理配置，目录和说明留着。

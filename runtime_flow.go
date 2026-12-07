@@ -570,6 +570,9 @@ func (r *workbenchRuntime) flowProjects() []application.FlowProjectConfig {
 		if json.Unmarshal(data, &raw) == nil {
 			item.Repo, item.Verify = raw.Repo, raw.Verify
 		}
+		if brief, err := os.ReadFile(filepath.Join(root, entry.Name(), agentdispatch.ProjectBriefFile)); err == nil {
+			item.Brief = string(brief)
+		}
 		list = append(list, item)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Name < list[j].Name })
@@ -612,7 +615,7 @@ func (r *workbenchRuntime) saveFlowProjects(list []application.FlowProjectConfig
 		if err := writeFlowProjectConfig(dir, repo, verify); err != nil {
 			return "写处理配置失败：" + err.Error()
 		}
-		if err := ensureProjectBrief(dir, name, repo, verify); err != nil {
+		if err := writeProjectBrief(dir, name, repo, verify, item.Brief); err != nil {
 			return "写项目说明失败：" + err.Error()
 		}
 	}
@@ -659,9 +662,16 @@ func writeFlowProjectConfig(dir, repo, verify string) error {
 	return os.WriteFile(path, append(data, '\n'), 0o644)
 }
 
-// ensureProjectBrief 在项目目录里没有 项目说明.md 时放一份带占位符的模板。
-func ensureProjectBrief(dir, name, repo, verify string) error {
+// writeProjectBrief 写项目说明：人改过的正文优先；留空时不动已有文件，缺
+// 文件才放一份带占位符的模板。
+func writeProjectBrief(dir, name, repo, verify, brief string) error {
 	path := filepath.Join(dir, agentdispatch.ProjectBriefFile)
+	if text := strings.TrimSpace(brief); text != "" {
+		if !strings.HasSuffix(text, "\n") {
+			text += "\n"
+		}
+		return os.WriteFile(path, []byte(text), 0o644)
+	}
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}

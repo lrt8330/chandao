@@ -278,6 +278,68 @@ func TestFlowsPageOverviewAndQueuePrioritizeHumanWork(t *testing.T) {
 	}
 }
 
+func TestFlowRiskSummaryAndFocusFilter(t *testing.T) {
+	clean := flowRecord(agentflow.StagePlanReview, nil)
+	if got := flowRiskCount(clean); got != 0 {
+		t.Fatalf("clean flow risks = %d, want 0", got)
+	}
+	if got := flowNextAction(clean); !strings.Contains(got, "批准") {
+		t.Fatalf("plan next action = %q", got)
+	}
+	risky := flowRecord(agentflow.StageResultReview, func(record *agentflow.Record) {
+		record.FinalVerify = &agentflow.RunResult{ExitCode: 1, Output: "FAIL"}
+		record.Error = "整体验证没有通过"
+	})
+	if got := flowRiskSummary(risky); got != "验证未通过" {
+		t.Fatalf("risk summary = %q", got)
+	}
+	if got := filterFlowFocus([]agentflow.Record{clean, risky}, "risk"); len(got) != 1 || got[0].Key() != risky.Key() {
+		t.Fatalf("risk focus = %+v", got)
+	}
+}
+
+func TestFlowOverviewMetricFocusesQueue(t *testing.T) {
+	waiting := flowRecord(agentflow.StagePlanReview, nil)
+	risky := flowRecord(agentflow.StageResultReview, func(record *agentflow.Record) {
+		record.ID = "result-risk"
+		record.FinalVerify = &agentflow.RunResult{ExitCode: 1}
+		record.Error = "整体验证没有通过"
+	})
+	app := startFlows(t, false, FlowHandlers{}, waiting, risky)
+	app.Find("id:flow-card-" + waiting.Key())
+	app.Find("id:flow-card-" + risky.Key())
+	app.Press("id:flow-metric-waiting")
+	app.Settle()
+	app.Find("id:flow-focus-clear")
+	app.Find("id:flow-card-" + risky.Key())
+	if app.Exists("id:flow-card-" + waiting.Key()) {
+		t.Fatal("waiting metric should filter the queue to risky result only")
+	}
+	app.Press("id:flow-focus-clear")
+	app.Settle()
+	app.Find("id:flow-card-" + waiting.Key())
+}
+
+func TestFlowsPageDecisionCardsAndRiskBadges(t *testing.T) {
+	plan := flowRecord(agentflow.StagePlanReview, nil)
+	result := flowRecord(agentflow.StageResultReview, func(record *agentflow.Record) {
+		record.ID = "result-risk"
+		record.FinalVerify = &agentflow.RunResult{ExitCode: 1, Output: "FAIL"}
+		record.Error = "整体验证没有通过"
+	})
+	app := startFlows(t, false, FlowHandlers{}, plan, result)
+	app.Find("id:flow-risk-" + result.Key())
+	app.Find("id:flow-card-" + plan.Key())
+
+	app = startFlowDetail(t, false, FlowHandlers{}, plan)
+	app.Find("id:flow-decision-summary")
+	app.Find("id:flow-decision-card")
+
+	app = startFlowDetail(t, false, FlowHandlers{}, result)
+	app.Find("id:flow-result-decision-card")
+	app.Find("text:先处理风险")
+}
+
 // 执行失败：重试带上意见；验证没跑完时只给「重新验证」。
 func TestFlowsPageFailedPanel(t *testing.T) {
 	record := flowRecord(agentflow.StageExecFailed, func(record *agentflow.Record) {
@@ -296,7 +358,7 @@ func TestFlowsPageFailedPanel(t *testing.T) {
 	app = startFlowDetail(t, false, FlowHandlers{}, flowRecord(agentflow.StageExecFailed, func(record *agentflow.Record) {
 		record.FailedAt = agentflow.FailedAtVerify
 	}))
-	app.Find("text:重新验证")
+	app.Find("id:flow-retry")
 	if app.Exists("id:flow-retry-feedback") {
 		t.Fatal("re-verify needs no feedback box")
 	}

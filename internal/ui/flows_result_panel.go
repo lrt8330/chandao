@@ -26,6 +26,7 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		children := []core.Node{p.head(cx)}
 		children = append(children, flowResultSummary(cx, record)...)
 		children = append(children, flowResultWarnings(cx, record)...)
+		children = append(children, flowResultDecisionCard(cx, record))
 		children = append(children, flowOutcome(cx, record)...)
 		children = append(children, flowResultChanges(cx, files, record)...)
 		children = append(children,
@@ -62,6 +63,30 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		}},
 		"改动已经在你的工作目录里，没有提交。接受后进入写回，写不写回禅道、提交不提交代码都由你决定；放弃不会撤销这些改动，要撤回请用上面的差异反向打补丁。")
 	return body, actions
+}
+
+func flowResultDecisionCard(cx *core.Scope, record agentflow.Record) core.Node {
+	colors := ui.ColorsOf(cx)
+	risk := flowRiskCount(record)
+	decision := "结果待确认：检查验证和改动摘要后决定是否接受"
+	if risk > 0 {
+		decision = "结果待确认：先处理风险，再决定是否接受"
+	}
+	return core.View{TestID: "flow-result-decision-card", Style: core.Style{Gap: 4, Padding: core.Symmetric(9, 11), CornerRadius: 9}, StyleFunc: func() core.Style {
+		ink := colors.Accent()
+		if risk > 0 {
+			ink = colors.Danger()
+		}
+		return core.Style{Background: ui.Alpha(ink, 0.07), BorderWidth: 1, BorderColor: ui.Alpha(ink, 0.25)}
+	}, Children: []core.Node{
+		core.Text{Content: decision, Style: ui.TypeLabel.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
+		core.Text{Content: fmt.Sprintf("%d 项风险 · 接受后进入写回待定，改动仍留在当前工作目录", risk), Style: ui.TypeCaption, StyleFunc: ui.Colored(func() core.Color {
+			if risk > 0 {
+				return colors.Danger()
+			}
+			return colors.Muted()
+		})},
+	}}
 }
 
 // flowResultSummary 是结论卡：验证结果、改动规模、执行了几次。

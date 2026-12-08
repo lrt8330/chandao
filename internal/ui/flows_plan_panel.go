@@ -180,6 +180,7 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 
 	children := []core.Node{
 		p.head(cx),
+		flowDecisionCard(cx, record),
 		flowHint(cx, "梳理报告由 CLI 只读生成；工具核对了小节是否齐全、证据指不指得到、梳理期间有没有改文件。方案和验收标准由你定。"),
 	}
 	children = append(children, readonly...)
@@ -187,6 +188,31 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 	children = append(children, flowChecks(cx, record.Checks)...)
 	children = append(children, editable...)
 	return core.View{TestID: "flow-plan", Style: core.Style{Gap: 10}, Children: children}, actions
+}
+
+// flowDecisionCard 把方案确认前真正需要人判断的内容提到报告之前，减少
+// 用户在长篇梳理正文里寻找风险和下一步的成本。
+func flowDecisionCard(cx *core.Scope, record agentflow.Record) core.Node {
+	colors := ui.ColorsOf(cx)
+	questions := len(flowList(record.Report, "需要你确认"))
+	acceptance := len(flowList(record.Report, "验收标准"))
+	risk := flowRiskCount(record)
+	decision := "方案待确认：检查验收标准和人工问题后再批准"
+	if questions == 0 {
+		decision = "方案待确认：检查验收标准后再批准"
+	}
+	items := []core.Node{
+		core.Text{Content: decision, Style: ui.TypeLabel.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
+		core.Text{Content: fmt.Sprintf("验收标准 %d 条 · 需要回答 %d 个问题", acceptance, questions), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+	}
+	if risk > 0 {
+		items = append(items, core.Text{Content: "风险摘要：" + flowRiskSummary(record), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Danger)})
+	} else {
+		items = append(items, core.Text{Content: "风险摘要：暂未发现需要额外处理的风险", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Up)})
+	}
+	return core.View{TestID: "flow-decision-card", Style: core.Style{Gap: 4, Padding: core.Symmetric(9, 11), CornerRadius: 9}, StyleFunc: func() core.Style {
+		return core.Style{Background: ui.Alpha(colors.Accent(), 0.06), BorderWidth: 1, BorderColor: ui.Alpha(colors.Accent(), 0.22)}
+	}, Children: items}
 }
 
 func flowLabel(cx *core.Scope, text string) core.Node {

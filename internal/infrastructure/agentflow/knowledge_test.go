@@ -45,6 +45,25 @@ func TestKnowledgeStoreDraftApprovalAndRecall(t *testing.T) {
 	}
 }
 
+func TestKnowledgeStoreUpdateEditableFields(t *testing.T) {
+	dir := t.TempDir()
+	store := KnowledgeStore{ProjectDir: dir}
+	if err := store.AddDraft(KnowledgeEntry{ID: "k1", Title: "旧标题", Content: "旧内容", Project: "项目", Tags: []string{"旧"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Update(KnowledgeEntry{ID: "k1", Title: "新标题", Content: "新内容", Project: "项目", Kind: "business_rule", Status: KnowledgeDraft, Tags: []string{"新", "规则"}, Evidence: 2, Confidence: 80}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.Load()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("Load = %#v, %v", entries, err)
+	}
+	got := entries[0]
+	if got.Title != "新标题" || got.Content != "新内容" || got.Evidence != 2 || got.Confidence != 80 || len(got.Tags) != 2 {
+		t.Fatalf("updated entry = %#v", got)
+	}
+}
+
 func TestAnalysisPromptIsStructuredAndBounded(t *testing.T) {
 	record := Record{Project: "项目甲", ItemType: "bug", ItemID: "12", Title: "回调重复", Stage: StageResultReview, Report: Report{Sections: map[string]string{"问题": strings.Repeat("问题 ", 1000), "方案": "加幂等", "验收标准": "重复请求只处理一次"}}, UpdatedAt: time.Now()}
 	prompt := AnalysisPrompt([]Record{record})

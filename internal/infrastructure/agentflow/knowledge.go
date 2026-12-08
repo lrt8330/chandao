@@ -113,6 +113,60 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 	}
 	return tx.Commit()
 }
+
+// Update replaces the editable fields of an existing entry and keeps its
+// counters, timestamps and source links unless the caller supplies them.
+func (s KnowledgeStore) Update(e KnowledgeEntry) error {
+	if strings.TrimSpace(e.ID) == "" {
+		return errors.New("知识条目编号为空")
+	}
+	if strings.TrimSpace(e.Content) == "" {
+		return errors.New("知识内容为空")
+	}
+	if strings.TrimSpace(e.Title) == "" {
+		e.Title = "未命名业务知识"
+	}
+	if e.Status != KnowledgeDraft && e.Status != KnowledgeApproved && e.Status != KnowledgeRejected {
+		return errors.New("无效的知识状态")
+	}
+	ctx := context.Background()
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().Format(time.RFC3339Nano)
+	result, err := tx.ExecContext(ctx, `UPDATE knowledge_entries SET project=?,title=?,content=?,kind=?,status=?,evidence_level=?,confidence=?,updated_at=? WHERE id=?`, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, now, e.ID)
+	if err != nil {
+		return err
+	}
+	count, _ := result.RowsAffected()
+	if count == 0 {
+		return errors.New("没有找到知识条目")
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM knowledge_tags WHERE entry_id=?`, e.ID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM knowledge_sources WHERE entry_id=?`, e.ID); err != nil {
+		return err
+	}
+	for _, tag := range unique(e.Tags) {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO knowledge_tags(entry_id,tag) VALUES(?,?)`, e.ID, tag); err != nil {
+			return err
+		}
+	}
+	for _, key := range unique(e.SourceKeys) {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO knowledge_sources(entry_id,source_key) VALUES(?,?)`, e.ID, key); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
 func (s KnowledgeStore) Load() ([]KnowledgeEntry, error) {
 	ctx := context.Background()
 	db, err := s.open(ctx)

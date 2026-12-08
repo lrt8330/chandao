@@ -431,14 +431,15 @@ const (
 type workbenchPanel string
 
 const (
-	panelList   workbenchPanel = "list"
-	panelReview workbenchPanel = "review"
-	panelMine   workbenchPanel = "mine"
-	panelReport workbenchPanel = "report"
-	panelAgents workbenchPanel = "agents"
-	panelFlows  workbenchPanel = "cli-flows"
-	panelNotify workbenchPanel = "notify"
-	panelLogs   workbenchPanel = "logs"
+	panelList      workbenchPanel = "list"
+	panelReview    workbenchPanel = "review"
+	panelMine      workbenchPanel = "mine"
+	panelReport    workbenchPanel = "report"
+	panelAgents    workbenchPanel = "agents"
+	panelFlows     workbenchPanel = "cli-flows"
+	panelKnowledge workbenchPanel = "business-knowledge"
+	panelNotify    workbenchPanel = "notify"
+	panelLogs      workbenchPanel = "logs"
 )
 
 const (
@@ -682,6 +683,8 @@ func workbenchContent(cx *core.Scope, m *workbenchModel) core.Node {
 					return agentRunsPage{props: m.props, toaster: m.toaster, onFocusItem: m.focusAgentRunItem}
 				case panelFlows:
 					return flowsPage{props: m.props, toaster: m.toaster}
+				case panelKnowledge:
+					return knowledgePage{props: m.props, toaster: m.toaster}
 				case panelNotify:
 					return notifyHistoryPage{props: m.props}
 				case panelLogs:

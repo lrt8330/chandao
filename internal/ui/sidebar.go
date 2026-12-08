@@ -193,6 +193,11 @@ func workbenchSidebar(cx *core.Scope, m sidebarModel) core.Node {
 			m.panel.Set(panelFlows)
 		}))
 	}
+	if m.props.Flow.LoadKnowledge != nil {
+		add(m.row(lucide.BookOpen, "业务知识", "nav-knowledge", nil, func() bool { return m.panel.Get() == panelKnowledge }, func() {
+			m.panel.Set(panelKnowledge)
+		}))
+	}
 
 	if m.props.NotifyHistory != nil || m.props.OnLoadLogs != nil {
 		rows = append(rows, sidebarSection(cx, "系统", 16))

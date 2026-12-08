@@ -1035,6 +1035,83 @@ func (r *workbenchRuntime) saveFlowKnowledge(project, title, content string, sou
 	done("")
 }
 
+func (r *workbenchRuntime) knowledgeProjectDir(project string) (string, error) {
+	return agentdispatch.ProjectContextDir(strings.TrimSpace(r.data.Get().Agent.ProjectsDir), strings.TrimSpace(project))
+}
+
+func (r *workbenchRuntime) loadKnowledge(done func([]agentflow.KnowledgeEntry, string)) {
+	if done == nil {
+		return
+	}
+	go func() {
+		defer r.guardPanic("读取业务知识")
+		var all []agentflow.KnowledgeEntry
+		for _, project := range r.flowProjects() {
+			dir, err := r.knowledgeProjectDir(project.Name)
+			if err != nil {
+				continue
+			}
+			entries, err := (agentflow.KnowledgeStore{ProjectDir: dir}).Load()
+			if err != nil {
+				r.cx.Post(func() { done(nil, "读取业务知识失败："+err.Error()) })
+				return
+			}
+			all = append(all, entries...)
+		}
+		sort.SliceStable(all, func(i, j int) bool { return all[i].UpdatedAt.After(all[j].UpdatedAt) })
+		r.cx.Post(func() { done(all, "") })
+	}()
+}
+
+func (r *workbenchRuntime) saveKnowledgeEntry(entry agentflow.KnowledgeEntry, done func(string)) {
+	if done == nil {
+		return
+	}
+	go func() {
+		defer r.guardPanic("保存业务知识")
+		dir, err := r.knowledgeProjectDir(entry.Project)
+		if err == nil {
+			store := agentflow.KnowledgeStore{ProjectDir: dir}
+			if entry.ID == "" {
+				err = store.AddDraft(entry)
+			} else {
+				err = store.Update(entry)
+			}
+		}
+		message := ""
+		if err != nil {
+			message = "保存业务知识失败：" + err.Error()
+		}
+		r.cx.Post(func() { done(message) })
+	}()
+}
+
+func (r *workbenchRuntime) setKnowledgeStatus(id, status string, done func(string)) {
+	if done == nil {
+		return
+	}
+	go func() {
+		defer r.guardPanic("更新业务知识状态")
+		var found error = errors.New("没有找到知识条目")
+		for _, project := range r.flowProjects() {
+			dir, err := r.knowledgeProjectDir(project.Name)
+			if err != nil {
+				continue
+			}
+			store := agentflow.KnowledgeStore{ProjectDir: dir}
+			if err = store.SetStatus(id, status); err == nil {
+				found = nil
+				break
+			}
+		}
+		message := ""
+		if found != nil {
+			message = "更新业务知识状态失败：" + found.Error()
+		}
+		r.cx.Post(func() { done(message) })
+	}()
+}
+
 // flowTimeline 读一条流程的事件流。
 func (r *workbenchRuntime) flowTimeline(key string, done func([]agentflow.Event, string)) {
 	if done == nil {

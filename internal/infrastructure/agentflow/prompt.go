@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	maxAnalysisRecords = 24
+	maxAnalysisRecords     = 24
 	maxAnalysisPromptBytes = 64 << 10
 )
 

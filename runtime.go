@@ -2014,7 +2014,11 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 
 	go func() {
 		defer r.guardPanic("我的工作轮询")
-		var previous map[string]domain.Item
+		// seen 记着本次会话里已经见过的事项及其状态，只增不减。事项暂时离开
+		// 列表（翻页边界、服务端返回残页、列表重新排序）再回来时不能当成
+		// 「新增」再弹一次——用户早就见过并关掉过它了，那正是「明明点过关闭
+		// 又弹出来」的来源。
+		seen := make(map[string]string)
 		first := true
 		var lastCycleStart time.Time
 		for {
@@ -2055,8 +2059,8 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 			if !ok {
 				continue
 			}
-			changes := domain.DetectChanges(previous, current, first)
-			previous = current
+			// 主轮询基线里已有的事项交给主轮询报，这里不重复弹。
+			changes := myWorkChanges(seen, session.controller.KnownStatuses(), current, first)
 			first = false
 			if len(changes) == 0 || !r.data.Get().NotificationsEnabled {
 				continue
@@ -2074,6 +2078,36 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 			})
 		}
 	}()
+}
+
+// myWorkChanges 比较「我的工作」两轮快照，只报真正第一次见到的新增和真实的
+// 状态变化。
+//
+// 两处都与「和上一轮做差集」不同：seen 只增不减，事项离开列表再回来不算新增；
+// known 是主轮询各份基线里已有的事项，两边都看得到的事项只由主轮询报，避免同
+// 一个 Bug 被两条轮询通道各弹一次、关掉之后又被另一条重新弹出来。
+func myWorkChanges(seen, known map[string]string, current map[string]domain.Item, first bool) []domain.Change {
+	changes := make([]domain.Change, 0, len(current))
+	for key, item := range current {
+		previous, existed := seen[key]
+		seen[key] = item.Status
+		if _, tracked := known[key]; tracked {
+			continue
+		}
+		switch {
+		case !existed:
+			// 首轮只用来建立基线，历史事项不算新增。
+			if !first {
+				changes = append(changes, domain.Change{Kind: domain.ChangeNew, Item: item})
+			}
+		case previous != item.Status:
+			changes = append(changes, domain.Change{Kind: domain.ChangeStatus, Item: item, Old: previous, New: item.Status})
+		}
+	}
+	sort.Slice(changes, func(i, j int) bool {
+		return changes[i].Item.Key() < changes[j].Item.Key()
+	})
+	return changes
 }
 
 func myWorkPollDelay(interval, cycleElapsed time.Duration) time.Duration {

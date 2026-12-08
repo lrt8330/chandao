@@ -1066,6 +1066,27 @@ func (c *Controller) currentStatus(item domain.Item) (string, bool) {
 	return "", false
 }
 
+// KnownStatuses 返回各份基线里已有的事项及其状态：指派基线加上按编号打开的、
+// 待我评审、「我创建的 Bug」和「我的」页的其余列表。四份表里都没有的事项才算
+// 应用没见过。「我的工作」轮询靠它避让主轮询——同一个事项两边都看得到，只该
+// 由主轮询报一次，否则用户刚关掉的提醒会被另一条通道重新弹出来。
+func (c *Controller) KnownStatuses() map[string]string {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	known := make(map[string]string, len(c.snapshot.Items))
+	for key, item := range c.snapshot.Items {
+		known[key] = item.Status
+	}
+	for _, table := range c.sideBaselines() {
+		for key, item := range table {
+			if _, ok := known[key]; !ok {
+				known[key] = item.Status
+			}
+		}
+	}
+	return known
+}
+
 // FetchItemDetailByID 读取任意事项的完整详情，不要求它仍在当前基线里
 // （已完成事项也要能查看；MCP 等只读调用使用）。
 func (c *Controller) FetchItemDetailByID(ctx context.Context, itemType domain.ItemType, id string) (domain.ItemDetail, error) {

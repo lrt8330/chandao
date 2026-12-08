@@ -19,10 +19,19 @@ type knowledgePage struct {
 	toaster *ui.Toaster
 }
 
+// knowledgeIndexedEntry keeps the expensive searchable projection out of the
+// render path. Search can run on every keystroke without joining, truncating,
+// and lowercasing the full knowledge corpus again.
+type knowledgeIndexedEntry struct {
+	entry      agentflow.KnowledgeEntry
+	searchable string
+}
+
 func (p knowledgePage) Render(cx *core.Scope) core.Node {
 	useWorkbenchTheme(cx)
 	colors := ui.ColorsOf(cx)
 	entries := core.NewSignal(cx, &[]agentflow.KnowledgeEntry{})
+	indexedEntries := core.NewSignalFunc(cx, []knowledgeIndexedEntry{}, nil)
 	selected := core.NewSignal(cx, "")
 	loading := core.NewSignal(cx, false)
 	errText := core.NewSignal(cx, "")
@@ -56,6 +65,12 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 				errText.Set(err)
 				return
 			}
+			indexed := make([]knowledgeIndexedEntry, 0, len(list))
+			for _, entry := range list {
+				searchable := entry.Title + " " + entry.Project + " " + entry.Kind + " " + strings.Join(entry.Tags, " ") + " " + strings.Join(entry.SourceKeys, " ") + " " + truncateKnowledge(entry.Content, 800)
+				indexed = append(indexed, knowledgeIndexedEntry{entry: entry, searchable: strings.ToLower(searchable)})
+			}
+			indexedEntries.Set(indexed)
 			entries.Set(&list)
 		})
 	}
@@ -74,6 +89,7 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 	}
 	newEntry := func() {
 		selected.Set("")
+		detailOpen.Set(false)
 		title.Set("")
 		project.Set("")
 		kind.Set("business_rule")
@@ -87,15 +103,15 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 	filtered := func() []agentflow.KnowledgeEntry {
 		needle := strings.ToLower(strings.TrimSpace(query.Get()))
 		out := make([]agentflow.KnowledgeEntry, 0)
-		for _, e := range *entries.Get() {
+		for _, indexed := range indexedEntries.Get() {
+			e := indexed.entry
 			if statusFilter.Get() != "" && e.Status != statusFilter.Get() {
 				continue
 			}
 			if kindFilter.Get() != "" && e.Kind != kindFilter.Get() {
 				continue
 			}
-			searchable := e.Title + " " + e.Project + " " + e.Kind + " " + strings.Join(e.Tags, " ") + " " + strings.Join(e.SourceKeys, " ") + " " + truncateKnowledge(e.Content, 800)
-			if strings.Contains(strings.ToLower(searchable), needle) {
+			if strings.Contains(indexed.searchable, needle) {
 				out = append(out, e)
 			}
 		}
@@ -158,11 +174,11 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 		}, Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{
 				ui.Input{TestID: "knowledge-query", Placeholder: "搜索标题、项目、类型、标签或来源", Value: query.Get, OnChange: func(value string) { query.Set(value); visibleLimit.Set(60) }, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(180)}},
-				knowledgeFilters(cx, statusFilter),
+				knowledgeFilters(cx, statusFilter, func() { visibleLimit.Set(60) }),
 			}},
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
 				core.Text{Content: "类型", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-				knowledgeKindFilters(kindFilter),
+				knowledgeKindFilters(kindFilter, func() { visibleLimit.Set(60) }),
 			}},
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				list := filtered()
@@ -285,23 +301,28 @@ func knowledgeEditorDialog(cx *core.Scope, open *core.Signal[bool], title, proje
 		return strings.TrimSpace(content.Get()) == "" || strings.TrimSpace(project.Get()) == ""
 	}, OnPress: save}}}
 }
-func knowledgeFilters(cx *core.Scope, status *core.Signal[string]) core.Node {
-	return core.View{TestID: "knowledge-filters", Style: core.Style{Direction: core.Row, Gap: 5, Wrap: core.Wrap}, Children: []core.Node{knowledgeFilterButton("全部", "", status), knowledgeFilterButton("待审核", agentflow.KnowledgeDraft, status), knowledgeFilterButton("已批准", agentflow.KnowledgeApproved, status), knowledgeFilterButton("已退回", agentflow.KnowledgeRejected, status)}}
+func knowledgeFilters(cx *core.Scope, status *core.Signal[string], reset ...func()) core.Node {
+	return core.View{TestID: "knowledge-filters", Style: core.Style{Direction: core.Row, Gap: 5, Wrap: core.Wrap}, Children: []core.Node{knowledgeFilterButton("全部", "", status, reset...), knowledgeFilterButton("待审核", agentflow.KnowledgeDraft, status, reset...), knowledgeFilterButton("已批准", agentflow.KnowledgeApproved, status, reset...), knowledgeFilterButton("已退回", agentflow.KnowledgeRejected, status, reset...)}}
 }
-func knowledgeFilterButton(label, value string, state *core.Signal[string]) core.Node {
+func knowledgeFilterButton(label, value string, state *core.Signal[string], reset ...func()) core.Node {
 	variant := ui.ButtonOutline
 	if state.Get() == value {
 		variant = ui.ButtonTinted
 	}
-	return ui.Button{Text: label, Variant: variant, Size: ui.SizeSmall, OnPress: func() { state.Set(value) }}
+	return ui.Button{Text: label, Variant: variant, Size: ui.SizeSmall, OnPress: func() {
+		state.Set(value)
+		if len(reset) > 0 && reset[0] != nil {
+			reset[0]()
+		}
+	}}
 }
 
-func knowledgeKindFilters(state *core.Signal[string]) core.Node {
+func knowledgeKindFilters(state *core.Signal[string], reset ...func()) core.Node {
 	return core.View{TestID: "knowledge-kind-filters", Style: core.Style{Direction: core.Row, Gap: 5, Wrap: core.Wrap}, Children: []core.Node{
-		knowledgeFilterButton("全部", "", state),
-		knowledgeFilterButton("业务规则", "business_rule", state),
-		knowledgeFilterButton("流程项", "process", state),
-		knowledgeFilterButton("接口约束", "interface", state),
+		knowledgeFilterButton("全部", "", state, reset...),
+		knowledgeFilterButton("业务规则", "business_rule", state, reset...),
+		knowledgeFilterButton("流程项", "process", state, reset...),
+		knowledgeFilterButton("接口约束", "interface", state, reset...),
 	}}
 }
 
@@ -417,11 +438,13 @@ func knowledgeDetailDialog(cx *core.Scope, open *core.Signal[bool], entries *cor
 		if !shown {
 			close()
 		}
-	}, Label: "知识详情", StyleFunc: func() core.Style { return detailDialogChrome(cx) }, Children: []core.Node{
-		core.Dynamic(func(cx *core.Scope) core.Node {
-			current := entry()
-			return knowledgeReadPanel(cx, []agentflow.KnowledgeEntry{current}, current.ID, edit, approve, reject)
-		}),
+	}, Title: "知识详情", StyleFunc: func() core.Style { return detailDialogChrome(cx) }, Children: []core.Node{
+		ui.ScrollView{TestID: "knowledge-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}}, Children: []core.Node{
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				current := entry()
+				return knowledgeReadPanel(cx, []agentflow.KnowledgeEntry{current}, current.ID, edit, approve, reject)
+			}),
+		}},
 	}, Footer: []core.Node{ui.Button{Text: "关闭", TestID: "knowledge-detail-close", Variant: ui.ButtonOutline, OnPress: close}}}
 }
 

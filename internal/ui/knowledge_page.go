@@ -37,6 +37,9 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 	confidence := core.NewSignal(cx, "0")
 	query := core.NewSignal(cx, "")
 	statusFilter := core.NewSignal(cx, "")
+	kindFilter := core.NewSignal(cx, "")
+	detailOpen := core.NewSignal(cx, false)
+	visibleLimit := core.NewSignal(cx, 60)
 
 	load := func() {
 		if p.props.Flow.LoadKnowledge == nil {
@@ -67,6 +70,7 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 		evidence.Set(fmt.Sprint(entry.Evidence))
 		confidence.Set(fmt.Sprint(entry.Confidence))
 		editing.Set(false)
+		detailOpen.Set(true)
 	}
 	newEntry := func() {
 		selected.Set("")
@@ -87,7 +91,11 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 			if statusFilter.Get() != "" && e.Status != statusFilter.Get() {
 				continue
 			}
-			if strings.Contains(strings.ToLower(e.Title+" "+e.Project+" "+e.Content), needle) {
+			if kindFilter.Get() != "" && e.Kind != kindFilter.Get() {
+				continue
+			}
+			searchable := e.Title + " " + e.Project + " " + e.Kind + " " + strings.Join(e.Tags, " ") + " " + strings.Join(e.SourceKeys, " ") + " " + truncateKnowledge(e.Content, 800)
+			if strings.Contains(strings.ToLower(searchable), needle) {
 				out = append(out, e)
 			}
 		}
@@ -133,56 +141,87 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 			status.Set(next)
 			load()
 			editing.Set(false)
+			detailOpen.Set(false)
 		})
 	}
 	load()
 	return core.View{TestID: "knowledge-page", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 12}, Children: []core.Node{
 		pageHeader(cx, "业务知识", func() string {
-			return fmt.Sprintf("%d 条知识 · 草稿可编辑，批准后才参与召回", len(*entries.Get()))
+			return fmt.Sprintf("%d 条知识 · 点击列表项查看详情，草稿可编辑，批准后才参与召回", len(*entries.Get()))
 		},
 			ui.Button{Text: "新增知识", TestID: "knowledge-new", Variant: ui.ButtonTinted, Icon: lucide.Plus, OnPress: newEntry},
 			ui.Button{Text: "刷新", TestID: "knowledge-refresh", Variant: ui.ButtonOutline, Icon: lucide.RefreshCw, OnPress: load}),
-		knowledgeStats(cx, *entries.Get()),
+		core.Dynamic(func(cx *core.Scope) core.Node { return knowledgeStats(cx, *entries.Get()) }),
 		knowledgeEditorDialog(cx, editing, title, project, kind, content, tags, evidence, confidence, status, errText, save, func() { editing.Set(false) }, p.props.Flow.KnowledgeProjects),
-		core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), Gap: 12}, Children: []core.Node{
-			core.View{TestID: "knowledge-list", Style: core.Style{Width: core.Pt(330), FlexShrink: 0, MinHeight: core.Pt(0), Gap: 8}, Children: []core.Node{
-				ui.Input{TestID: "knowledge-query", Placeholder: "搜索标题、项目或内容", Value: query.Get, OnChange: query.Set},
+		core.View{TestID: "knowledge-list", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 10, Padding: core.All(12), CornerRadius: 12}, StyleFunc: func() core.Style {
+			return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
+		}, Children: []core.Node{
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{
+				ui.Input{TestID: "knowledge-query", Placeholder: "搜索标题、项目、类型、标签或来源", Value: query.Get, OnChange: func(value string) { query.Set(value); visibleLimit.Set(60) }, Style: core.Style{FlexGrow: 1, MinWidth: core.Pt(180)}},
 				knowledgeFilters(cx, statusFilter),
-				ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 6}, Children: []core.Node{core.Dynamic(func(*core.Scope) core.Node {
-					rows := make([]core.Node, 0)
-					for _, e := range filtered() {
-						e := e
-						rows = append(rows, knowledgeRow(cx, e, selected.Get, func() { selectEntry(e) }))
-					}
-					return core.Group(rows)
-				})}},
 			}},
-			core.View{TestID: "knowledge-editor", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 8, Padding: core.All(14), CornerRadius: 10}, StyleFunc: func() core.Style {
-				return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
-			}, Children: []core.Node{
-				core.Show{When: func() bool { return selected.Get() != "" }, Then: func(cx *core.Scope) core.Node {
-					return knowledgeReadPanel(cx, *entries.Get(), selected.Get(), func() { editing.Set(true) }, func() { setStatus(agentflow.KnowledgeApproved) }, func() { setStatus(agentflow.KnowledgeRejected) })
-				}},
-				core.Show{When: func() bool { return selected.Get() == "" }, Then: func(cx *core.Scope) core.Node {
-					return core.View{TestID: "knowledge-empty-editor", Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{core.Text{Content: "选择一条知识开始审核，或点击「新增知识」创建草稿。", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}}}
-				}},
-				core.Show{When: func() bool { return errText.Get() != "" }, Then: func(*core.Scope) core.Node { return settingsError(cx, errText.Get, "knowledge-error") }},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
+				core.Text{Content: "类型", Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				knowledgeKindFilters(kindFilter),
 			}},
+			core.Dynamic(func(cx *core.Scope) core.Node {
+				list := filtered()
+				limit := visibleLimit.Get()
+				if limit > len(list) {
+					limit = len(list)
+				}
+				rows := make([]core.Node, 0, limit)
+				for _, e := range list[:limit] {
+					e := e
+					rows = append(rows, knowledgeRow(cx, e, selected.Get, func() { selectEntry(e) }))
+				}
+				if len(rows) == 0 {
+					rows = append(rows, core.View{TestID: "knowledge-empty-list", Style: core.Style{Padding: core.All(28), AlignItems: core.AlignCenter}, Children: []core.Node{core.Text{Content: "没有匹配的知识条目", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}}})
+				}
+				children := []core.Node{ui.ScrollView{TestID: "knowledge-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 6, Padding: core.Edges{Right: 4}}, Children: []core.Node{core.Group(rows)}}}
+				footer := []core.Node{core.Text{Content: fmt.Sprintf("已显示 %d / 共 %d 条", limit, len(list)), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}}
+				if limit < len(list) {
+					footer = append(footer, ui.Button{Text: "加载更多", TestID: "knowledge-load-more", Variant: ui.ButtonOutline, Size: ui.SizeSmall, OnPress: func() { visibleLimit.Set(limit + 60) }})
+				}
+				return core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), Gap: 8}, Children: append(children, core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifySpaceBetween, AlignItems: core.AlignCenter}, Children: footer})}
+			}),
+			core.Show{When: func() bool { return errText.Get() != "" }, Then: func(*core.Scope) core.Node { return settingsError(cx, errText.Get, "knowledge-error") }},
 		}},
+		knowledgeDetailDialog(cx, detailOpen, entries, selected, func() { editing.Set(true); detailOpen.Set(false) }, func() { setStatus(agentflow.KnowledgeApproved) }, func() { setStatus(agentflow.KnowledgeRejected) }, func() { detailOpen.Set(false) }),
 	},
 	}
 }
 
 func knowledgeRow(cx *core.Scope, e agentflow.KnowledgeEntry, selected func() string, onPress func()) core.Node {
 	colors := ui.ColorsOf(cx)
-	return core.View{TestID: "knowledge-row-" + e.ID, Role: core.RoleButton, OnPress: func(core.PressEvent) { onPress() }, StyleFunc: func() core.Style {
-		s := core.Style{Gap: 3, Padding: core.Symmetric(9, 10), CornerRadius: 8, BorderWidth: 1, BorderColor: colors.Border(), Background: colors.Inset()}
-		if selected() == e.ID {
-			s.BorderColor = colors.Accent()
-			s.Background = colors.Surface()
-		}
-		return s
-	}, Children: []core.Node{core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{core.Text{Content: e.Title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)}, knowledgeBadge(cx, e.Status)}}, core.Text{Content: e.Project + " · " + knowledgeKindLabel(e.Kind), MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}, core.Text{Content: fmt.Sprintf("置信度 %d · 证据 %d · %s", e.Confidence, e.Evidence, knowledgeTime(e.UpdatedAt)), MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}}}
+	return core.View{
+		TestID:  "knowledge-row-" + e.ID,
+		Role:    core.RoleButton,
+		OnPress: func(core.PressEvent) { onPress() },
+		StyleFunc: func() core.Style {
+			s := core.Style{Gap: 4, Padding: core.Symmetric(11, 14), CornerRadius: 9, BorderWidth: 1, BorderColor: colors.Border(), Background: colors.Inset()}
+			if selected() == e.ID {
+				s.BorderColor = colors.Accent()
+				s.Background = colors.Surface()
+			}
+			return s
+		},
+		Children: []core.Node{
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
+				core.Text{Content: e.Title, MaxLines: 1, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
+				knowledgeBadge(cx, e.Status),
+			}},
+			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
+				core.Text{Content: e.Project, MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				knowledgeKindBadge(cx, e.Kind),
+				core.Text{Content: fmt.Sprintf("置信度 %d · 证据 %d", e.Confidence, e.Evidence), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+				core.Show{When: func() bool {
+					return e.ConflictCount > 0 || (e.Status == agentflow.KnowledgeDraft && (e.Confidence < 60 || e.Evidence < 2))
+				}, Then: func(*core.Scope) core.Node { return knowledgeRiskBadge(cx, e) }},
+				core.Text{Content: knowledgeTime(e.UpdatedAt), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+			}},
+		},
+	}
 }
 
 func knowledgeStats(cx *core.Scope, entries []agentflow.KnowledgeEntry) core.Node {
@@ -256,6 +295,39 @@ func knowledgeFilterButton(label, value string, state *core.Signal[string]) core
 	}
 	return ui.Button{Text: label, Variant: variant, Size: ui.SizeSmall, OnPress: func() { state.Set(value) }}
 }
+
+func knowledgeKindFilters(state *core.Signal[string]) core.Node {
+	return core.View{TestID: "knowledge-kind-filters", Style: core.Style{Direction: core.Row, Gap: 5, Wrap: core.Wrap}, Children: []core.Node{
+		knowledgeFilterButton("全部", "", state),
+		knowledgeFilterButton("业务规则", "business_rule", state),
+		knowledgeFilterButton("流程项", "process", state),
+		knowledgeFilterButton("接口约束", "interface", state),
+	}}
+}
+
+func knowledgeKindBadge(cx *core.Scope, kind string) core.Node {
+	return core.View{Style: core.Style{Padding: core.Symmetric(2, 7), CornerRadius: 10}, StyleFunc: func() core.Style {
+		return core.Style{Background: ui.Alpha(ui.ColorsOf(cx).Accent(), .08)}
+	}, Children: []core.Node{core.Text{Content: knowledgeKindLabel(kind), Style: ui.TypeCaption, StyleFunc: ui.Colored(ui.ColorsOf(cx).Accent)}}}
+}
+
+func knowledgeRiskBadge(cx *core.Scope, entry agentflow.KnowledgeEntry) core.Node {
+	label := "低置信度"
+	if entry.ConflictCount > 0 {
+		label = fmt.Sprintf("%d 个冲突", entry.ConflictCount)
+	}
+	return core.View{Style: core.Style{Padding: core.Symmetric(2, 7), CornerRadius: 10}, StyleFunc: func() core.Style {
+		return core.Style{Background: ui.Alpha(ui.ColorsOf(cx).Warn(), .1)}
+	}, Children: []core.Node{core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(ui.ColorsOf(cx).Warn)}}}
+}
+
+func truncateKnowledge(value string, limit int) string {
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
+}
 func knowledgeKindLabel(kind string) string {
 	if kind == "business_rule" {
 		return "业务规则"
@@ -327,6 +399,30 @@ func knowledgeReadPanel(cx *core.Scope, entries []agentflow.KnowledgeEntry, id s
 			ui.Button{Text: "退回", TestID: "knowledge-reject", Variant: ui.ButtonGhost, Disabled: func() bool { return entry.Status == agentflow.KnowledgeRejected }, OnPress: reject},
 		}},
 	}}
+}
+
+func knowledgeDetailDialog(cx *core.Scope, open *core.Signal[bool], entries *core.Signal[*[]agentflow.KnowledgeEntry], selected *core.Signal[string], edit, approve, reject, close func()) core.Node {
+	entry := func() agentflow.KnowledgeEntry {
+		if entries.Get() == nil {
+			return agentflow.KnowledgeEntry{}
+		}
+		for _, candidate := range *entries.Get() {
+			if candidate.ID == selected.Get() {
+				return candidate
+			}
+		}
+		return agentflow.KnowledgeEntry{}
+	}
+	return ui.Dialog{TestID: "knowledge-detail-dialog", Open: open.Get, OnOpenChange: func(shown bool, _ base.Reason) {
+		if !shown {
+			close()
+		}
+	}, Label: "知识详情", StyleFunc: func() core.Style { return detailDialogChrome(cx) }, Children: []core.Node{
+		core.Dynamic(func(cx *core.Scope) core.Node {
+			current := entry()
+			return knowledgeReadPanel(cx, []agentflow.KnowledgeEntry{current}, current.ID, edit, approve, reject)
+		}),
+	}, Footer: []core.Node{ui.Button{Text: "关闭", TestID: "knowledge-detail-close", Variant: ui.ButtonOutline, OnPress: close}}}
 }
 
 func knowledgeRisk(cx *core.Scope, entry agentflow.KnowledgeEntry) core.Node {

@@ -18,6 +18,7 @@ import (
 	"chandao/zentaotray/internal/infrastructure/agentcli"
 	"chandao/zentaotray/internal/infrastructure/agentdispatch"
 	"chandao/zentaotray/internal/infrastructure/agentflow"
+	"chandao/zentaotray/internal/infrastructure/appdir"
 	"chandao/zentaotray/internal/infrastructure/gitrepo"
 	"chandao/zentaotray/internal/ui"
 	"github.com/nsgo-dev/nsgo/core"
@@ -1022,12 +1023,7 @@ func (r *workbenchRuntime) saveFlowKnowledge(project, title, content string, sou
 	if done == nil {
 		return
 	}
-	projectDir, err := agentdispatch.ProjectContextDir(strings.TrimSpace(r.data.Get().Agent.ProjectsDir), project)
-	if err != nil {
-		done("找不到项目知识目录：" + err.Error())
-		return
-	}
-	err = (agentflow.KnowledgeStore{ProjectDir: projectDir}).AddDraft(agentflow.KnowledgeEntry{Title: title, Content: content, Project: project, SourceKeys: sourceKeys})
+	err := r.knowledgeStore().AddDraft(agentflow.KnowledgeEntry{Title: title, Content: content, Project: project, SourceKeys: sourceKeys})
 	if err != nil {
 		done("保存业务知识草稿失败：" + err.Error())
 		return
@@ -1036,7 +1032,23 @@ func (r *workbenchRuntime) saveFlowKnowledge(project, title, content string, sou
 }
 
 func (r *workbenchRuntime) knowledgeProjectDir(project string) (string, error) {
-	return agentdispatch.ProjectContextDir(strings.TrimSpace(r.data.Get().Agent.ProjectsDir), strings.TrimSpace(project))
+	_ = project
+	path := appdir.KnowledgeDBPath()
+	if path == "" {
+		path = filepath.Join(r.dataDir, agentflow.KnowledgeDBName)
+	}
+	return filepath.Dir(path), nil
+}
+
+// knowledgeStore returns the one shared knowledge database used by every
+// configured project. Project context folders still hold Markdown guidance and
+// processing configuration, while mutable knowledge data stays centralized.
+func (r *workbenchRuntime) knowledgeStore() agentflow.KnowledgeStore {
+	path := appdir.KnowledgeDBPath()
+	if path == "" {
+		path = filepath.Join(r.dataDir, agentflow.KnowledgeDBName)
+	}
+	return agentflow.KnowledgeStore{DBPath: path}
 }
 
 func (r *workbenchRuntime) loadKnowledge(done func([]agentflow.KnowledgeEntry, string)) {
@@ -1046,18 +1058,12 @@ func (r *workbenchRuntime) loadKnowledge(done func([]agentflow.KnowledgeEntry, s
 	go func() {
 		defer r.guardPanic("读取业务知识")
 		var all []agentflow.KnowledgeEntry
-		for _, project := range r.flowProjects() {
-			dir, err := r.knowledgeProjectDir(project.Name)
-			if err != nil {
-				continue
-			}
-			entries, err := (agentflow.KnowledgeStore{ProjectDir: dir}).Load()
-			if err != nil {
-				r.cx.Post(func() { done(nil, "读取业务知识失败："+err.Error()) })
-				return
-			}
-			all = append(all, entries...)
+		entries, err := r.knowledgeStore().Load()
+		if err != nil {
+			r.cx.Post(func() { done(nil, "读取业务知识失败："+err.Error()) })
+			return
 		}
+		all = append(all, entries...)
 		sort.SliceStable(all, func(i, j int) bool { return all[i].UpdatedAt.After(all[j].UpdatedAt) })
 		r.cx.Post(func() { done(all, "") })
 	}()
@@ -1071,34 +1077,21 @@ func (r *workbenchRuntime) saveKnowledgeEntry(entry agentflow.KnowledgeEntry, do
 		defer r.guardPanic("保存业务知识")
 		var err error
 		if entry.ID == "" {
-			dir, dirErr := r.knowledgeProjectDir(entry.Project)
-			err = dirErr
-			if err == nil {
-				err = (agentflow.KnowledgeStore{ProjectDir: dir}).AddDraft(entry)
-			}
+			err = r.knowledgeStore().AddDraft(entry)
 		} else {
 			// The project field is editable. Locate the existing ID first so a
 			// project rename does not strand the entry in the old database.
 			err = errors.New("没有找到知识条目")
-			for _, project := range r.flowProjects() {
-				dir, dirErr := r.knowledgeProjectDir(project.Name)
-				if dirErr != nil {
-					continue
-				}
-				store := agentflow.KnowledgeStore{ProjectDir: dir}
-				entries, loadErr := store.Load()
-				if loadErr != nil {
-					err = loadErr
-					break
-				}
+			store := r.knowledgeStore()
+			entries, loadErr := store.Load()
+			if loadErr != nil {
+				err = loadErr
+			} else {
 				for _, existing := range entries {
 					if existing.ID == entry.ID {
 						err = store.Update(entry)
 						break
 					}
-				}
-				if err == nil {
-					break
 				}
 			}
 		}
@@ -1117,16 +1110,9 @@ func (r *workbenchRuntime) setKnowledgeStatus(id, status string, done func(strin
 	go func() {
 		defer r.guardPanic("更新业务知识状态")
 		var found error = errors.New("没有找到知识条目")
-		for _, project := range r.flowProjects() {
-			dir, err := r.knowledgeProjectDir(project.Name)
-			if err != nil {
-				continue
-			}
-			store := agentflow.KnowledgeStore{ProjectDir: dir}
-			if err = store.SetStatus(id, status); err == nil {
-				found = nil
-				break
-			}
+		store := r.knowledgeStore()
+		if err := store.SetStatus(id, status); err == nil {
+			found = nil
 		}
 		message := ""
 		if found != nil {

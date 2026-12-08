@@ -38,7 +38,13 @@ const (
 	knowledgeAuditThreshold  = 6.0
 )
 
-type KnowledgeStore struct{ ProjectDir string }
+// KnowledgeStore persists the shared business knowledge database. ProjectDir
+// remains supported for tests and legacy callers; DBPath is preferred by the
+// application so all projects can use one database in the local app data dir.
+type KnowledgeStore struct {
+	ProjectDir string
+	DBPath     string
+}
 type KnowledgeEntry struct {
 	ID, Title, Content, Project, Kind, Status                     string
 	SourceKeys, Tags                                              []string
@@ -86,16 +92,22 @@ func validateKnowledgeEntry(e KnowledgeEntry) error {
 	return nil
 }
 
-func (s KnowledgeStore) dbPath() string { return filepath.Join(s.ProjectDir, KnowledgeDBName) }
-func (s KnowledgeStore) path() string   { return s.dbPath() }
+func (s KnowledgeStore) dbPath() string {
+	if strings.TrimSpace(s.DBPath) != "" {
+		return s.DBPath
+	}
+	return filepath.Join(s.ProjectDir, KnowledgeDBName)
+}
+func (s KnowledgeStore) path() string { return s.dbPath() }
 func (s KnowledgeStore) open(ctx context.Context) (*sql.DB, error) {
-	if strings.TrimSpace(s.ProjectDir) == "" {
+	path := strings.TrimSpace(s.dbPath())
+	if path == "" {
 		return nil, errors.New("项目目录为空")
 	}
-	if err := os.MkdirAll(s.ProjectDir, 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(s.dbPath())+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(path)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, err
 	}

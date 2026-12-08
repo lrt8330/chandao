@@ -1,6 +1,7 @@
 package agentflow
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -42,6 +43,24 @@ func TestKnowledgeStoreDraftApprovalAndRecall(t *testing.T) {
 	}
 	if findings[0].Status != "supported" || findings[1].Status != "insufficient" {
 		t.Fatalf("audit statuses = %+v", findings)
+	}
+}
+
+func TestKnowledgeStoreUsesExplicitDBPath(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "shared", KnowledgeDBName)
+	store := KnowledgeStore{DBPath: path}
+	if err := store.AddDraft(KnowledgeEntry{ID: "shared-1", Project: "项目", Content: "共享知识"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := filepath.Abs(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("shared database was not created: %v", err)
 	}
 }
 

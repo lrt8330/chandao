@@ -14,7 +14,11 @@ import (
 // Name 必须与 nsgo.yaml 里的 id 一致。
 const Name = "dev.chandao.zentaotray"
 
-// DataDir 返回 GUI 使用的数据目录（Windows 下为 %APPDATA%\<Name>）。
+// KnowledgeDBName is deliberately kept stable so a future migration can find
+// the shared database without depending on the configured project directory.
+const KnowledgeDBName = "业务知识库.sqlite"
+
+// DataDir 返回 GUI 使用的兼容数据目录（Windows 下为 %APPDATA%\<Name>）。
 func DataDir() (string, error) {
 	base, err := os.UserConfigDir()
 	if err != nil {
@@ -39,4 +43,15 @@ func CrashDir() string {
 		return ""
 	}
 	return filepath.Join(local, "Logs", "crashes")
+}
+
+// KnowledgeDBPath returns the single shared knowledge database location. It
+// lives under LOCALAPPDATA so project repositories and their context folders
+// remain free of mutable SQLite files.
+func KnowledgeDBPath() string {
+	local := LocalDir()
+	if local == "" {
+		return ""
+	}
+	return filepath.Join(local, KnowledgeDBName)
 }

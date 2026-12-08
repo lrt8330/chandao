@@ -67,6 +67,58 @@ func TestKnowledgeStoreUpdateEditableFields(t *testing.T) {
 	}
 }
 
+func TestKnowledgeValidationAndRecallWeighting(t *testing.T) {
+	store := KnowledgeStore{ProjectDir: t.TempDir()}
+	if err := store.AddDraft(KnowledgeEntry{Content: "无项目", Evidence: 0, Confidence: 0}); err == nil || !strings.Contains(err.Error(), "项目") {
+		t.Fatalf("missing project validation = %v", err)
+	}
+	if err := store.AddDraft(KnowledgeEntry{Project: "项目", Content: "证据越界", Evidence: 4}); err == nil || !strings.Contains(err.Error(), "证据等级") {
+		t.Fatalf("evidence validation = %v", err)
+	}
+	if err := store.AddDraft(KnowledgeEntry{Project: "项目", Content: "置信度越界", Confidence: 101}); err == nil || !strings.Contains(err.Error(), "置信度") {
+		t.Fatalf("confidence validation = %v", err)
+	}
+	if err := store.AddDraft(KnowledgeEntry{ID: "high-trust", Project: "别的项目", Content: "无关内容", Evidence: 3, Confidence: 100, ReuseCount: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("high-trust", KnowledgeApproved); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.Recall("目标项目", nil, "目标关键词", 10); err != nil || len(got) != 0 {
+		t.Fatalf("unrelated high-trust entry recalled: %+v, %v", got, err)
+	}
+	if score, reasons := scoreKnowledge(KnowledgeEntry{Evidence: 3, Confidence: 80, ReuseCount: 9, ConflictCount: 1}, true, true, true); score != 4+2+3+4.5+0.8+1-2 {
+		t.Fatalf("score = %v, reasons = %v", score, reasons)
+	}
+}
+
+func TestKnowledgeApprovalValidatesQualityFields(t *testing.T) {
+	store := KnowledgeStore{ProjectDir: t.TempDir()}
+	if err := store.AddDraft(KnowledgeEntry{ID: "k1", Project: "项目", Content: "规则", Evidence: 1, Confidence: 40}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("k1", KnowledgeApproved); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKnowledgeAuditConflictOverridesSupport(t *testing.T) {
+	store := KnowledgeStore{ProjectDir: t.TempDir()}
+	if err := store.AddDraft(KnowledgeEntry{ID: "conflict", Project: "项目", Content: "回调必须幂等", Evidence: 3, Confidence: 100, ConflictCount: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetStatus("conflict", KnowledgeApproved); err != nil {
+		t.Fatal(err)
+	}
+	findings, err := store.AuditCriteria([]AuditCriterion{{ID: "criterion", Project: "项目", Text: "回调必须幂等"}}, 3)
+	if err != nil || len(findings) != 1 {
+		t.Fatalf("findings = %+v, err = %v", findings, err)
+	}
+	if findings[0].Status != "conflict" {
+		t.Fatalf("status = %q, want conflict", findings[0].Status)
+	}
+}
+
 func TestAnalysisPromptIsStructuredAndBounded(t *testing.T) {
 	record := Record{Project: "项目甲", ItemType: "bug", ItemID: "12", Title: "回调重复", Stage: StageResultReview, Report: Report{Sections: map[string]string{"问题": strings.Repeat("问题 ", 1000), "方案": "加幂等", "验收标准": "重复请求只处理一次"}}, UpdatedAt: time.Now()}
 	prompt := AnalysisPrompt([]Record{record})

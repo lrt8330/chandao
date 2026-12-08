@@ -117,11 +117,19 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 					LoadKnowledge:      runtime.loadKnowledge,
 					SaveKnowledgeEntry: runtime.saveKnowledgeEntry,
 					SetKnowledgeStatus: runtime.setKnowledgeStatus,
-					Timeline:           runtime.flowTimeline,
-					File:               runtime.flowFile,
-					OpenDir:            runtime.openFlowDir,
-					Projects:           runtime.flowProjects,
-					SaveProjects:       runtime.saveFlowProjects,
+					KnowledgeProjects: func() []string {
+						configs := runtime.flowProjects()
+						projects := make([]string, 0, len(configs))
+						for _, config := range configs {
+							projects = append(projects, config.Name)
+						}
+						return projects
+					},
+					Timeline:     runtime.flowTimeline,
+					File:         runtime.flowFile,
+					OpenDir:      runtime.openFlowDir,
+					Projects:     runtime.flowProjects,
+					SaveProjects: runtime.saveFlowProjects,
 				},
 				OnAutoStart:         runtime.updateAutoStart,
 				OnImportAgentResult: runtime.importAgentResult,

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"chandao/zentaotray/internal/infrastructure/agentflow"
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -96,7 +97,13 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 		if p.props.Flow.SaveKnowledgeEntry == nil {
 			return
 		}
-		e := agentflow.KnowledgeEntry{ID: selected.Get(), Title: title.Get(), Project: project.Get(), Kind: kind.Get(), Status: status.Get(), Content: content.Get(), Tags: splitKnowledge(tags.Get()), Evidence: parseKnowledgeInt(evidence.Get()), Confidence: parseKnowledgeInt(confidence.Get())}
+		evidenceValue, evidenceOK := parseKnowledgeIntRange(evidence.Get(), 0, 3)
+		confidenceValue, confidenceOK := parseKnowledgeIntRange(confidence.Get(), 0, 100)
+		if !evidenceOK || !confidenceOK {
+			errText.Set("证据等级必须是 0-3 的整数，置信度必须是 0-100 的整数")
+			return
+		}
+		e := agentflow.KnowledgeEntry{ID: selected.Get(), Title: title.Get(), Project: project.Get(), Kind: kind.Get(), Status: status.Get(), Content: content.Get(), Tags: splitKnowledge(tags.Get()), Evidence: evidenceValue, Confidence: confidenceValue}
 		if e.ID != "" {
 			// Any edit to an approved entry must pass human review again.
 			e.Status = agentflow.KnowledgeDraft
@@ -136,6 +143,7 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 			ui.Button{Text: "新增知识", TestID: "knowledge-new", Variant: ui.ButtonTinted, Icon: lucide.Plus, OnPress: newEntry},
 			ui.Button{Text: "刷新", TestID: "knowledge-refresh", Variant: ui.ButtonOutline, Icon: lucide.RefreshCw, OnPress: load}),
 		knowledgeStats(cx, *entries.Get()),
+		knowledgeEditorDialog(cx, editing, title, project, kind, content, tags, evidence, confidence, status, errText, save, func() { editing.Set(false) }, p.props.Flow.KnowledgeProjects),
 		core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: 1, MinHeight: core.Pt(0), Gap: 12}, Children: []core.Node{
 			core.View{TestID: "knowledge-list", Style: core.Style{Width: core.Pt(330), FlexShrink: 0, MinHeight: core.Pt(0), Gap: 8}, Children: []core.Node{
 				ui.Input{TestID: "knowledge-query", Placeholder: "搜索标题、项目或内容", Value: query.Get, OnChange: query.Set},
@@ -152,20 +160,10 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 			core.View{TestID: "knowledge-editor", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 8, Padding: core.All(14), CornerRadius: 10}, StyleFunc: func() core.Style {
 				return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
 			}, Children: []core.Node{
-				core.Show{When: func() bool { return editing.Get() }, Then: func(cx *core.Scope) core.Node {
-					return core.View{TestID: "knowledge-edit-form", Style: core.Style{Gap: 8}, Children: []core.Node{
-						core.Text{Content: "编辑知识草稿", Role: core.RoleHeader, Style: ui.TypeHeading},
-						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{ui.Input{TestID: "knowledge-title", Placeholder: "标题", Value: title.Get, OnChange: title.Set, Style: core.Style{FlexGrow: 1}}, ui.Input{TestID: "knowledge-project", Placeholder: "项目", Value: project.Get, OnChange: project.Set, Style: core.Style{Width: core.Pt(180)}}}},
-						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{ui.Input{TestID: "knowledge-kind", Placeholder: "类型", Value: kind.Get, OnChange: kind.Set, Style: core.Style{Width: core.Pt(180)}}, ui.Input{TestID: "knowledge-tags", Placeholder: "标签，用逗号或顿号分隔", Value: tags.Get, OnChange: tags.Set, Style: core.Style{FlexGrow: 1}}}},
-						ui.Input{TestID: "knowledge-content", Placeholder: "业务规则、验收标准或决策依据", Multiline: true, Value: content.Get, OnChange: content.Set, Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(220)}},
-						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{ui.Input{TestID: "knowledge-evidence", Placeholder: "证据等级", Value: evidence.Get, OnChange: evidence.Set, Style: core.Style{Width: core.Pt(120)}}, ui.Input{TestID: "knowledge-confidence", Placeholder: "置信度 0-100", Value: confidence.Get, OnChange: confidence.Set, Style: core.Style{Width: core.Pt(140)}}, core.Text{ContentFunc: func() string { return "状态：" + knowledgeStatusLabel(status.Get()) }, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)}}},
-						core.View{TestID: "knowledge-edit-actions", Style: core.Style{Direction: core.Row, Gap: 8, Padding: core.Edges{Top: 8}}, Children: []core.Node{ui.Button{Text: "取消", TestID: "knowledge-edit-cancel", Variant: ui.ButtonGhost, OnPress: func() { editing.Set(false) }}, ui.Button{Text: "保存草稿", TestID: "knowledge-save", Variant: ui.ButtonTinted, OnPress: save, Disabled: func() bool { return strings.TrimSpace(content.Get()) == "" || strings.TrimSpace(project.Get()) == "" }}}},
-					}}
-				}},
-				core.Show{When: func() bool { return !editing.Get() && selected.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+				core.Show{When: func() bool { return selected.Get() != "" }, Then: func(cx *core.Scope) core.Node {
 					return knowledgeReadPanel(cx, *entries.Get(), selected.Get(), func() { editing.Set(true) }, func() { setStatus(agentflow.KnowledgeApproved) }, func() { setStatus(agentflow.KnowledgeRejected) })
 				}},
-				core.Show{When: func() bool { return !editing.Get() && selected.Get() == "" }, Then: func(cx *core.Scope) core.Node {
+				core.Show{When: func() bool { return selected.Get() == "" }, Then: func(cx *core.Scope) core.Node {
 					return core.View{TestID: "knowledge-empty-editor", Style: ui.FillRest.Merge(core.Style{AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{core.Text{Content: "选择一条知识开始审核，或点击「新增知识」创建草稿。", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)}}}
 				}},
 				core.Show{When: func() bool { return errText.Get() != "" }, Then: func(*core.Scope) core.Node { return settingsError(cx, errText.Get, "knowledge-error") }},
@@ -211,6 +209,42 @@ func knowledgeStat(cx *core.Scope, label string, value int, color func() core.Co
 	return core.View{Style: core.Style{Direction: core.Row, Gap: 6, Padding: core.Symmetric(6, 10), CornerRadius: 8}, StyleFunc: func() core.Style {
 		return core.Style{Background: ui.Alpha(color(), .08), BorderWidth: 1, BorderColor: ui.Alpha(color(), .2)}
 	}, Children: []core.Node{core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(c.Muted)}, core.Text{Content: fmt.Sprint(value), Style: ui.TypeLabel, StyleFunc: ui.Colored(color)}}}
+}
+
+func knowledgeEditorDialog(cx *core.Scope, open *core.Signal[bool], title, project, kind, content, tags, evidence, confidence, status, errText *core.Signal[string], save func(), close func(), projects func() []string) core.Node {
+	options := []ui.Option[string]{}
+	if projects != nil {
+		for _, name := range projects() {
+			options = append(options, ui.Option[string]{Value: name, Label: name})
+		}
+	}
+	projectField := core.Node(ui.Input{TestID: "knowledge-project", Placeholder: "项目名称", Value: project.Get, OnChange: project.Set})
+	if len(options) > 0 {
+		projectField = ui.Select[string]{TestID: "knowledge-project", Placeholder: "选择项目", Searchable: true, SearchPlaceholder: "搜索项目", Value: project.Get, OnChange: project.Set, Options: options}
+	}
+	return ui.Dialog{TestID: "knowledge-editor-dialog", Open: open.Get, OnOpenChange: func(shown bool, _ base.Reason) {
+		if !shown {
+			close()
+		}
+	}, TitleFunc: func() string {
+		if status.Get() == agentflow.KnowledgeDraft && title.Get() == "" {
+			return "新增知识草稿"
+		}
+		return "编辑知识草稿"
+	}, StyleFunc: func() core.Style { return dialogChrome(cx) }, Children: []core.Node{
+		ui.Input{TestID: "knowledge-title", Placeholder: "知识标题", Value: title.Get, OnChange: title.Set},
+		projectField,
+		ui.Input{TestID: "knowledge-kind", Placeholder: "知识类型", Value: kind.Get, OnChange: kind.Set},
+		ui.Input{TestID: "knowledge-tags", Placeholder: "标签，用逗号或顿号分隔", Value: tags.Get, OnChange: tags.Set},
+		ui.Input{TestID: "knowledge-content", Placeholder: "业务规则、验收标准或决策依据", Multiline: true, Value: content.Get, OnChange: content.Set, Style: core.Style{MinHeight: core.Pt(180)}},
+		core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{ui.Input{TestID: "knowledge-evidence", Placeholder: "证据等级 0-3", Value: evidence.Get, OnChange: evidence.Set}, ui.Input{TestID: "knowledge-confidence", Placeholder: "置信度 0-100", Value: confidence.Get, OnChange: confidence.Set}}},
+		core.Show{When: func() bool { return len(options) == 0 }, Then: func(*core.Scope) core.Node {
+			return flowHint(cx, "项目列表暂不可用，可先输入项目名称；保存时会再次校验项目目录。")
+		}},
+		core.Show{When: func() bool { return errText.Get() != "" }, Then: func(*core.Scope) core.Node { return settingsError(cx, errText.Get, "knowledge-error") }},
+	}, Footer: []core.Node{ui.Button{Text: "取消", TestID: "knowledge-edit-cancel", Variant: ui.ButtonGhost, OnPress: close}, ui.Button{Text: "保存草稿", TestID: "knowledge-save", Variant: ui.ButtonTinted, Disabled: func() bool {
+		return strings.TrimSpace(content.Get()) == "" || strings.TrimSpace(project.Get()) == ""
+	}, OnPress: save}}}
 }
 func knowledgeFilters(cx *core.Scope, status *core.Signal[string]) core.Node {
 	return core.View{TestID: "knowledge-filters", Style: core.Style{Direction: core.Row, Gap: 5, Wrap: core.Wrap}, Children: []core.Node{knowledgeFilterButton("全部", "", status), knowledgeFilterButton("待审核", agentflow.KnowledgeDraft, status), knowledgeFilterButton("已批准", agentflow.KnowledgeApproved, status), knowledgeFilterButton("已退回", agentflow.KnowledgeRejected, status)}}
@@ -336,4 +370,19 @@ func knowledgeSources(cx *core.Scope, sources []string) core.Node {
 func splitKnowledge(raw string) []string {
 	return strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '，' || r == '、' || r == '\n' })
 }
-func parseKnowledgeInt(raw string) int { var n int; fmt.Sscan(strings.TrimSpace(raw), &n); return n }
+func parseKnowledgeInt(raw string) int {
+	n, _ := parseKnowledgeIntRange(raw, -1<<31, 1<<31-1)
+	return n
+}
+
+func parseKnowledgeIntRange(raw string, min, max int) (int, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, false
+	}
+	var n int
+	if _, err := fmt.Sscan(raw, &n); err != nil || n < min || n > max {
+		return 0, false
+	}
+	return n, true
+}

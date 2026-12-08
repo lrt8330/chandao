@@ -23,6 +23,21 @@ const (
 	KnowledgeRejected = "rejected"
 )
 
+// Recall scoring deliberately keeps relevance and trust separate. Relevance
+// decides whether an entry is a candidate at all; these weights only rank
+// candidates that match the requested project, tags, or text.
+const (
+	knowledgeProjectWeight   = 4.0
+	knowledgeTagWeight       = 2.0
+	knowledgeQueryWeight     = 3.0
+	knowledgeEvidenceUnit    = 1.5
+	knowledgeConfidenceUnit  = 0.01
+	knowledgeReuseUnit       = 0.2
+	knowledgeConflictPenalty = 2.0
+	knowledgeMaxReuse        = 5
+	knowledgeAuditThreshold  = 6.0
+)
+
 type KnowledgeStore struct{ ProjectDir string }
 type KnowledgeEntry struct {
 	ID, Title, Content, Project, Kind, Status                     string
@@ -52,6 +67,25 @@ type AuditFinding struct {
 	Reason    string
 }
 
+func validateKnowledgeEntry(e KnowledgeEntry) error {
+	if strings.TrimSpace(e.Content) == "" {
+		return errors.New("知识内容为空")
+	}
+	if strings.TrimSpace(e.Project) == "" {
+		return errors.New("知识项目为空")
+	}
+	if e.Evidence < 0 || e.Evidence > 3 {
+		return fmt.Errorf("证据等级必须在 0 到 3 之间")
+	}
+	if e.Confidence < 0 || e.Confidence > 100 {
+		return fmt.Errorf("置信度必须在 0 到 100 之间")
+	}
+	if e.Status != "" && e.Status != KnowledgeDraft && e.Status != KnowledgeApproved && e.Status != KnowledgeRejected {
+		return errors.New("无效的知识状态")
+	}
+	return nil
+}
+
 func (s KnowledgeStore) dbPath() string { return filepath.Join(s.ProjectDir, KnowledgeDBName) }
 func (s KnowledgeStore) path() string   { return s.dbPath() }
 func (s KnowledgeStore) open(ctx context.Context) (*sql.DB, error) {
@@ -73,8 +107,9 @@ func (s KnowledgeStore) open(ctx context.Context) (*sql.DB, error) {
 }
 
 func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
-	if strings.TrimSpace(e.Content) == "" {
-		return errors.New("知识内容为空")
+	e.Status = KnowledgeDraft
+	if err := validateKnowledgeEntry(e); err != nil {
+		return err
 	}
 	if strings.TrimSpace(e.Title) == "" {
 		e.Title = "流程分析草稿"
@@ -83,7 +118,6 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 	if strings.TrimSpace(e.ID) == "" {
 		e.ID = fmt.Sprintf("knowledge-%d", now.UnixNano())
 	}
-	e.Status = KnowledgeDraft
 	e.CreatedAt = now
 	e.UpdatedAt = now
 	ctx := context.Background()
@@ -120,14 +154,14 @@ func (s KnowledgeStore) Update(e KnowledgeEntry) error {
 	if strings.TrimSpace(e.ID) == "" {
 		return errors.New("知识条目编号为空")
 	}
-	if strings.TrimSpace(e.Content) == "" {
-		return errors.New("知识内容为空")
-	}
-	if strings.TrimSpace(e.Title) == "" {
-		e.Title = "未命名业务知识"
+	if err := validateKnowledgeEntry(e); err != nil {
+		return err
 	}
 	if e.Status != KnowledgeDraft && e.Status != KnowledgeApproved && e.Status != KnowledgeRejected {
 		return errors.New("无效的知识状态")
+	}
+	if strings.TrimSpace(e.Title) == "" {
+		e.Title = "未命名业务知识"
 	}
 	ctx := context.Background()
 	db, err := s.open(ctx)
@@ -224,6 +258,19 @@ func (s KnowledgeStore) SetStatus(id, status string) error {
 		return err
 	}
 	defer db.Close()
+	if status == KnowledgeApproved {
+		var project, title, content string
+		var evidence, confidence int
+		if err := db.QueryRowContext(ctx, `SELECT project,title,content,evidence_level,confidence FROM knowledge_entries WHERE id=?`, id).Scan(&project, &title, &content, &evidence, &confidence); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errors.New("没有找到知识条目")
+			}
+			return err
+		}
+		if err := validateKnowledgeEntry(KnowledgeEntry{Project: project, Title: title, Content: content, Evidence: evidence, Confidence: confidence, Status: status}); err != nil {
+			return errors.New("批准前校验失败：" + err.Error())
+		}
+	}
 	r, err := db.ExecContext(ctx, `UPDATE knowledge_entries SET status=?,updated_at=? WHERE id=?`, status, time.Now().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return err
@@ -298,21 +345,16 @@ func (s KnowledgeStore) Recall(project string, tags []string, query string, limi
 			continue
 		}
 		c := KnowledgeCandidate{Entry: e}
-		if project != "" && e.Project == project {
-			c.Score += 4
-			c.Reasons = append(c.Reasons, "项目匹配")
-		}
+		projectMatched := project != "" && strings.EqualFold(strings.TrimSpace(e.Project), strings.TrimSpace(project))
+		tagMatched := false
 		for _, t := range e.Tags {
-			if tm[strings.ToLower(t)] {
-				c.Score += 2
-				c.Reasons = append(c.Reasons, "标签匹配")
+			if tm[strings.ToLower(strings.TrimSpace(t))] {
+				tagMatched = true
+				break
 			}
 		}
-		if query != "" && strings.Contains(strings.ToLower(e.Title+" "+e.Content), query) {
-			c.Score += 3
-			c.Reasons = append(c.Reasons, "关键词匹配")
-		}
-		c.Score += float64(e.Evidence)*1.5 + float64(e.Confidence)/100 + float64(minInt(e.ReuseCount, 5))*.2 - float64(e.ConflictCount)*2
+		queryMatched := query != "" && strings.Contains(strings.ToLower(e.Title+" "+e.Content), query)
+		c.Score, c.Reasons = scoreKnowledge(e, projectMatched, tagMatched, queryMatched)
 		if c.Score > 0 {
 			out = append(out, c)
 		}
@@ -330,6 +372,49 @@ func (s KnowledgeStore) Recall(project string, tags []string, query string, limi
 		return out, nil
 	}
 	return out[:limit], nil
+}
+
+// scoreKnowledge is the single business weighting formula used by recall and
+// audit. Relevance gates are boolean so repeated tags cannot inflate a score:
+//
+//	relevance = project*4 + anyTag*2 + query*3
+//	trust = evidenceLevel*1.5 + confidence*0.01 + min(reuse,5)*0.2 - conflicts*2
+//	score = relevance + trust
+//
+// An entry with no relevance signal is never a candidate, even when its trust
+// counters are high. Reasons include the matching signals and quality factors
+// so an audit can explain why a candidate ranked where it did.
+func scoreKnowledge(e KnowledgeEntry, projectMatched, tagMatched, queryMatched bool) (float64, []string) {
+	relevance := 0.0
+	var reasons []string
+	if projectMatched {
+		relevance += knowledgeProjectWeight
+		reasons = append(reasons, "项目匹配")
+	}
+	if tagMatched {
+		relevance += knowledgeTagWeight
+		reasons = append(reasons, "标签匹配")
+	}
+	if queryMatched {
+		relevance += knowledgeQueryWeight
+		reasons = append(reasons, "关键词匹配")
+	}
+	if len(reasons) == 0 {
+		return 0, nil
+	}
+	if e.Evidence > 0 {
+		reasons = append(reasons, fmt.Sprintf("证据 +%.1f", float64(e.Evidence)*knowledgeEvidenceUnit))
+	}
+	if e.Confidence > 0 {
+		reasons = append(reasons, fmt.Sprintf("置信度 +%.2f", float64(e.Confidence)*knowledgeConfidenceUnit))
+	}
+	if reuse := minInt(e.ReuseCount, knowledgeMaxReuse); reuse > 0 {
+		reasons = append(reasons, fmt.Sprintf("复用 +%.1f", float64(reuse)*knowledgeReuseUnit))
+	}
+	if e.ConflictCount > 0 {
+		reasons = append(reasons, fmt.Sprintf("冲突 −%.1f", float64(e.ConflictCount)*knowledgeConflictPenalty))
+	}
+	return relevance + float64(e.Evidence)*knowledgeEvidenceUnit + float64(e.Confidence)*knowledgeConfidenceUnit + float64(minInt(e.ReuseCount, knowledgeMaxReuse))*knowledgeReuseUnit - float64(e.ConflictCount)*knowledgeConflictPenalty, reasons
 }
 
 func (s KnowledgeStore) RecordRetrieval(sessionID string, candidates []KnowledgeCandidate, selectedIDs []string) error {
@@ -415,7 +500,7 @@ func (s KnowledgeStore) AuditCriteria(cs []AuditCriterion, limit int) ([]AuditFi
 			if x.Entry.ConflictCount > 0 {
 				f.Status = "conflict"
 				f.Reason = "召回到存在冲突记录的知识条目"
-			} else if x.Score >= 6 {
+			} else if f.Status != "conflict" && x.Score >= knowledgeAuditThreshold {
 				f.Status = "supported"
 				f.Reason = strings.Join(x.Reasons, "、")
 			}

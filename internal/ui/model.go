@@ -141,6 +141,7 @@ type FlowHandlers struct {
 	LoadKnowledge      func(done func(entries []agentflow.KnowledgeEntry, errorMessage string))
 	SaveKnowledgeEntry func(entry agentflow.KnowledgeEntry, done func(errorMessage string))
 	SetKnowledgeStatus func(id, status string, done func(errorMessage string))
+	KnowledgeProjects  func() []string
 	// Timeline 读一条流程的事件流；File 读记录目录里的一个文件（差异、输出、
 	// 提示词、验证结果）。
 	Timeline func(key string, done func(events []agentflow.Event, errorMessage string))

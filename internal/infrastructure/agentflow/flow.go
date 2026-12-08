@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -99,6 +100,8 @@ var (
 	ErrWrongStage = errors.New("流程当前不在这个阶段")
 	// ErrLimit 表示重查、重试或重做的次数已用完。
 	ErrLimit = errors.New("已达到次数上限")
+	// ErrInvalidWriteback 表示写回记录缺少可审计的动作与结果。
+	ErrInvalidWriteback = errors.New("写回记录不完整")
 )
 
 const (
@@ -244,6 +247,7 @@ type Step struct {
 const (
 	WritebackComment = "comment"
 	WritebackStatus  = "status"
+	WritebackLocal   = "local_only"
 )
 
 // Writeback 是一项人工触发的写回。
@@ -257,12 +261,16 @@ type Writeback struct {
 
 // Record 是一条流程的完整记录，落在记录目录的 flow.json 里。
 type Record struct {
-	ID       string `json:"id"`
-	ItemKey  string `json:"itemKey"`
-	ItemType string `json:"itemType"`
-	ItemID   string `json:"itemId"`
-	Title    string `json:"title"`
-	Project  string `json:"project"`
+	TargetVersion      string   `json:"targetVersion,omitempty"`
+	KnowledgeDraftIDs  []string `json:"knowledgeDraftIds,omitempty"`
+	KnowledgePrompt    *string  `json:"knowledgePrompt,omitempty"` // 精确保存本轮梳理看到的规则；空串表示没有入选项。
+	KnowledgeReadError string   `json:"knowledgeReadError,omitempty"`
+	ID                 string   `json:"id"`
+	ItemKey            string   `json:"itemKey"`
+	ItemType           string   `json:"itemType"`
+	ItemID             string   `json:"itemId"`
+	Title              string   `json:"title"`
+	Project            string   `json:"project"`
 
 	Repo           string   `json:"repo"`
 	VerifyCommand  string   `json:"verifyCommand"`
@@ -381,10 +389,11 @@ type ItemFacts struct {
 // Flow 推进一条事项的处理流程。发起时要给全事项数据（Item、Detail）；之后的
 // 动作用 LoadFacts 从记录目录读回发起时存的那份，提示词前后一致。
 type Flow struct {
-	Store  Store
-	Repo   *gitrepo.Repo
-	Runner Runner
-	Spec   agentcli.Spec
+	TargetVersion string
+	Store         Store
+	Repo          *gitrepo.Repo
+	Runner        Runner
+	Spec          agentcli.Spec
 	// Options 是执行步骤的 CLI 参数；梳理在它之上打开只读模式。
 	Options        agentcli.Options
 	VerifyCommand  string
@@ -412,17 +421,12 @@ type Flow struct {
 	Attachments []Attachment
 }
 
-func (f *Flow) knowledgeContext() KnowledgeContext {
+func (f *Flow) knowledgeContext() (KnowledgeContext, error) {
 	if f.KnowledgeStore == nil || f.Item.Project == "" {
-		return KnowledgeContext{}
+		return KnowledgeContext{}, nil
 	}
-	tags := []string{string(f.Item.Type), f.Item.Status}
 	query := strings.TrimSpace(f.Item.Title + " " + f.Detail.Main + " " + f.Detail.Side)
-	ctx, err := f.KnowledgeStore.BuildContext(KnowledgeQuery{Project: f.Item.Project, Tags: tags, Query: query}, 24)
-	if err != nil {
-		return KnowledgeContext{}
-	}
-	return ctx
+	return f.KnowledgeStore.BuildContext(KnowledgeQuery{Project: f.Item.Project, Query: query, TargetVersion: f.TargetVersion}, 24)
 }
 
 const leaseInterval = 5 * time.Second
@@ -610,7 +614,7 @@ func (f *Flow) Start(ctx context.Context, item domain.Item) (record Record, retE
 	now := f.now()
 	record = Record{
 		ID: f.uniqueID(item, now), ItemKey: item.Key(), ItemType: string(item.Type), ItemID: item.ID,
-		Title: item.Title, Project: item.Project, Repo: f.Repo.Dir, VerifyCommand: f.VerifyCommand,
+		Title: item.Title, Project: item.Project, Repo: f.Repo.Dir, VerifyCommand: f.VerifyCommand, TargetVersion: f.TargetVersion,
 		ProtectedPaths: f.ProtectedPaths, Stage: StageInvestigating, CreatedAt: now,
 	}
 	if err := f.emit(&record, "user", "start", item.Title); err != nil {
@@ -724,7 +728,20 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 		return f.fail(record, FailedAtInvestigate, "拍快照失败："+err.Error())
 	}
 	facts := f.facts(record)
-	knowledge := f.knowledgeContext()
+	knowledge, readErr := f.knowledgeContext()
+	record.KnowledgeReadError = ""
+	if readErr != nil {
+		record.KnowledgeReadError = readErr.Error()
+	}
+	rendered, selected := renderKnowledgeContext(knowledge)
+	record.KnowledgePrompt = &rendered
+	candidates := slices.Concat(knowledge.HardConstraints, knowledge.ReferenceRules, knowledge.Risks)
+	if len(candidates) > 0 {
+		stepKey := fmt.Sprintf("%s/%s/%02d", record.ItemKey, record.ID, len(record.Steps)+1)
+		if err := f.KnowledgeStore.RecordRetrieval(stepKey, candidates, selected); err != nil {
+			return f.fail(record, FailedAtInvestigate, "保存知识检索记录失败："+err.Error())
+		}
+	}
 	prompt := InvestigatePrompt(facts, feedback, f.Spec.ReadOnlyNote, knowledge)
 	step, err := f.beginStepChecked(record, "investigate", "梳理", prompt, before)
 	if err != nil {
@@ -990,8 +1007,30 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 		return f.fail(record, FailedAtExecute, "拍快照失败："+err.Error())
 	}
 	facts := f.facts(record)
-	knowledge := f.knowledgeContext()
-	prompt := ExecutePrompt(facts, record.Plan, feedback, knowledge)
+	knowledge := ""
+	if record.KnowledgePrompt != nil {
+		knowledge = *record.KnowledgePrompt
+	} else {
+		// 旧流程沿用已保存的梳理提示词，避免在审批后引入新知识。
+		for i := len(record.Steps) - 1; i >= 0; i-- {
+			step := record.Steps[i]
+			if step.Name != "investigate" {
+				continue
+			}
+			data, err := f.Store.Read(record, step.base()+".prompt.md")
+			if err != nil {
+				break
+			}
+			_, section, ok := strings.Cut(string(data), "\n## 已审核业务知识")
+			if ok {
+				if body, _, found := strings.Cut(section, "\n## 仓库现状"); found {
+					knowledge = "## 已审核业务知识" + strings.TrimRight(body, "\n") + "\n"
+				}
+			}
+			break
+		}
+	}
+	prompt := executePrompt(facts, record.Plan, feedback, knowledge)
 	step, err := f.beginStepChecked(record, name, label, prompt, before)
 	if err != nil {
 		return f.fail(record, FailedAtExecute, "保存执行提示词失败："+err.Error())
@@ -1183,6 +1222,14 @@ func (f *Flow) AddWriteback(record Record, entry Writeback) (Record, error) {
 	if record.Stage != StageWriteback {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
+	entry.Kind = strings.TrimSpace(entry.Kind)
+	entry.Summary = strings.TrimSpace(entry.Summary)
+	if !validWritebackKind(entry.Kind) {
+		return record, fmt.Errorf("%w：未知写回类型 %q", ErrInvalidWriteback, entry.Kind)
+	}
+	if entry.Summary == "" {
+		return record, fmt.Errorf("%w：必须填写写回结果", ErrInvalidWriteback)
+	}
 	entry.At = f.now()
 	record.Writeback = append(record.Writeback, entry)
 	if err := f.Store.Write(record, "writeback.json", jsonBytes(record.Writeback)); err != nil {
@@ -1194,10 +1241,31 @@ func (f *Flow) AddWriteback(record Record, entry Writeback) (Record, error) {
 	return record, nil
 }
 
-// FinishWriteback 结束流程：写没写回都归档。
+func validWritebackKind(kind string) bool {
+	return kind == WritebackComment || kind == WritebackStatus || kind == WritebackLocal
+}
+
+// FinishWriteback 结束流程，并保存有验证依据的待审规则。
 func (f *Flow) FinishWriteback(record Record) (Record, error) {
 	if record.Stage != StageWriteback {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
+	}
+	if len(record.Writeback) == 0 {
+		return record, fmt.Errorf("%w：至少记录一项写回结果，或明确说明无需写回", ErrInvalidWriteback)
+	}
+	for index, entry := range record.Writeback {
+		if !validWritebackKind(entry.Kind) || strings.TrimSpace(entry.Summary) == "" {
+			return record, fmt.Errorf("%w：第 %d 项缺少类型或结果", ErrInvalidWriteback, index+1)
+		}
+	}
+	if f.KnowledgeStore != nil && record.FinalVerify != nil && record.FinalVerify.OK {
+		drafts := archiveDrafts(record)
+		if err := f.KnowledgeStore.addDrafts(drafts, true); err != nil {
+			return record, fmt.Errorf("保存待审核业务规则失败：%w", err)
+		}
+		for _, draft := range drafts {
+			record.KnowledgeDraftIDs = append(record.KnowledgeDraftIDs, draft.ID)
+		}
 	}
 	record.Stage, record.Error = StageArchived, ""
 	if err := f.emit(&record, "user", "archive", fmt.Sprintf("写回 %d 项", len(record.Writeback))); err != nil {

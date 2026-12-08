@@ -70,7 +70,7 @@ func startFlowDetail(t *testing.T, readOnly bool, handlers FlowHandlers, record 
 func TestFlowsPageEmptyState(t *testing.T) {
 	app := startFlows(t, false, FlowHandlers{})
 	app.Find("id:flows-empty")
-	app.Find("text:还没有处理流程；在事项详情里点「生成修复方案」或「生成实现方案」开始")
+	app.Find("text:还没有处理流程")
 	if app.Exists("id:flow-detail") {
 		t.Fatal("the detail pane must not render without flows")
 	}
@@ -318,6 +318,17 @@ func TestFlowOverviewMetricFocusesQueue(t *testing.T) {
 	app.Press("id:flow-focus-clear")
 	app.Settle()
 	app.Find("id:flow-card-" + waiting.Key())
+}
+
+func TestFlowSearchCanRecoverFromNoMatches(t *testing.T) {
+	record := flowRecord(agentflow.StageExecuting, nil)
+	app := startFlows(t, false, FlowHandlers{}, record)
+	app.Type("id:flow-filter-query", "不存在的标题")
+	app.Settle()
+	app.Find("id:flow-no-matches")
+	app.Press("id:flow-reset-filters")
+	app.Settle()
+	app.Find("id:flow-card-" + record.Key())
 }
 
 func TestFlowsPageDecisionCardsAndRiskBadges(t *testing.T) {

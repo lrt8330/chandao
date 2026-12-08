@@ -449,6 +449,7 @@ func (r *workbenchRuntime) startFlow(item domain.Item, done func(errorMessage st
 			VerifyCommand: setup.config.Verify, VerifyTimeout: setup.config.VerifyTimeout(),
 			ProtectedPaths: setup.config.ProtectedPaths, ProjectNotes: setup.notes,
 			ProjectDir:       setup.projectDir,
+			TargetVersion:    setup.config.TargetVersion,
 			KnowledgeStore:   &agentflow.KnowledgeStore{DBPath: r.knowledgeStore().DBPath},
 			FetchAttachments: r.flowAttachmentSaver(detail, session),
 			RunCommand:       r.flowVerifyCommand,
@@ -568,6 +569,7 @@ func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*age
 	}
 	if config, projectDir, err := r.flowProjectConfig(record.Project); err == nil {
 		flow.VerifyTimeout = config.VerifyTimeout()
+		flow.TargetVersion = config.TargetVersion
 		if config.Model != "" {
 			flow.Options.Model = config.Model
 		}
@@ -967,6 +969,13 @@ func (r *workbenchRuntime) recordWriteback(key string, entry agentflow.Writeback
 // finishFlow 结束流程：写没写回都归档。
 func (r *workbenchRuntime) finishFlow(key string, done func(string)) {
 	r.actOnFlow(key, "归档", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		if len(record.Writeback) == 0 {
+			var err error
+			record, err = flow.AddWriteback(record, agentflow.Writeback{Kind: agentflow.WritebackLocal, Summary: "仅本地归档，跳过禅道写回"})
+			if err != nil {
+				return record, err
+			}
+		}
 		return flow.FinishWriteback(record)
 	}}, done)
 }

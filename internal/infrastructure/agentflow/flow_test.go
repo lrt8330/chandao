@@ -265,16 +265,54 @@ func TestFlowInjectsReviewedParkingKnowledgeIntoPrompts(t *testing.T) {
 	}
 	flow := newFlow(t, repo, runner, verify)
 	flow.KnowledgeStore = &knowledge
+	flow.TargetVersion = "v5.4"
 	flow.Item.Project = "智慧停车平台"
-	flow.Detail.Main = "PayOrder 支付回调重复通知，需核对 ParkOrder 状态、幂等和营收口径。"
-	if _, err := flow.Start(context.Background(), flow.Item); err != nil {
+	flow.Item.Title = "收费详情显示已出场未支付订单的出场时间"
+	flow.Detail.Main = "状态 204 显示出场时间，时间缺失显示暂无；在场订单隐藏该行。"
+	record, err := flow.Start(context.Background(), flow.Item)
+	if err != nil {
 		t.Fatal(err)
 	}
 	prompt := runner.prompts[0]
-	for _, want := range []string{"已审核业务知识", "PayOrder", "硬约束与状态规则", "证据"} {
+	for _, want := range []string{"已审核业务知识", "sp-v54-outtime-display", "硬约束与状态规则", "证据"} {
 		if !strings.Contains(prompt, want) {
 			t.Fatalf("flow prompt missing %q: %s", want, prompt)
 		}
+	}
+	if record.KnowledgePrompt == nil || strings.Contains(*record.KnowledgePrompt, "华为支付") || strings.Contains(*record.KnowledgePrompt, "钱包余额") {
+		t.Fatal("unexpected snapshot", record.KnowledgePrompt)
+	}
+	t.Logf("selected section: %d bytes", len(*record.KnowledgePrompt))
+	if err := knowledge.SetStatus("sp-v54-outtime-display", KnowledgeRejected); err != nil {
+		t.Fatal(err)
+	}
+	_, err = flow.Approve(context.Background(), record, approvedPlan())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(runner.prompts) != 2 || !strings.Contains(runner.prompts[1], *record.KnowledgePrompt) {
+		t.Fatal("approved knowledge changed before execution")
+	}
+}
+
+func TestKnowledgeReadWarningClearsAfterReinvestigation(t *testing.T) {
+	runner := &fakeRunner{respond: func(int, string, string) (string, error) { return goodReport, nil }}
+	f := newFlow(t, newRepo(t), runner, nil)
+	f.Item.Project = "停车"
+	f.KnowledgeStore = &KnowledgeStore{DBPath: t.TempDir()}
+	ctx := context.Background()
+	r, err := f.Start(ctx, f.Item)
+	if err != nil || r.Stage != StagePlanReview || r.KnowledgeReadError == "" {
+		t.Fatalf("stage=%v warning=%q err=%v", r.Stage, r.KnowledgeReadError, err)
+	}
+	saved, err := f.Store.List()
+	if err != nil || len(saved) != 1 || saved[0].KnowledgeReadError != r.KnowledgeReadError {
+		t.Fatal("读取失败原因未保存在流程中", err)
+	}
+	f.KnowledgeStore = &KnowledgeStore{ProjectDir: t.TempDir()}
+	r, err = f.Reinvestigate(ctx, saved[0], "复核")
+	if err != nil || r.Stage != StagePlanReview || r.KnowledgeReadError != "" || r.KnowledgePrompt == nil || *r.KnowledgePrompt != "" {
+		t.Fatalf("stage=%v warning=%q err=%v", r.Stage, r.KnowledgeReadError, err)
 	}
 }
 
@@ -977,6 +1015,23 @@ func TestWritebackLedger(t *testing.T) {
 	mustStage(t, record, StageArchived)
 	if _, err = flow.FinishWriteback(record); !errors.Is(err, ErrWrongStage) {
 		t.Errorf("归档后不该还能归档：%v", err)
+	}
+}
+
+func TestWritebackRequiresAuditableResult(t *testing.T) {
+	flow, _, _, record := resultReached(t, fakeRun{exitCode: 0, output: "ok\n"}, fakeRun{exitCode: 0, output: "ok\n"})
+	record, err := flow.Accept(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := flow.AddWriteback(record, Writeback{Kind: "comment"}); !errors.Is(err, ErrInvalidWriteback) {
+		t.Fatalf("empty writeback should be rejected, got %v", err)
+	}
+	if _, err := flow.AddWriteback(record, Writeback{Kind: "unknown", Summary: "x"}); !errors.Is(err, ErrInvalidWriteback) {
+		t.Fatalf("unknown writeback kind should be rejected, got %v", err)
+	}
+	if _, err := flow.FinishWriteback(record); !errors.Is(err, ErrInvalidWriteback) {
+		t.Fatalf("empty writeback ledger should not archive, got %v", err)
 	}
 }
 

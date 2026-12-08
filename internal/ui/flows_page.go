@@ -26,8 +26,7 @@ func monoStyle() core.Style {
 	return ui.TypeCaption.Merge(core.Style{FontFamily: Mono, LineHeight: 17})
 }
 
-// flowsPage 是「处理流程」页：左边是流程卡片，右边按阶段显示对应面板（方案
-// 确认、执行、结果确认、写回）。内边距与背景由右侧内容区提供。
+// flowsPage 展示流程队列，点击事项在独立窗口中打开对应阶段的详情。
 type flowsPage struct {
 	props   WorkbenchProps
 	toaster *ui.Toaster
@@ -92,7 +91,7 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 		}
 		switch {
 		case len(list) == 0:
-			return "还没有处理流程；在事项详情里点「生成修复方案」或「生成实现方案」开始"
+			return ""
 		case waiting > 0:
 			return fmt.Sprintf("共 %d 条流程，%d 条等你处理", len(list), waiting)
 		}
@@ -101,19 +100,33 @@ func flowsBody(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster) core.N
 
 	emptyState := func(*core.Scope) core.Node {
 		return core.View{TestID: "flows-empty", Style: ui.FillRest.Merge(core.Style{Gap: 10, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}), Children: []core.Node{
-			core.Text{Content: "还没有处理流程。在事项详情里点「生成修复方案」（Bug）或「生成实现方案」（任务、需求）：CLI 先只读梳理、给出方案，等你批准后才动代码；结果由你确认，写不写回禅道也由你决定。", MaxLines: 5,
-				Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
+			ui.Icon(lucide.ListChecks, 28, colors.Accent),
+			core.Text{Content: "还没有处理流程", Style: ui.TypeHeading, StyleFunc: ui.Colored(colors.Text)},
+			core.Text{Content: "在事项详情中选择「生成修复方案」或「生成实现方案」。", Style: ui.TypeBody, StyleFunc: ui.Colored(colors.Muted)},
 		}}
 	}
 
 	listView := func(cx *core.Scope) core.Node {
 		return core.View{TestID: "flow-list", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 8}, Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
-				return flowListHeader(cx, filteredFlows, colors, selectedForAnalysis, props.Flow.Analyze, props.Flow.SaveKnowledge, analysisResult, analysisError, analysisBusy, projectFilter, stageFilter, typeFilter, queryFilter, queueFocus)
+				return flowListHeader(cx, flows, filteredFlows, colors, selectedForAnalysis, props.Flow.Analyze, props.Flow.SaveKnowledge, analysisResult, analysisError, analysisBusy, projectFilter, stageFilter, typeFilter, queryFilter, queueFocus)
 			}),
 			ui.ScrollView{Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}}, Children: []core.Node{
 				core.Dynamic(func(cx *core.Scope) core.Node {
 					list := flowQueue(filteredFlows())
+					if len(list) == 0 {
+						return core.View{TestID: "flow-no-matches", Style: core.Style{AlignItems: core.AlignCenter, Padding: core.All(24), Gap: 8}, Children: []core.Node{
+							ui.Icon(lucide.Search, 20, colors.Muted),
+							core.Text{Content: "没有匹配的流程", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+							ui.Button{TestID: "flow-reset-filters", Text: "清除筛选", Size: ui.SizeSmall, Variant: ui.ButtonTinted, OnPress: func() {
+								projectFilter.Set("")
+								stageFilter.Set("")
+								typeFilter.Set("")
+								queryFilter.Set("")
+								queueFocus.Set("")
+							}},
+						}}
+					}
 					rows := make([]core.Node, 0, len(list))
 					for _, record := range list {
 						rows = append(rows, flowCard(cx, record, selected, func(key string) { openFlowDetailWindow(cx, props, toaster, key) }, selectedForAnalysis))
@@ -159,64 +172,52 @@ func flowOverview(cx *core.Scope, flows func() []agentflow.Record, focus *core.S
 			}
 		}
 		cards := []core.Node{
-			flowMetric(cx, "待我处理", fmt.Sprint(waiting), "人工决策关口", lucide.UserRoundCheck(), colors.Warn, "flow-metric-total", focus, "waiting"),
-			flowMetric(cx, "有风险", fmt.Sprint(risky), "需要重点复核", lucide.TriangleAlert(), colors.Danger, "flow-metric-waiting", focus, "risk"),
-			flowMetric(cx, "正在推进", fmt.Sprint(active), "CLI / 验证中", lucide.LoaderCircle(), colors.Accent, "flow-metric-active", focus, "active"),
-			flowMetric(cx, "已归档", fmt.Sprint(finished), "可随时复盘", lucide.CircleCheck(), colors.Accent, "flow-metric-finished", focus, "archived"),
+			flowMetric(cx, "待我处理", fmt.Sprint(waiting), lucide.UserRoundCheck(), colors.Warn, "flow-metric-total", focus, "waiting"),
+			flowMetric(cx, "有风险", fmt.Sprint(risky), lucide.TriangleAlert(), colors.Danger, "flow-metric-waiting", focus, "risk"),
+			flowMetric(cx, "正在推进", fmt.Sprint(active), lucide.LoaderCircle(), colors.Accent, "flow-metric-active", focus, "active"),
+			flowMetric(cx, "已归档", fmt.Sprint(finished), lucide.CircleCheck(), colors.Accent, "flow-metric-finished", focus, "archived"),
 		}
-		return core.View{TestID: "flow-overview", Style: core.Style{Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
-			flowHero(cx),
-			core.View{Style: core.Style{Direction: core.Row, Gap: 8, MinWidth: core.Pt(0), Wrap: core.Wrap}, Children: cards},
-		}}
+		return core.View{TestID: "flow-overview", Style: core.Style{Direction: core.Row, Gap: 8, MinWidth: core.Pt(0), Wrap: core.Wrap}, Children: cards}
 	})
 }
 
-func flowListHeader(cx *core.Scope, flows func() []agentflow.Record, colors ui.Colors, selected *core.Signal[[]string], analyze func([]string, func(string, string)), saveKnowledge func(string, string, string, []string, func(string)), result, errorText *core.Signal[string], busy *core.Signal[bool], project, stage, kind, query, focus *core.Signal[string]) core.Node {
-	waiting := 0
-	for _, record := range flows() {
-		if record.Stage.Waiting() {
-			waiting++
+func flowListHeader(cx *core.Scope, flows, filtered func() []agentflow.Record, colors ui.Colors, selected *core.Signal[[]string], analyze func([]string, func(string, string)), saveKnowledge func(string, string, string, []string, func(string)), result, errorText *core.Signal[string], busy *core.Signal[bool], project, stage, kind, query, focus *core.Signal[string]) core.Node {
+	filters := core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignEnd, Wrap: core.Wrap}, Children: []core.Node{
+		ui.Input{TestID: "flow-filter-query", Placeholder: "搜索标题 / 编号 / 项目", Value: query.Get, OnChange: query.Set, Style: core.Style{FlexGrow: 1, FlexBasis: core.Pt(180), MinWidth: core.Pt(150)}},
+		ui.Select[string]{TestID: "flow-filter-project", Label: "项目", Value: project.Get, OnChange: project.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.Project }, "全部项目")},
+		ui.Select[string]{TestID: "flow-filter-stage", Label: "阶段", Value: stage.Get, OnChange: stage.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.Stage.Label() }, "全部阶段")},
+		ui.Select[string]{TestID: "flow-filter-type", Label: "类型", Value: kind.Get, OnChange: kind.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.ItemType }, "全部类型")},
+	}}
+	toolbar := core.Dynamic(func(cx *core.Scope) core.Node {
+		children := []core.Node{
+			ui.Icon(lucide.ListChecks, 16, colors.Accent),
+			core.Text{Content: "流程队列", Role: core.RoleHeader, Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+			core.Text{ContentFunc: func() string { return fmt.Sprintf("%d 条", len(filtered())) }, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1}), StyleFunc: ui.Colored(colors.Muted)},
 		}
-	}
-	label := "全部流程"
-	if waiting > 0 {
-		label = fmt.Sprintf("待你处理 · %d", waiting)
-	}
-	children := []core.Node{
-		core.View{Style: core.Style{Direction: core.Row, Gap: 6, Wrap: core.Wrap, FlexGrow: 1}, Children: []core.Node{
-			ui.Input{TestID: "flow-filter-query", Placeholder: "搜索标题 / 编号 / 项目", Value: query.Get, OnChange: query.Set, Style: core.Style{Width: core.Pt(190)}},
-			ui.Select[string]{TestID: "flow-filter-project", Label: "项目", Value: project.Get, OnChange: project.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.Project }, "全部项目")},
-			ui.Select[string]{TestID: "flow-filter-stage", Label: "阶段", Value: stage.Get, OnChange: stage.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.Stage.Label() }, "全部阶段")},
-			ui.Select[string]{TestID: "flow-filter-type", Label: "类型", Value: kind.Get, OnChange: kind.Set, Options: flowFilterOptions(flows(), func(r agentflow.Record) string { return r.ItemType }, "全部类型")},
-		}},
-		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6}, Children: []core.Node{
-			core.Icon{SVG: lucide.ListChecks(), Label: "流程队列", Style: core.Style{FontSize: 15}, StyleFunc: ui.Colored(colors.Accent)},
-			core.Text{Content: label, Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
-		}},
-		core.Text{Content: fmt.Sprintf("已选 %d 条 · 点击任务查看详情", len(selected.Get())), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-	}
-	if len(selected.Get()) > 0 {
-		children = append(children, ui.Button{Text: "分析选中流程", TestID: "flow-analyze-selected", Variant: ui.ButtonTinted, Icon: lucide.Sparkles, Busy: busy.Get, BusyLabel: "分析中…", Disabled: func() bool { return analyze == nil || busy.Get() }, OnPress: func() {
-			keys := append([]string(nil), selected.Get()...)
-			if analyze == nil {
-				return
-			}
-			busy.Set(true)
-			errorText.Set("")
-			result.Set("")
-			analyze(keys, func(text, errText string) {
-				busy.Set(false)
-				result.Set(text)
-				errorText.Set(errText)
-				openFlowAnalysisWindow(cx, text, errText, saveKnowledge, keys, flows())
-			})
-		}})
-	}
-	if focus.Get() != "" {
-		label := map[string]string{"waiting": "待我处理", "risk": "有风险", "active": "正在推进", "archived": "已归档"}[focus.Get()]
-		children = append(children, ui.Button{Text: "筛选：" + label + " ×", TestID: "flow-focus-clear", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() { focus.Set("") }})
-	}
-	return core.View{TestID: "flow-list-head", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween, Gap: 8, Wrap: core.Wrap, Padding: core.Edges{Left: 2, Right: 4}}, Children: children}
+		if len(selected.Get()) > 0 {
+			children = append(children, ui.Button{Text: fmt.Sprintf("分析选中流程 · %d", len(selected.Get())), Size: ui.SizeSmall, TestID: "flow-analyze-selected", Variant: ui.ButtonTinted, Icon: lucide.Sparkles, Busy: busy.Get, BusyLabel: "分析中…", Disabled: func() bool { return analyze == nil || busy.Get() }, OnPress: func() {
+				keys := append([]string(nil), selected.Get()...)
+				if analyze == nil {
+					return
+				}
+				busy.Set(true)
+				errorText.Set("")
+				result.Set("")
+				analyze(keys, func(text, errText string) {
+					busy.Set(false)
+					result.Set(text)
+					errorText.Set(errText)
+					openFlowAnalysisWindow(cx, text, errText, saveKnowledge, keys, flows())
+				})
+			}})
+		}
+		if focus.Get() != "" {
+			label := map[string]string{"waiting": "待我处理", "risk": "有风险", "active": "正在推进", "archived": "已归档"}[focus.Get()]
+			children = append(children, ui.Button{Text: "筛选：" + label + " ×", TestID: "flow-focus-clear", Variant: ui.ButtonGhost, Size: ui.SizeSmall, OnPress: func() { focus.Set("") }})
+		}
+		return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: children}
+	})
+	return core.View{TestID: "flow-list-head", Style: core.Style{Gap: 8}, Children: []core.Node{toolbar, filters}}
 }
 
 func filterFlowFocus(records []agentflow.Record, focus string) []agentflow.Record {
@@ -272,80 +273,13 @@ func flowFilterOptions(records []agentflow.Record, value func(agentflow.Record) 
 }
 
 // flowHero 只保留流程插图，让阶段节点、图标和流动光点承担主视觉。
-func flowHero(cx *core.Scope) core.Node {
-	return core.View{TestID: "flow-hero", Style: core.Style{Width: core.Pct(100), MinWidth: core.Pt(0), Padding: core.Symmetric(10, 14), CornerRadius: 12, Overflow: core.Hidden}, StyleFunc: func() core.Style {
-		return core.Style{Background: core.RGB(pine), BorderWidth: 1, BorderColor: core.RGB(accentDeep)}
-	}, Children: []core.Node{flowMotionArt(cx)}}
-}
-
-// flowMotionArt 是原生矢量流程插图。连线承载阶段关系，环形节点标出关键关口，
-// 三颗光点沿折线缓慢移动；系统启用减弱动效时保留静态路径和节点。
-func flowMotionArt(cx *core.Scope) core.Node {
-	const height = 94.0
-	windowWidth := float64(cx.Env().Window().Width)
-	width := min(max(322.0, windowWidth-float64(sidebarWidth)-80), 1100.0)
-	if cx.Env().Window().Width < sidebarWindowWidth {
-		width = min(max(322.0, windowWidth-48), 1100.0)
-	}
-	gap := (width - 36) / 4
-	points := [][2]float64{{18, 43}, {18 + gap, 20}, {18 + 2*gap, 58}, {18 + 3*gap, 20}, {width - 18, 43}}
-	var path strings.Builder
-	fmt.Fprintf(&path, "M %.1f %.1f", points[0][0], points[0][1])
-	for index := 1; index < len(points); index++ {
-		previous, current := points[index-1], points[index]
-		mid := (previous[0] + current[0]) / 2
-		fmt.Fprintf(&path, " C %.1f %.1f %.1f %.1f %.1f %.1f", mid, previous[1], mid, current[1], current[0], current[1])
-	}
-	var drawing strings.Builder
-	fmt.Fprintf(&drawing, `<svg xmlns="http://www.w3.org/2000/svg" width="%.1f" height="%.1f" viewBox="0 0 %.1f %.1f">`, width, height, width, height)
-	fmt.Fprintf(&drawing, `<path d="%s" fill="none" stroke="#DCC49A" stroke-opacity=".2" stroke-width="8" stroke-linecap="round"/><path d="%s" fill="none" stroke="#C6DCD2" stroke-opacity=".72" stroke-width="1.5" stroke-linecap="round"/><path d="%s" fill="none" stroke="#DCC49A" stroke-opacity=".7" stroke-width="1" stroke-dasharray="2 8" stroke-linecap="round"/>`, path.String(), path.String(), path.String())
-	drawing.WriteString(`<g fill="#173E38" stroke="#DCC49A" stroke-width="1.5">`)
-	for _, point := range points {
-		fmt.Fprintf(&drawing, `<circle cx="%.1f" cy="%.1f" r="10"/>`, point[0], point[1])
-	}
-	drawing.WriteString(`</g><g fill="#FAF8ED">`)
-	for _, point := range points {
-		fmt.Fprintf(&drawing, `<circle cx="%.1f" cy="%.1f" r="2.8"/>`, point[0], point[1])
-	}
-	drawing.WriteString(`</g><g fill="#C6DCD2" font-family="Segoe UI, sans-serif" font-size="10" text-anchor="middle">`)
-	for index, label := range []string{"梳理", "方案", "执行", "复核", "写回"} {
-		fmt.Fprintf(&drawing, `<text x="%.1f" y="%.1f">%s</text>`, points[index][0], points[index][1]+23, label)
-	}
-	drawing.WriteString(`</g></svg>`)
-	line := core.MustParseSVG([]byte(drawing.String()))
-	children := []core.Node{core.SVGView{SVG: line, Style: core.Style{Width: core.Pt(core.Points(width)), Height: core.Pt(height)}}}
-	reduced := ui.ReduceMotion(cx)
-	for index := 0; index < 3; index++ {
-		x := core.NewAnimatedValue(cx, points[0][0]-5)
-		y := core.NewAnimatedValue(cx, points[0][1]-5)
-		if reduced {
-			at := float64(index) / 3 * 4
-			x.Set(points[int(at)][0] - 5)
-			y.Set(points[int(at)][1] - 5)
-		} else {
-			xStops, yStops := make([]core.KeyframeStop, 0, len(points)), make([]core.KeyframeStop, 0, len(points))
-			for point, xy := range points {
-				offset := float64(point) / float64(len(points)-1)
-				xStops = append(xStops, core.StopAt(offset, xy[0]-5))
-				yStops = append(yStops, core.StopAt(offset, xy[1]-5))
-			}
-			// X/Y 与进度使用同一套关键帧时长和错峰，形成沿线流动效果。
-			cx.StartAnimation(core.AtFrameRate(core.ValueKeyframes(x, core.KeyframeTiming{Duration: 4200 * time.Millisecond, Delay: time.Duration(index) * 700 * time.Millisecond, Iterations: core.Forever, Easing: core.BezierEasing(core.Linear)}, xStops...), 24), nil)
-			cx.StartAnimation(core.AtFrameRate(core.ValueKeyframes(y, core.KeyframeTiming{Duration: 4200 * time.Millisecond, Delay: time.Duration(index) * 700 * time.Millisecond, Iterations: core.Forever, Easing: core.BezierEasing(core.Linear)}, yStops...), 24), nil)
-		}
-		children = append(children, core.View{TestID: fmt.Sprintf("flow-motion-dot-%d", index), Style: core.Style{Position: core.Absolute, Left: core.Pt(0), Top: core.Pt(0), Width: core.Pt(10), Height: core.Pt(10), CornerRadius: 5, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter, Background: core.RGBA(champagneLine, 0.2), Animated: &core.AnimatedStyle{TranslateX: x, TranslateY: y}}, Children: []core.Node{
-			core.View{Style: core.Style{Width: core.Pt(4), Height: core.Pt(4), CornerRadius: 2, Background: core.RGB(champagneLine)}},
-		}})
-	}
-	return core.View{TestID: "flow-motion-art", PointerEvents: core.PointerEventsNone, AccessibilityElementsHidden: func() bool { return true }, Style: core.Style{Position: core.Relative, Width: core.Pt(core.Points(width)), Height: core.Pt(height), FlexShrink: 0}, Children: children}
-}
-
-func flowMetric(cx *core.Scope, label, value, note string, icon *core.SVG, ink func() core.Color, testID string, focus *core.Signal[string], focusValue string) core.Node {
+func flowMetric(cx *core.Scope, label, value string, icon *core.SVG, ink func() core.Color, testID string, focus *core.Signal[string], focusValue string) core.Node {
 	colors := ui.ColorsOf(cx)
-	return core.View{TestID: testID, Role: core.RoleButton, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Padding: core.Edges{Top: 9, Bottom: 9, Left: 12, Right: 14}, CornerRadius: 10, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(132), Cursor: core.CursorPointer}, StyleFunc: func() core.Style {
+	return core.View{TestID: testID, Role: core.RoleButton, Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10, Padding: core.Edges{Top: 9, Bottom: 9, Left: 12, Right: 14}, CornerRadius: 8, FlexGrow: 1, FlexBasis: core.Pt(0), FlexShrink: 1, MinWidth: core.Pt(138), Cursor: core.CursorPointer}, StyleFunc: func() core.Style {
 		style := core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
 		if focus.Get() == focusValue {
 			style.BorderColor = ink()
+			style.Background = ui.Mix(colors.Surface(), ink(), 0.08)
 		}
 		return style
 	}, OnPress: func(core.PressEvent) {
@@ -358,11 +292,8 @@ func flowMetric(cx *core.Scope, label, value, note string, icon *core.SVG, ink f
 		core.View{Style: core.Style{Width: core.Pt(30), Height: core.Pt(30), CornerRadius: 8, FlexShrink: 0, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter}, StyleFunc: func() core.Style { return core.Style{Background: ui.Alpha(ink(), 0.10)} }, Children: []core.Node{
 			core.Icon{SVG: icon, Label: "", Style: core.Style{FontSize: 16}, StyleFunc: ui.Colored(ink)},
 		}},
-		core.View{Style: core.Style{Gap: 1, FlexGrow: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-			core.Text{Content: value, Style: ui.TypeHeading.Merge(core.Style{FontSize: 21, LineHeight: 24, FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
-			core.Text{Content: label, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Medium}), StyleFunc: ui.Colored(colors.Text)},
-			core.Text{Content: note, MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
-		}},
+		core.Text{Content: label, MaxLines: 1, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1}), StyleFunc: ui.Colored(colors.Text)},
+		core.Text{Content: value, Style: ui.TypeHeading.Merge(core.Style{FontFamily: Mono, FontSize: 20, FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
 	}}
 }
 
@@ -494,16 +425,14 @@ func flowCard(cx *core.Scope, record agentflow.Record, selected *core.Signal[str
 	if strings.TrimSpace(title) == "" {
 		title = flowItemLabel(record)
 	}
-	waiting := record.Stage.Waiting()
 	nextAction := flowNextAction(record)
 	riskSummary := flowRiskSummary(record)
-	riskCount := flowRiskCount(record)
 	return core.View{
 		TestID: "flow-card-" + record.Key(),
 		Role:   core.RoleButton,
-		Style:  core.Style{Direction: core.Row, Gap: 8, Padding: core.Symmetric(9, 10), CornerRadius: ui.RadiusControl, MinWidth: core.Pt(0), Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: colors.Accent()}},
+		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Padding: core.Symmetric(12, 14), CornerRadius: 8, MinWidth: core.Pt(0), Cursor: core.CursorPointer, Hover: &core.Style{BorderColor: colors.Accent()}},
 		StyleFunc: func() core.Style {
-			style := core.Style{Background: colors.Inset(), BorderWidth: 1, BorderColor: colors.Border()}
+			style := core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
 			if selected.Get() == record.Key() {
 				style.BorderColor = colors.Accent()
 			}
@@ -516,37 +445,28 @@ func flowCard(cx *core.Scope, record agentflow.Record, selected *core.Signal[str
 			}
 		},
 		Children: []core.Node{
-			ui.Checkbox{TestID: "flow-select-" + record.Key(), Label: "选择用于流程分析", Checked: func() bool { return slices.Contains(analysis.Get(), record.Key()) }, OnChange: func(checked bool) {
+			ui.Checkbox{TestID: "flow-select-" + record.Key(), Label: "选择用于流程分析：" + title, Checked: func() bool { return slices.Contains(analysis.Get(), record.Key()) }, OnChange: func(checked bool) {
 				keys := slices.DeleteFunc(slices.Clone(analysis.Get()), func(key string) bool { return key == record.Key() })
 				if checked {
 					keys = append(keys, record.Key())
 				}
 				analysis.Set(keys)
 			}},
-			core.View{Style: core.Style{Width: core.Pt(4), CornerRadius: 2, FlexShrink: 0}, StyleFunc: func() core.Style {
-				return core.Style{Background: stageColor()}
-			}},
-			core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6, MinWidth: core.Pt(0)}, Children: []core.Node{
-					core.Text{Content: title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
-					core.Show{When: func() bool { return waiting }, Then: func(*core.Scope) core.Node {
-						return core.Text{Content: "待处理", Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Warn)}
+			core.View{Style: core.Style{Gap: 5, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
+					tintedBadge(cx, record.Stage.Label, stageColor()),
+					core.Text{Content: flowItemLabel(record) + " · " + projectName(record.Project), MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1}), StyleFunc: ui.Colored(colors.Muted)},
+					core.Text{Content: record.UpdatedAt.Local().Format("01-02 15:04"), Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono}), StyleFunc: ui.Colored(colors.Muted)},
+				}},
+				core.Text{Content: title, MaxLines: 2, Style: ui.TypeLabel.Merge(core.Style{FontSize: 15, FontWeight: ui.Semibold}), StyleFunc: ui.Colored(colors.Text)},
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
+					core.Text{Content: "下一步：" + nextAction, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+					core.Show{When: func() bool { return riskSummary != "" }, Then: func(cx *core.Scope) core.Node {
+						return core.View{TestID: "flow-risk-" + record.Key(), Children: []core.Node{tintedBadge(cx, func() string { return riskSummary }, colors.Danger())}}
 					}},
 				}},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
-					core.Text{Content: record.Stage.Label(), MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(stageColor)},
-					core.Text{Content: record.UpdatedAt.Local().Format("01-02 15:04"), Style: ui.TypeCaption.Merge(core.Style{FontFamily: Mono, FlexShrink: 0}), StyleFunc: ui.Colored(colors.Muted)},
-				}},
-				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, MinWidth: core.Pt(0)}, Children: []core.Node{
-					core.Text{Content: "下一步：" + nextAction, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
-					core.Show{When: func() bool { return riskCount > 0 }, Then: func(*core.Scope) core.Node {
-						return core.View{TestID: "flow-risk-" + record.Key(), Style: core.Style{Padding: core.Symmetric(2, 6), CornerRadius: 8, FlexShrink: 0}, StyleFunc: func() core.Style {
-							return core.Style{Background: ui.Alpha(colors.Danger(), 0.10), BorderWidth: 1, BorderColor: ui.Alpha(colors.Danger(), 0.25)}
-						}, Children: []core.Node{core.Text{Content: riskSummary, MaxLines: 1, Style: ui.TypeCaption.Merge(core.Style{FontWeight: ui.Medium}), StyleFunc: ui.Colored(colors.Danger)}}}
-					}},
-				}},
-				core.Text{Content: flowItemLabel(record) + " · " + projectName(record.Project), MaxLines: 1, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 			}},
+			ui.Icon(lucide.ChevronRight, 16, colors.Muted),
 		},
 	}
 }
@@ -735,6 +655,9 @@ func (p flowPanel) head(cx *core.Scope) core.Node {
 				Style: monoStyle(), StyleFunc: ui.Colored(colors.Muted)})
 		}
 		children = append(children, flowStageRail(cx, record))
+		if record.KnowledgeReadError != "" {
+			children = append(children, flowNotice(cx, "本轮梳理未加载业务知识："+record.KnowledgeReadError, colors.Warn, "flow-knowledge-read-error"))
+		}
 		children = append(children, core.View{TestID: "flow-decision-summary", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
 			core.Text{Content: "下一步：" + flowNextAction(record), Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
 			core.Show{When: func() bool { return flowRiskCount(record) > 0 }, Then: func(*core.Scope) core.Node {

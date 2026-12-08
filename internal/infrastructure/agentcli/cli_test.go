@@ -49,7 +49,6 @@ func helperRunner() Runner {
 }
 
 func TestExpandDropsEmptyPlaceholdersWithTheirFlag(t *testing.T) {
-	// 用一份带模型/思考占位的模板：ZCode 自己的 Args 已经不含这些开关了。
 	template := []string{"-p", "{prompt}", "--model", "{model}", "--effort", "{thinking}"}
 	args, useStdin, err := Expand(template, Values{Prompt: "正文", Model: "glm-4.6"})
 	if err != nil {
@@ -64,15 +63,13 @@ func TestExpandDropsEmptyPlaceholdersWithTheirFlag(t *testing.T) {
 	}
 }
 
-// ZCode 0.18.x 的 -p 模式不认 --model / --effort（实测报 Unknown option），
-// spec 里不能再带这两个开关：填了模型会让整条命令直接失败。
-func TestZCodeSpecHasNoUnsupportedFlags(t *testing.T) {
+func TestZCodeSpecPassesConfiguredModel(t *testing.T) {
 	spec, ok := SpecFor(KindZCode)
 	if !ok {
 		t.Fatal("zcode spec missing")
 	}
 	for _, arg := range spec.Args {
-		if arg == "--model" || arg == "--effort" || arg == "--context" {
+		if arg == "--effort" || arg == "--context" {
 			t.Fatalf("ZCode 不支持 %s，不能写进 Args：%v", arg, spec.Args)
 		}
 	}
@@ -80,8 +77,8 @@ func TestZCodeSpecHasNoUnsupportedFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(args, " "); got != "-p 正文" {
-		t.Fatalf("args = %q, want %q", got, "-p 正文")
+	if got := strings.Join(args, " "); got != "-p 正文 --model glm-5.3" {
+		t.Fatalf("unexpected args: %q", got)
 	}
 }
 

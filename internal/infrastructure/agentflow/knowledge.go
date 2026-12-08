@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	_ "modernc.org/sqlite"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -69,9 +71,10 @@ type KnowledgeEntry struct {
 	CreatedAt, UpdatedAt                                                               time.Time
 }
 type KnowledgeCandidate struct {
-	Entry   KnowledgeEntry
-	Score   float64
-	Reasons []string
+	stateMatched bool
+	Entry        KnowledgeEntry
+	Score        float64
+	Reasons      []string
 }
 type AnalysisSession struct {
 	ID, Project, Status, PromptVersion, PromptDigest, Prompt, Result, Error string
@@ -91,6 +94,8 @@ type AuditFinding struct {
 }
 
 type KnowledgeQuery struct {
+	TargetVersion                   string
+	forPrompt                       bool
 	Project, Domain, Kind, Scenario string
 	Tags                            []string
 	Query                           string
@@ -222,6 +227,33 @@ func ensureKnowledgeColumns(ctx context.Context, db *sql.DB) error {
 }
 
 func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
+	return s.addDrafts([]KnowledgeEntry{e}, false)
+}
+
+func (s KnowledgeStore) addDrafts(entries []KnowledgeEntry, skipExisting bool) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	ctx := context.Background()
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, e := range entries {
+		if err := insertDraft(ctx, tx, e, skipExisting); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func insertDraft(ctx context.Context, tx *sql.Tx, e KnowledgeEntry, skipExisting bool) error {
 	e.Status = KnowledgeDraft
 	if err := validateKnowledgeEntry(e); err != nil {
 		return err
@@ -235,19 +267,15 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 	}
 	e.CreatedAt = now
 	e.UpdatedAt = now
-	ctx := context.Background()
-	db, err := s.open(ctx)
+	query := `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+	if skipExisting {
+		query += " ON CONFLICT(id) DO NOTHING"
+	}
+	result, err := tx.ExecContext(ctx, query, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
-	if err != nil {
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
 	for _, tag := range unique(e.Tags) {
@@ -260,7 +288,7 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (s KnowledgeStore) UpsertApproved(e KnowledgeEntry) error {
@@ -283,6 +311,12 @@ func (s KnowledgeStore) UpsertApproved(e KnowledgeEntry) error {
 	now := time.Now().Format(time.RFC3339Nano)
 	_, err = db.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project=excluded.project,title=excluded.title,content=excluded.content,kind=excluded.kind,status=excluded.status,evidence_level=excluded.evidence_level,confidence=excluded.confidence,authority=excluded.authority,priority=excluded.priority,canonical_key=excluded.canonical_key,domain=excluded.domain,scenario=excluded.scenario,actors=excluded.actors,trigger_text=excluded.trigger_text,preconditions=excluded.preconditions,invariants=excluded.invariants,actions=excluded.actions,exceptions=excluded.exceptions,state_from=excluded.state_from,state_to=excluded.state_to,applies_to=excluded.applies_to,version_scope=excluded.version_scope,lifecycle=excluded.lifecycle,conflict_group=excluded.conflict_group,updated_at=excluded.updated_at`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now, now)
 	if err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM knowledge_tags WHERE entry_id=?`, e.ID); err != nil {
+		return err
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM knowledge_sources WHERE entry_id=?`, e.ID); err != nil {
 		return err
 	}
 	for _, tag := range unique(e.Tags) {
@@ -324,6 +358,16 @@ func (s KnowledgeStore) Update(e KnowledgeEntry) error {
 		return err
 	}
 	defer tx.Rollback()
+	var currentStatus string
+	if err := tx.QueryRowContext(ctx, `SELECT status FROM knowledge_entries WHERE id=?`, e.ID).Scan(&currentStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("没有找到知识条目")
+		}
+		return err
+	}
+	if currentStatus == KnowledgeApproved {
+		e.Status = KnowledgeDraft
+	}
 	now := time.Now().Format(time.RFC3339Nano)
 	result, err := tx.ExecContext(ctx, `UPDATE knowledge_entries SET project=?,title=?,content=?,kind=?,status=?,evidence_level=?,confidence=?,authority=?,priority=?,canonical_key=?,domain=?,scenario=?,actors=?,trigger_text=?,preconditions=?,invariants=?,actions=?,exceptions=?,state_from=?,state_to=?,applies_to=?,version_scope=?,lifecycle=?,conflict_group=?,updated_at=? WHERE id=?`, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, now, e.ID)
 	if err != nil {
@@ -444,25 +488,33 @@ func (s KnowledgeStore) SetStatus(id, status string) error {
 	defer db.Close()
 	if status == KnowledgeApproved {
 		var e KnowledgeEntry
-		if err := db.QueryRowContext(ctx, `SELECT project,title,content,kind,evidence_level,confidence,canonical_key,domain,invariants FROM knowledge_entries WHERE id=?`, id).Scan(&e.Project, &e.Title, &e.Content, &e.Kind, &e.Evidence, &e.Confidence, &e.CanonicalKey, &e.Domain, &e.Invariants); err != nil {
+		if err := db.QueryRowContext(ctx, `SELECT project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,conflict_count FROM knowledge_entries WHERE id=?`, id).Scan(&e.Project, &e.Title, &e.Content, &e.Kind, &e.Status, &e.Evidence, &e.Confidence, &e.Authority, &e.Priority, &e.CanonicalKey, &e.Domain, &e.Scenario, &e.Actors, &e.Trigger, &e.Preconditions, &e.Invariants, &e.Actions, &e.Exceptions, &e.StateFrom, &e.StateTo, &e.AppliesTo, &e.VersionScope, &e.Lifecycle, &e.ConflictGroup, &e.ConflictCount); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errors.New("没有找到知识条目")
 			}
 			return err
 		}
 		e.Status = status
-		var sourceCount int
-		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM knowledge_sources WHERE entry_id=?`, id).Scan(&sourceCount); err != nil {
-			return err
+		var sourceErr error
+		e.SourceKeys, sourceErr = queryStrings(ctx, db, `SELECT source_key FROM knowledge_sources WHERE entry_id=?`, id)
+		if sourceErr != nil {
+			return sourceErr
 		}
-		if sourceCount > 0 {
-			e.SourceKeys = []string{"present"}
+		if e.Lifecycle == KnowledgeLifecycleHistorical || e.Lifecycle == KnowledgeLifecycleSuperseded {
+			return errors.New("批准前校验失败：历史或已被替代的知识不能重新生效")
 		}
 		if err := validateKnowledgeApproval(e); err != nil {
 			return errors.New("批准前校验失败：" + err.Error())
 		}
 	}
-	r, err := db.ExecContext(ctx, `UPDATE knowledge_entries SET status=?,updated_at=? WHERE id=?`, status, time.Now().Format(time.RFC3339Nano), id)
+	updated := time.Now().Format(time.RFC3339Nano)
+	update := `UPDATE knowledge_entries SET status=?,updated_at=? WHERE id=?`
+	args := []any{status, updated, id}
+	if status == KnowledgeApproved {
+		update = `UPDATE knowledge_entries SET status=?,lifecycle=?,updated_at=? WHERE id=?`
+		args = []any{status, KnowledgeLifecycleCurrent, updated, id}
+	}
+	r, err := db.ExecContext(ctx, update, args...)
 	if err != nil {
 		return err
 	}
@@ -490,6 +542,9 @@ func (s KnowledgeStore) SaveAnalysisSession(x AnalysisSession) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM analysis_session_flows WHERE session_id=?`, x.ID); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO analysis_sessions(id,project,status,prompt_version,prompt_digest,prompt_text,result_text,error_text,created_at,finished_at)VALUES(?,?,?,?,?,?,?,?,?,?)`, x.ID, x.Project, x.Status, x.PromptVersion, x.PromptDigest, x.Prompt, x.Result, x.Error, x.CreatedAt.Format(time.RFC3339Nano), formatTime(x.FinishedAt))
 	if err != nil {
 		return err
@@ -530,9 +585,16 @@ func (s KnowledgeStore) RecallQuery(q KnowledgeQuery, limit int) ([]KnowledgeCan
 		return nil, err
 	}
 	query := strings.ToLower(strings.TrimSpace(q.Query))
+	var requestedStates []string
+	if q.forPrompt {
+		requestedStates = namedStateCodes(query)
+	}
 	tm := map[string]bool{}
 	for _, t := range q.Tags {
-		tm[strings.ToLower(strings.TrimSpace(t))] = true
+		term := strings.ToLower(strings.TrimSpace(t))
+		if !q.forPrompt || isPromptTopic(term) {
+			tm[term] = true
+		}
 	}
 	var out []KnowledgeCandidate
 	for _, e := range es {
@@ -551,13 +613,46 @@ func (s KnowledgeStore) RecallQuery(q KnowledgeQuery, limit int) ([]KnowledgeCan
 				break
 			}
 		}
-		queryMatched := knowledgeQueryMatches(e, query)
+		var queryMatched bool
+		if q.forPrompt {
+			queryMatched = promptTopicMatches(e, query, requestedStates)
+			if q.Project != "" && e.Project != "" && !projectMatched {
+				continue
+			}
+			if !queryMatched && !tagMatched && !domainMatched && !scenarioMatched {
+				continue
+			}
+			if scopeMatch(e.VersionScope, q.TargetVersion) < 0 {
+				continue
+			}
+			if len(requestedStates) > 0 {
+				states := namedStateCodes(strings.Join([]string{e.Invariants, e.Content}, "\n"))
+				states = append(states, stateNumber.FindAllString(e.StateFrom+" "+e.StateTo, -1)...)
+				if len(states) > 0 {
+					c.stateMatched = slices.ContainsFunc(states, func(code string) bool { return slices.Contains(requestedStates, code) })
+					if !c.stateMatched {
+						continue
+					}
+				}
+			}
+		} else {
+			queryMatched = knowledgeQueryMatches(e, query)
+		}
 		c.Score, c.Reasons = scoreKnowledgeDetailed(e, projectMatched, domainMatched, kindMatched, scenarioMatched, tagMatched, queryMatched)
+		if c.stateMatched {
+			c.Reasons = append(c.Reasons, "明确状态匹配，优先于通用卡")
+		}
 		if c.Score > 0 {
 			out = append(out, c)
 		}
 	}
 	slices.SortFunc(out, func(a, b KnowledgeCandidate) int {
+		if a.stateMatched != b.stateMatched {
+			if a.stateMatched {
+				return -1
+			}
+			return 1
+		}
 		if a.Score > b.Score {
 			return -1
 		}
@@ -573,6 +668,7 @@ func (s KnowledgeStore) RecallQuery(q KnowledgeQuery, limit int) ([]KnowledgeCan
 }
 
 func (s KnowledgeStore) BuildContext(q KnowledgeQuery, limit int) (KnowledgeContext, error) {
+	q.forPrompt = true
 	items, err := s.RecallQuery(q, limit)
 	if err != nil {
 		return KnowledgeContext{}, err
@@ -581,6 +677,10 @@ func (s KnowledgeStore) BuildContext(q KnowledgeQuery, limit int) (KnowledgeCont
 	for _, item := range items {
 		if item.Entry.ConflictCount > 0 {
 			ctx.Risks = append(ctx.Risks, item)
+			continue
+		}
+		if scopeMatch(item.Entry.VersionScope, q.TargetVersion) == 0 && item.Entry.Kind != "risk" {
+			ctx.ReferenceRules = append(ctx.ReferenceRules, item)
 			continue
 		}
 		switch item.Entry.Kind {
@@ -599,12 +699,85 @@ func (s KnowledgeStore) BuildContext(q KnowledgeQuery, limit int) (KnowledgeCont
 	return ctx, nil
 }
 
+// scopeMatch returns 1 for a confirmed version, -1 for a mismatch and 0
+// for scopes requiring source verification (including a bare "current").
+func scopeMatch(scope, target string) int {
+	normalize := func(s string) string {
+		s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "v")
+		if strings.Trim(s, "0123456789.") != "" {
+			return ""
+		}
+		if strings.Count(s, ".") == 1 {
+			s += ".0"
+		}
+		return "go" + s
+	}
+	scope = strings.TrimSpace(scope)
+	base, minimum := strings.CutSuffix(scope, "+")
+	a, b := normalize(target), normalize(base)
+	if !version.IsValid(a) || !version.IsValid(b) {
+		return 0
+	}
+	cmp := version.Compare(a, b)
+	if cmp == 0 || minimum && cmp > 0 {
+		return 1
+	}
+	return -1
+}
+
 // scoreKnowledge is the single business weighting formula used by recall and
 // audit. Relevance gates are boolean so repeated tags cannot inflate a score;
 // trust then ranks evidence-backed rules and penalizes stale or conflicting
 // cards. An entry with no relevance signal is never a candidate.
 func scoreKnowledge(e KnowledgeEntry, projectMatched, tagMatched, queryMatched bool) (float64, []string) {
 	return scoreKnowledgeDetailed(e, projectMatched, false, false, false, tagMatched, queryMatched)
+}
+
+// Prompt selection uses named topics. Words in a card's evidence, instructions
+// and internal identifiers can also occur in unrelated tasks on the same page.
+var stateNumber = regexp.MustCompile(`[0-9]+`)
+var namedStates = regexp.MustCompile(`(?i)(?:状态(?:码)?|\bstatus)\s*[:：=]?\s*([0-9]+(?:(?:\s*[/、,，和与或]\s*|\s+(?:and|or)\s+)[0-9]+)*)`)
+
+func namedStateCodes(value string) []string {
+	var codes []string
+	for _, match := range namedStates.FindAllStringSubmatch(value, -1) {
+		codes = append(codes, stateNumber.FindAllString(match[1], -1)...)
+	}
+	return codes
+}
+
+func isPromptTopic(term string) bool {
+	switch term {
+	case "", "验收", "回归", "流程提炼", "task", "bug", "story", "testcase", "todo", "doing", "done", "wait", "active", "resolved", "closed", "cancel", "pause":
+		return false
+	}
+	return true
+}
+
+func promptTopicMatches(e KnowledgeEntry, query string, states []string) bool {
+	if query == "" {
+		return false
+	}
+	for _, topic := range append([]string{e.Title, e.Scenario, e.Domain}, e.Tags...) {
+		term := strings.ToLower(strings.TrimSpace(topic))
+		if len([]rune(term)) < 2 {
+			continue
+		}
+		// Delivery vocabulary on its own does not identify a business topic.
+		if !isPromptTopic(term) {
+			continue
+		}
+		if strings.Trim(term, "0123456789") == "" {
+			if slices.Contains(states, term) {
+				return true
+			}
+			continue
+		}
+		if strings.Contains(query, term) {
+			return true
+		}
+	}
+	return false
 }
 
 // knowledgeQueryMatches handles the free-form title/body query assembled by a
@@ -720,6 +893,11 @@ func (s KnowledgeStore) RecordRetrieval(sessionID string, candidates []Knowledge
 		reason := strings.Join(candidate.Reasons, "、")
 		if _, err := tx.ExecContext(ctx, `INSERT INTO retrieval_events(session_id,entry_id,score,reason,selected,created_at) VALUES(?,?,?,?,?,?)`, sessionID, candidate.Entry.ID, candidate.Score, reason, boolInt(selected[candidate.Entry.ID]), now); err != nil {
 			return err
+		}
+		if selected[candidate.Entry.ID] {
+			if _, err := tx.ExecContext(ctx, `UPDATE knowledge_entries SET reuse_count=reuse_count+1,updated_at=? WHERE id=?`, now, candidate.Entry.ID); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

@@ -15,43 +15,61 @@ const (
 const maxKnowledgeContextBytes = 12000
 
 func KnowledgePromptContext(ctx KnowledgeContext) string {
+	text, _ := renderKnowledgeContext(ctx)
+	return text
+}
+
+func renderKnowledgeContext(ctx KnowledgeContext) (string, []string) {
+	var selected []string
 	var b strings.Builder
 	b.WriteString("## 已审核业务知识（仅作当前版本的业务约束与证据参考）\n\n")
+	const omittedNote = "（部分规则因长度限制省略。）\n"
+	omitted := false
+	written := false
 	write := func(title string, items []KnowledgeCandidate) {
-		if len(items) == 0 {
-			return
-		}
-		fmt.Fprintf(&b, "### %s\n\n", title)
+		header := fmt.Sprintf("### %s\n\n", title)
 		for _, item := range items {
 			e := item.Entry
-			fmt.Fprintf(&b, "- [%s] %s（业务域：%s；场景：%s；评分：%.1f；依据：%s）\n", e.Kind, e.Title, knowledgeValue(e.Domain, "未分类"), knowledgeValue(e.Scenario, "未指定"), item.Score, strings.Join(item.Reasons, "、"))
+			var card strings.Builder
+			fmt.Fprintf(&card, "- [%s] %s（ID：%s；适用版本：%s）\n", e.Kind, e.Title, e.ID, knowledgeValue(e.VersionScope, "待核实"))
 			if e.Invariants != "" {
-				fmt.Fprintf(&b, "  - 硬约束：%s\n", clipAnalysis(e.Invariants, 600))
+				fmt.Fprintf(&card, "  - 规则：%s\n", e.Invariants)
+			} else if e.Content != "" {
+				fmt.Fprintf(&card, "  - 正文：%s\n", e.Content)
 			}
 			if e.Preconditions != "" {
-				fmt.Fprintf(&b, "  - 前置条件：%s\n", clipAnalysis(e.Preconditions, 400))
+				fmt.Fprintf(&card, "  - 前置条件：%s\n", e.Preconditions)
 			}
 			if e.Actions != "" {
-				fmt.Fprintf(&b, "  - 动作/结果：%s\n", clipAnalysis(e.Actions, 500))
+				fmt.Fprintf(&card, "  - 动作/结果：%s\n", e.Actions)
 			}
 			if e.Exceptions != "" {
-				fmt.Fprintf(&b, "  - 例外：%s\n", clipAnalysis(e.Exceptions, 400))
+				fmt.Fprintf(&card, "  - 例外：%s\n", e.Exceptions)
 			}
 			if len(e.SourceKeys) > 0 {
-				fmt.Fprintf(&b, "  - 证据：%s\n", strings.Join(e.SourceKeys, "、"))
+				fmt.Fprintf(&card, "  - 证据：%s\n", strings.Join(e.SourceKeys, "、"))
 			}
+			if b.Len()+len(header)+card.Len()+len(omittedNote) > maxKnowledgeContextBytes {
+				omitted = true
+				continue
+			}
+			b.WriteString(header)
+			header = ""
+			b.WriteString(card.String())
+			written = true
+			selected = append(selected, e.ID)
 		}
 	}
-	write("硬约束与状态规则", ctx.HardConstraints)
-	write("参考规则与接口口径", ctx.ReferenceRules)
 	write("风险、冲突与待核实项", ctx.Risks)
-	if b.Len() == len("## 已审核业务知识（仅作当前版本的业务约束与证据参考）\n\n") {
-		return ""
+	write("硬约束与状态规则", ctx.HardConstraints)
+	write("参考规则与接口口径（请核对版本与源码）", ctx.ReferenceRules)
+	if omitted {
+		b.WriteString(omittedNote)
 	}
-	if b.Len() > maxKnowledgeContextBytes {
-		return b.String()[:maxKnowledgeContextBytes] + "\n\n（业务知识已截断，优先保留硬约束。）\n"
+	if !written && !omitted {
+		return "", nil
 	}
-	return b.String()
+	return b.String(), selected
 }
 
 func knowledgeValue(value, fallback string) string {
@@ -293,14 +311,20 @@ func readOnlyGuidance(note string) string {
 
 // ExecutePrompt 让 CLI 按已批准的方案在代码目录里修改，并以四个小节结尾。
 func ExecutePrompt(facts ItemFacts, plan Plan, feedback string, knowledge ...KnowledgeContext) string {
+	var section string
+	if len(knowledge) > 0 {
+		section = KnowledgePromptContext(knowledge[0])
+	}
+	return executePrompt(facts, plan, feedback, section)
+}
+
+func executePrompt(facts ItemFacts, plan Plan, feedback, section string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "请按下面这份已批准的方案处理一条禅道%s，直接在当前的代码目录里修改。\n\n", typeLabel(facts.Item.Type))
 	b.WriteString(itemBlock(facts.Item, facts.Detail, facts.Attachments))
-	if len(knowledge) > 0 {
-		if context := KnowledgePromptContext(knowledge[0]); context != "" {
-			b.WriteString(context)
-			b.WriteString("\n")
-		}
+	if section != "" {
+		b.WriteString(section)
+		b.WriteString("\n")
 	}
 	b.WriteString("## 已批准的方案\n\n")
 	b.WriteString(plan.Text)

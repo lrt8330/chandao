@@ -39,6 +39,8 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 	editing := core.NewSignal(cx, false)
 	title := core.NewSignal(cx, "")
 	project := core.NewSignal(cx, "")
+	domain := core.NewSignal(cx, "")
+	version := core.NewSignal(cx, "")
 	kind := core.NewSignal(cx, "business_rule")
 	status := core.NewSignal(cx, agentflow.KnowledgeDraft)
 	content := core.NewSignal(cx, "")
@@ -79,6 +81,8 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 		selected.Set(entry.ID)
 		title.Set(entry.Title)
 		project.Set(entry.Project)
+		domain.Set(entry.Domain)
+		version.Set(entry.VersionScope)
 		kind.Set(entry.Kind)
 		status.Set(entry.Status)
 		content.Set(entry.Content)
@@ -93,6 +97,8 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 		detailOpen.Set(false)
 		title.Set("")
 		project.Set("")
+		domain.Set("")
+		version.Set("")
 		kind.Set("business_rule")
 		status.Set(agentflow.KnowledgeDraft)
 		content.Set("")
@@ -139,6 +145,9 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 					e.CanonicalKey, e.Domain, e.Scenario = existing.CanonicalKey, existing.Domain, existing.Scenario
 					e.Actors, e.Trigger, e.Preconditions = existing.Actors, existing.Trigger, existing.Preconditions
 					e.Invariants, e.Actions, e.Exceptions = existing.Invariants, existing.Actions, existing.Exceptions
+					if existing.Invariants == existing.Content {
+						e.Invariants = e.Content
+					}
 					e.StateFrom, e.StateTo, e.AppliesTo = existing.StateFrom, existing.StateTo, existing.AppliesTo
 					e.VersionScope, e.Lifecycle, e.ConflictGroup = existing.VersionScope, existing.Lifecycle, existing.ConflictGroup
 					e.SourceKeys, e.ReuseCount, e.SuccessCount, e.ConflictCount = existing.SourceKeys, existing.ReuseCount, existing.SuccessCount, existing.ConflictCount
@@ -146,6 +155,7 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 				}
 			}
 		}
+		e.Domain, e.VersionScope = strings.TrimSpace(domain.Get()), strings.TrimSpace(version.Get())
 		if e.ID != "" {
 			// Any edit to an approved entry must pass human review again.
 			e.Status = agentflow.KnowledgeDraft
@@ -186,7 +196,7 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 			ui.Button{Text: "新增知识", TestID: "knowledge-new", Variant: ui.ButtonTinted, Icon: lucide.Plus, OnPress: newEntry},
 			ui.Button{Text: "刷新", TestID: "knowledge-refresh", Variant: ui.ButtonOutline, Icon: lucide.RefreshCw, OnPress: load}),
 		core.Dynamic(func(cx *core.Scope) core.Node { return knowledgeStats(cx, *entries.Get()) }),
-		knowledgeEditorDialog(cx, editing, title, project, kind, content, tags, evidence, confidence, status, errText, save, func() { editing.Set(false) }, p.props.Flow.KnowledgeProjects),
+		knowledgeEditorDialog(cx, editing, title, project, domain, version, kind, content, tags, evidence, confidence, status, errText, save, func() { editing.Set(false) }, p.props.Flow.KnowledgeProjects),
 		core.View{TestID: "knowledge-list", Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Gap: 10, Padding: core.All(12), CornerRadius: 12}, StyleFunc: func() core.Style {
 			return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
 		}, Children: []core.Node{
@@ -284,7 +294,7 @@ func knowledgeStat(cx *core.Scope, label string, value int, color func() core.Co
 	}, Children: []core.Node{core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(c.Muted)}, core.Text{Content: fmt.Sprint(value), Style: ui.TypeLabel, StyleFunc: ui.Colored(color)}}}
 }
 
-func knowledgeEditorDialog(cx *core.Scope, open *core.Signal[bool], title, project, kind, content, tags, evidence, confidence, status, errText *core.Signal[string], save func(), close func(), projects func() []string) core.Node {
+func knowledgeEditorDialog(cx *core.Scope, open *core.Signal[bool], title, project, domain, version, kind, content, tags, evidence, confidence, status, errText *core.Signal[string], save func(), close func(), projects func() []string) core.Node {
 	options := []ui.Option[string]{}
 	if projects != nil {
 		for _, name := range projects() {
@@ -307,6 +317,8 @@ func knowledgeEditorDialog(cx *core.Scope, open *core.Signal[bool], title, proje
 	}, StyleFunc: func() core.Style { return dialogChrome(cx) }, Children: []core.Node{
 		ui.Input{TestID: "knowledge-title", Placeholder: "知识标题", Value: title.Get, OnChange: title.Set},
 		projectField,
+		ui.Input{TestID: "knowledge-domain", Placeholder: "业务域", Value: domain.Get, OnChange: domain.Set},
+		ui.Input{TestID: "knowledge-version", Placeholder: "适用版本", Value: version.Get, OnChange: version.Set},
 		ui.Input{TestID: "knowledge-kind", Placeholder: "知识类型", Value: kind.Get, OnChange: kind.Set},
 		ui.Input{TestID: "knowledge-tags", Placeholder: "标签，用逗号或顿号分隔", Value: tags.Get, OnChange: tags.Set},
 		ui.Input{TestID: "knowledge-content", Placeholder: "业务规则、验收标准或决策依据", Multiline: true, Value: content.Get, OnChange: content.Set, Style: core.Style{MinHeight: core.Pt(180)}},

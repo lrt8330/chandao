@@ -40,6 +40,7 @@ var (
 // Config 是一个项目的处理配置，放在应用自己的项目目录里：
 // projects/<项目名>/处理配置.json。
 type Config struct {
+	TargetVersion string `json:"targetVersion,omitempty"`
 	// Repo 是代码目录。必填：CLI 就在这个目录里改代码。
 	Repo string `json:"repo"`
 	// Verify 是验证命令，由工具在代码目录里执行。必填：没有它就没有客观的

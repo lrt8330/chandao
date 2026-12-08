@@ -268,7 +268,7 @@ func (p flowWritebackPanel) Render(cx *core.Scope) (body, actions core.Node) {
 					}
 				})
 			}},
-	}, ui.Button{Text: "完成并归档", TestID: "flow-finish", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
+	}, ui.Button{Text: "本地归档", TestID: "flow-finish", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
 		Disabled: func() bool { return p.props.Flow.Finish == nil },
 		OnPress: func() {
 			if p.props.Flow.Finish == nil {
@@ -289,7 +289,7 @@ func flowWritebackLedger(cx *core.Scope, record agentflow.Record) core.Node {
 		children = append(children, flowHint(cx, "还没有写回。"))
 	}
 	for index, entry := range entries {
-		kind := map[string]string{agentflow.WritebackComment: "写备注", agentflow.WritebackStatus: "改状态"}[entry.Kind]
+		kind := map[string]string{agentflow.WritebackComment: "写备注", agentflow.WritebackStatus: "改状态", agentflow.WritebackLocal: "仅本地归档"}[entry.Kind]
 		if kind == "" {
 			kind = entry.Kind
 		}

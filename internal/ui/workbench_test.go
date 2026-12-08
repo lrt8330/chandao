@@ -2246,11 +2246,11 @@ func TestSettingsCLIHintsFollowTheSelectedClient(t *testing.T) {
 	app.Press("id:open-settings")
 	app.Settle()
 
-	// 默认选中 ZCode：说明 CLI 在哪、缺 provider 配置怎么办，并提示模型不能指定。
+	// 默认选中 ZCode，显示对应的安装说明与模型格式。
 	if setup := app.Find("id:cli-setup-hint").Text; !strings.Contains(setup, "zcode.exe") || !strings.Contains(setup, "zcode-builtin.json") {
 		t.Fatalf("ZCode setup = %q", setup)
 	}
-	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "不支持指定模型") {
+	if hints := app.Find("id:cli-field-hints").Text; !strings.Contains(hints, "provider/model") {
 		t.Fatalf("ZCode hints = %q", hints)
 	}
 

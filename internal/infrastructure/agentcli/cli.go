@@ -85,13 +85,10 @@ func Specs() []Spec {
 		international,
 		{
 			Kind: KindZCode, Label: "ZCode CLI", Executable: "zcode",
-			// ZCode 0.18.x 的 -p 模式没有 --model / --effort（实测报
-			// "Unknown option '--effort'"），模型与推理强度只能在 ZCode 里切换，
-			// 所以这里只拼 -p；填了模型也不会传参。
-			Args: []string{"-p", "{prompt}"},
+			Args: []string{"-p", "{prompt}", "--model", "{model}"},
 			// 用户最容易踩的两个坑：路径写成别的目录、缺内置 provider 配置。
 			Setup:        "命令是 zcode，随 ZCode 桌面版安装，通常在 %USERPROFILE%\\.zcode\\bin\\zcode.exe；首次使用先在 ZCode 里登录。若报「无法定位 ZCode Built-in Provider Config」，把 ZCode 安装目录下 resources\\config\\provider\\zcode-builtin.json 复制到 %USERPROFILE%\\AppData\\config\\provider\\。",
-			ModelHint:    "ZCode 的 -p 模式不支持指定模型，留空；要换模型在 ZCode 里切换",
+			ModelHint:    "填写 provider/model；留空使用 ZCode 默认模型",
 			ThinkingHint: "ZCode 不支持思考级别参数，留空",
 			ContextHint:  "ZCode CLI 不支持上下文参数，留空",
 			// 只读用 --mode build：无界面（-p）模式下没有审批通道，改文件的工具

@@ -22,6 +22,10 @@ const (
 	// summaryPopupThreshold 单批变化超过该数量时只弹一个摘要卡，
 	// 避免大批次连续开合上千个面板。
 	summaryPopupThreshold = 20
+	// acknowledgeSuppressWindow 是用户已经关掉的提醒的抑制窗口。主列表轮询
+	// 与「我的工作」轮询各自算各自的变化，同一个事项会被两边各报一次；没有
+	// 这层抑制就会出现「刚点关闭，同一个 Bug 又弹出来」。
+	acknowledgeSuppressWindow = 5 * time.Minute
 )
 
 type messagePopup struct {
@@ -44,7 +48,10 @@ type MessagePopupManager struct {
 	onOpenWorkbench func()
 	onAcknowledge   func([]string)
 	active          []*messagePopup
-	disposed        atomic.Bool
+	// acknowledged 记着用户已经关掉（或点开）的提醒及其时间：同一事项在
+	// 抑制窗口内再报变化时不再弹，避免两个轮询通道把同一件事各弹一次。
+	acknowledged map[string]time.Time
+	disposed     atomic.Bool
 }
 
 func NewMessagePopupManager(cx *core.Scope, onPress func(domain.Item), onOpenWorkbench func()) *MessagePopupManager {
@@ -64,17 +71,16 @@ func (m *MessagePopupManager) Show(changes []domain.Change, seconds int) {
 	if m == nil || m.cx == nil || len(changes) == 0 || m.disposed.Load() {
 		return
 	}
-	if len(changes) > summaryPopupThreshold {
-		m.cx.Post(func() {
-			if m.disposed.Load() {
-				return
-			}
-			m.showSummary(changes, seconds)
-		})
-		return
-	}
 	m.cx.Post(func() {
 		if m.disposed.Load() {
+			return
+		}
+		changes = m.dropAcknowledged(changes)
+		if len(changes) == 0 {
+			return
+		}
+		if len(changes) > summaryPopupThreshold {
+			m.showSummary(changes, seconds)
 			return
 		}
 		duration := time.Duration(seconds) * time.Second
@@ -82,6 +88,44 @@ func (m *MessagePopupManager) Show(changes []domain.Change, seconds int) {
 			m.show(change, duration)
 		}
 	})
+}
+
+// dropAcknowledged 去掉用户已经关掉的提醒，顺带清掉过期的记录。只在主线程
+// 调用（Show 的 Post 回调里），acknowledged 不会被并发读写。
+func (m *MessagePopupManager) dropAcknowledged(changes []domain.Change) []domain.Change {
+	if len(m.acknowledged) == 0 {
+		return changes
+	}
+	now := time.Now()
+	for key, at := range m.acknowledged {
+		if now.Sub(at) >= acknowledgeSuppressWindow {
+			delete(m.acknowledged, key)
+		}
+	}
+	kept := make([]domain.Change, 0, len(changes))
+	for _, change := range changes {
+		if _, done := m.acknowledged[change.Item.Key()]; done {
+			continue
+		}
+		kept = append(kept, change)
+	}
+	return kept
+}
+
+// rememberAcknowledged 记下刚关掉的提醒，抑制窗口内不再为它们开面板。
+func (m *MessagePopupManager) rememberAcknowledged(keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	if m.acknowledged == nil {
+		m.acknowledged = make(map[string]time.Time, len(keys))
+	}
+	now := time.Now()
+	for _, key := range keys {
+		if key != "" {
+			m.acknowledged[key] = now
+		}
+	}
 }
 
 // Dispose 丢弃已排队但未展示的通知并关闭现有弹窗（切换账号时调用）。
@@ -143,8 +187,8 @@ func (m *MessagePopupManager) show(change domain.Change, duration time.Duration)
 	}
 	for _, active := range m.active {
 		if active.id == change.Item.Key() {
-			m.close(active)
-			break
+			// 同一事项已经在弹：不再关掉重开，否则用户会看到面板闪一下又出来。
+			return
 		}
 	}
 	for len(m.active) >= maxMessagePopups {
@@ -199,6 +243,9 @@ func (m *MessagePopupManager) close(popup *messagePopup) {
 	m.layout()
 	if len(popup.keys) > 0 && m.onAcknowledge != nil {
 		m.onAcknowledge(append([]string(nil), popup.keys...))
+	}
+	if len(popup.keys) > 0 {
+		m.rememberAcknowledged(popup.keys)
 	}
 }
 

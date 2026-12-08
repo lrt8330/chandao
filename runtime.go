@@ -1276,7 +1276,9 @@ func (r *workbenchRuntime) activate(s *accountSession, result application.Refres
 					return
 				}
 				go func() {
-					ctx, cancel := context.WithTimeout(r.ctx, 5*time.Second)
+					// 确认要抢 refreshMu：轮询正在读页面时可能等上十几秒，
+					// 超时设太短会保存失败、提醒留在待确认里，重启后又弹一遍。
+					ctx, cancel := context.WithTimeout(r.ctx, 30*time.Second)
 					defer cancel()
 					if err := s.controller.AcknowledgeNotifications(ctx, keys); err != nil {
 						r.log.Errorf("确认通知失败 数量=%d: %v", len(keys), err)
@@ -2059,7 +2061,7 @@ func (r *workbenchRuntime) startMyWorkWatcher(session *accountSession) {
 			if len(changes) == 0 || !r.data.Get().NotificationsEnabled {
 				continue
 			}
-			queueCtx, cancelQueue := context.WithTimeout(ctx, 5*time.Second)
+			queueCtx, cancelQueue := context.WithTimeout(ctx, 30*time.Second)
 			if err := session.controller.QueueNotifications(queueCtx, changes); err != nil {
 				r.log.Errorf("记录待确认通知失败 数量=%d: %v", len(changes), err)
 			}

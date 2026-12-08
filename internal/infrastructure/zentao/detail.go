@@ -68,11 +68,17 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 	}
 	var detail domain.ItemDetail
 	// 22.7 的任务、需求、Bug、用例把正文放在 .detail-main 里；待办与测试单的
-	// 详情页没有这一层，正文是 .section-list（描述、附件）。都没有时退回整个
-	// 内容区。
+	// 详情页没有这一层，正文是 .section-list（描述、附件）。企业版（biz 主题）
+	// 两个类名都没有，正文是 .main-col 里若干 .detail。都没有时退回整个内容区。
 	main := firstByClass(root, "detail-main")
 	if main == nil {
 		main = firstByClass(root, "section-list")
+	}
+	bizLayout := false
+	if main == nil {
+		if column := bizMainColumn(root); column != nil {
+			main, bizLayout = column, true
+		}
 	}
 	if main == nil {
 		main = root
@@ -81,20 +87,29 @@ func ParseItemDetail(body []byte, pageURL string, itemType domain.ItemType, id s
 	if err != nil {
 		return domain.ItemDetail{}, err
 	}
-	if side := firstByClass(root, "detail-side"); side != nil {
+	if side := bizDetailSide(root); side != nil {
 		detail.Side, _, err = renderDetailNode(side, pageURL)
 		if err != nil {
 			return domain.ItemDetail{}, err
 		}
 	}
-	history, images, attachments, editable, workhours, err := parseHistoryPanel(root, pageURL)
-	if err != nil {
-		return domain.ItemDetail{}, err
+	var history, historyImages []string
+	var attachments []domain.DetailAttachment
+	var editable *domain.EditableComment
+	var workhours []domain.WorkhourEntry
+	if bizLayout {
+		// 企业版的历史记录是服务端渲染的 DOM，没有 zin 的历史面板配置。
+		history, historyImages = parseBizHistory(root, pageURL)
+	} else {
+		history, historyImages, attachments, editable, workhours, err = parseHistoryPanel(root, pageURL)
+		if err != nil {
+			return domain.ItemDetail{}, err
+		}
 	}
 	detail.History = history
 	detail.EditableComment = editable
 	detail.Workhours = workhours
-	detail.Images = appendUnique(detail.Images, images...)
+	detail.Images = appendUnique(detail.Images, historyImages...)
 	detail.Attachments = append(detail.Attachments, attachments...)
 	detail.Attachments = collectDetailLinks(root, pageURL, detail.Attachments)
 	detail.Images = uniqueStrings(detail.Images)
@@ -202,16 +217,32 @@ func detailPageStatus(root *html.Node, itemType domain.ItemType) string {
 			if found != "" {
 				return
 			}
-			if code := statusClass(node); slices.Contains(codes, code) {
+			// 一个元素上常同时挂着类型与状态两个类名（status-bug status-active），
+			// 只看第一个会拿到类型名，状态就丢了。
+			if code := statusClassIn(node, codes); code != "" {
 				found = code
 			}
 		})
 		return found
 	}
-	if code := scan(firstByClass(root, "detail-side")); code != "" {
+	if code := scan(bizDetailSide(root)); code != "" {
 		return code
 	}
 	return scan(root)
+}
+
+// statusClassIn 返回元素上第一个落在 codes 里的 status-<状态码> 类名后缀。
+func statusClassIn(node *html.Node, codes []string) string {
+	for _, class := range strings.Fields(attr(node, "class")) {
+		lower := strings.ToLower(class)
+		if !strings.HasPrefix(lower, "status-") || len(class) <= len("status-") {
+			continue
+		}
+		if value := class[len("status-"):]; slices.Contains(codes, value) {
+			return value
+		}
+	}
+	return ""
 }
 
 // detailPageBase 返回详情页所在目录的地址，页面里的相对链接都相对它。
@@ -634,6 +665,15 @@ func skipDetailNode(node *html.Node) bool {
 	// 它的下拉菜单（转需求 / 转任务 / 转 Bug）平时都是隐藏的。待办、测试单
 	// 详情底部那条悬浮工具条（返回、开始、完成……）是禅道的操作，不进正文。
 	if hasClass(node, "modal") || hasClass(node, "dropdown-menu") || hasClass(node, "float-toolbar") {
+		return true
+	}
+	// 企业版详情页：历史记录与底部操作栏各占一块，正文只取 .main-col 里的
+	// 描述区，历史由 parseBizHistory 单独读。
+	if hasClass(node, "histories") || hasClass(node, "main-actions") {
+		return true
+	}
+	// 历史记录的字段变化在页面上同时给「文本格式」与「原始格式」两份，只留一份。
+	if hasClass(node, "original") {
 		return true
 	}
 	for _, attribute := range node.Attr {

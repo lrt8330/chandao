@@ -22,8 +22,13 @@ func parseDetailSections(root *html.Node, pageURL string, itemType domain.ItemTy
 	if parent := detailParentLink(root, pageURL, itemType, id); parent.URL != "" {
 		sections = append(sections, domain.DetailSection{Title: detailParentTitle(itemType), Links: []domain.DetailLink{parent}})
 	}
-	sections = append(sections, parseDetailMainSections(firstByClass(root, "detail-main"), pageURL)...)
-	sections = append(sections, parseDetailSideSections(firstByClass(root, "detail-side"), pageURL)...)
+	main := firstByClass(root, "detail-main")
+	if main == nil {
+		// 企业版正文区没有 detail-main，是 .main-col 里若干 .detail。
+		main = bizMainColumn(root)
+	}
+	sections = append(sections, parseDetailMainSections(main, pageURL)...)
+	sections = append(sections, parseDetailSideSections(bizDetailSide(root), pageURL)...)
 	return sections
 }
 
@@ -194,7 +199,8 @@ func parseDetailSideSections(side *html.Node, pageURL string) []domain.DetailSec
 	}
 	titles := map[string]string{}
 	walkElements(side, func(node *html.Node) {
-		if node.Data != "a" || !withinClass(node, "nav-item") {
+		// zin 布局的页签项挂在 nav-item 里，企业版是 ul.nav-tabs > li > a。
+		if node.Data != "a" || !(withinClass(node, "nav-item") || withinClass(node, "nav-tabs")) {
 			return
 		}
 		href := strings.TrimSpace(attr(node, "href"))

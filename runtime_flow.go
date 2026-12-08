@@ -1069,13 +1069,37 @@ func (r *workbenchRuntime) saveKnowledgeEntry(entry agentflow.KnowledgeEntry, do
 	}
 	go func() {
 		defer r.guardPanic("保存业务知识")
-		dir, err := r.knowledgeProjectDir(entry.Project)
-		if err == nil {
-			store := agentflow.KnowledgeStore{ProjectDir: dir}
-			if entry.ID == "" {
-				err = store.AddDraft(entry)
-			} else {
-				err = store.Update(entry)
+		var err error
+		if entry.ID == "" {
+			dir, dirErr := r.knowledgeProjectDir(entry.Project)
+			err = dirErr
+			if err == nil {
+				err = (agentflow.KnowledgeStore{ProjectDir: dir}).AddDraft(entry)
+			}
+		} else {
+			// The project field is editable. Locate the existing ID first so a
+			// project rename does not strand the entry in the old database.
+			err = errors.New("没有找到知识条目")
+			for _, project := range r.flowProjects() {
+				dir, dirErr := r.knowledgeProjectDir(project.Name)
+				if dirErr != nil {
+					continue
+				}
+				store := agentflow.KnowledgeStore{ProjectDir: dir}
+				entries, loadErr := store.Load()
+				if loadErr != nil {
+					err = loadErr
+					break
+				}
+				for _, existing := range entries {
+					if existing.ID == entry.ID {
+						err = store.Update(entry)
+						break
+					}
+				}
+				if err == nil {
+					break
+				}
 			}
 		}
 		message := ""

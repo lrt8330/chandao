@@ -115,7 +115,7 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 }
 
 // Update replaces the editable fields of an existing entry and keeps its
-// counters, timestamps and source links unless the caller supplies them.
+// counters and source links unless the caller supplies replacement sources.
 func (s KnowledgeStore) Update(e KnowledgeEntry) error {
 	if strings.TrimSpace(e.ID) == "" {
 		return errors.New("知识条目编号为空")
@@ -152,17 +152,21 @@ func (s KnowledgeStore) Update(e KnowledgeEntry) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM knowledge_tags WHERE entry_id=?`, e.ID); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM knowledge_sources WHERE entry_id=?`, e.ID); err != nil {
-		return err
+	if e.SourceKeys != nil {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM knowledge_sources WHERE entry_id=?`, e.ID); err != nil {
+			return err
+		}
 	}
 	for _, tag := range unique(e.Tags) {
 		if _, err = tx.ExecContext(ctx, `INSERT INTO knowledge_tags(entry_id,tag) VALUES(?,?)`, e.ID, tag); err != nil {
 			return err
 		}
 	}
-	for _, key := range unique(e.SourceKeys) {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO knowledge_sources(entry_id,source_key) VALUES(?,?)`, e.ID, key); err != nil {
-			return err
+	if e.SourceKeys != nil {
+		for _, key := range unique(e.SourceKeys) {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO knowledge_sources(entry_id,source_key) VALUES(?,?)`, e.ID, key); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

@@ -92,6 +92,10 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 			return
 		}
 		e := agentflow.KnowledgeEntry{ID: selected.Get(), Title: title.Get(), Project: project.Get(), Kind: kind.Get(), Status: status.Get(), Content: content.Get(), Tags: splitKnowledge(tags.Get()), Evidence: parseKnowledgeInt(evidence.Get()), Confidence: parseKnowledgeInt(confidence.Get())}
+		if e.ID != "" {
+			// Any edit to an approved entry must pass human review again.
+			e.Status = agentflow.KnowledgeDraft
+		}
 		p.props.Flow.SaveKnowledgeEntry(e, func(err string) {
 			if err != "" {
 				errText.Set(err)

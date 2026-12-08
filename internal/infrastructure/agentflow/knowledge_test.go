@@ -48,7 +48,7 @@ func TestKnowledgeStoreDraftApprovalAndRecall(t *testing.T) {
 func TestKnowledgeStoreUpdateEditableFields(t *testing.T) {
 	dir := t.TempDir()
 	store := KnowledgeStore{ProjectDir: dir}
-	if err := store.AddDraft(KnowledgeEntry{ID: "k1", Title: "旧标题", Content: "旧内容", Project: "项目", Tags: []string{"旧"}}); err != nil {
+	if err := store.AddDraft(KnowledgeEntry{ID: "k1", Title: "旧标题", Content: "旧内容", Project: "项目", Tags: []string{"旧"}, SourceKeys: []string{"flow-1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Update(KnowledgeEntry{ID: "k1", Title: "新标题", Content: "新内容", Project: "项目", Kind: "business_rule", Status: KnowledgeDraft, Tags: []string{"新", "规则"}, Evidence: 2, Confidence: 80}); err != nil {
@@ -61,6 +61,9 @@ func TestKnowledgeStoreUpdateEditableFields(t *testing.T) {
 	got := entries[0]
 	if got.Title != "新标题" || got.Content != "新内容" || got.Evidence != 2 || got.Confidence != 80 || len(got.Tags) != 2 {
 		t.Fatalf("updated entry = %#v", got)
+	}
+	if len(got.SourceKeys) != 1 || got.SourceKeys[0] != "flow-1" {
+		t.Fatalf("source keys were lost: %#v", got.SourceKeys)
 	}
 }
 

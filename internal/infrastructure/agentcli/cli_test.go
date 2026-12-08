@@ -529,3 +529,33 @@ func TestResolveNodeShimIgnoresPlainBatch(t *testing.T) {
 		t.Fatal("plain batch should not be treated as a node shim")
 	}
 }
+
+// 可执行文件写错时要说清是「找不到这个命令」。早先这种情况 ProcessState 为
+// nil、退出码停在 0，被报成「执行失败（退出码 0）：无输出」，再被上层映射成
+// 「网络连接异常或禅道暂时不可用」，排查方向全错。
+func TestRunReportsMissingExecutableByName(t *testing.T) {
+	spec, ok := SpecFor(KindWorkBuddy)
+	if !ok {
+		t.Fatal("workbuddy spec missing")
+	}
+	const missing = "definitely-not-a-real-cli-xyz"
+	result, err := (Runner{}).Run(context.Background(), spec, Options{
+		ExePath: missing, Timeout: 10 * time.Second,
+	}, "连通性自检", "")
+	if err == nil {
+		t.Fatal("不存在的可执行文件应当报错")
+	}
+	message := err.Error()
+	if !strings.Contains(message, "找不到 CLI 命令") {
+		t.Errorf("错误应说明找不到命令，得到 %q", message)
+	}
+	if !strings.Contains(message, missing) {
+		t.Errorf("错误应点名命令 %q，得到 %q", missing, message)
+	}
+	if strings.Contains(message, "退出码 0") {
+		t.Errorf("不该说成退出码 0 的执行失败，得到 %q", message)
+	}
+	if result.Command == "" {
+		t.Error("失败时也应回填展示用命令，界面要能显示跑了什么")
+	}
+}

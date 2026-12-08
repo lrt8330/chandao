@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -366,6 +367,12 @@ func (r Runner) Run(ctx context.Context, spec Spec, opts Options, prompt, workdi
 	if runErr != nil {
 		if errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return result, fmt.Errorf("CLI 超时（%s）：%s", timeout, failureSummary(result.Stdout, result.Stderr))
+		}
+		// 命令本身没找到时 ProcessState 是 nil、退出码停在 0，说成「执行失败
+		// （退出码 0）」会让人以为 CLI 内部报错，跑去查 CLI 输出。点名是哪个
+		// 命令找不到，才知道该改可执行文件还是先安装它。
+		if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, fs.ErrNotExist) {
+			return result, fmt.Errorf("找不到 CLI 命令「%s」：检查设置里的可执行文件，或先在终端安装它", exe)
 		}
 		return result, fmt.Errorf("CLI 执行失败（退出码 %d）：%s", result.ExitCode, failureSummary(result.Stdout, result.Stderr))
 	}

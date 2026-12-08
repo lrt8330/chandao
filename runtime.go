@@ -1619,7 +1619,10 @@ func (r *workbenchRuntime) testCLI(cli application.CLISettings, done func(string
 		output := result.Command + "\n\n" + strings.TrimSpace(result.Stdout)
 		message := ""
 		if err != nil {
-			message = userMessage(err)
+			// 自检失败都是 CLI 自己的事（没装、没登录、超时、退出码非零），
+			// 不能走 userMessage：那是禅道错误的映射，兜底会把任何未知错误
+			// 说成「网络连接异常或禅道暂时不可用」，让人跑去查禅道。
+			message = "CLI 自检失败：" + err.Error()
 			if result.Stderr != "" {
 				output += "\n\n[stderr]\n" + strings.TrimSpace(result.Stderr)
 			}

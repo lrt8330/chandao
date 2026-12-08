@@ -707,11 +707,25 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 							}
 							return core.View{TestID: "cli-hints", Style: core.Style{Gap: 4}, Children: children}
 						}),
-						ui.Input{TestID: "cli-exe", Placeholder: "可执行文件，留空则用 PATH 里的默认命令（如 codebuddy、zcode、qoder）", Value: cliExe.Get, OnChange: cliExe.Set},
-						core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
-							ui.Input{TestID: "cli-model", Placeholder: "模型（留空用 CLI 默认）", Value: cliModel.Get, OnChange: cliModel.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-							ui.Input{TestID: "cli-thinking", Placeholder: "思考级别 low/medium/high", Value: cliThinking.Get, OnChange: cliThinking.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
-							ui.Input{TestID: "cli-context", Placeholder: "上下文（留空用默认）", Value: cliContext.Get, OnChange: cliContext.Set, Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}},
+						// 每个框都带固定标签：只靠 placeholder 说明字段的话，一旦填了值
+						// 就再也看不出这个框是什么，很容易把模型名填进可执行文件框。
+						core.View{Style: core.Style{Gap: 4}, Children: []core.Node{
+							core.Text{Content: "可执行文件", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+							ui.Input{TestID: "cli-exe", Placeholder: "留空则用 PATH 里的默认命令（如 codebuddy、zcode、qoder）", Value: cliExe.Get, OnChange: cliExe.Set},
+						}},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignEnd, Gap: 8}, Children: []core.Node{
+							core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+								core.Text{Content: "模型", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+								ui.Input{TestID: "cli-model", Placeholder: "留空用 CLI 默认", Value: cliModel.Get, OnChange: cliModel.Set},
+							}},
+							core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+								core.Text{Content: "思考级别", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+								ui.Input{TestID: "cli-thinking", Placeholder: "low / medium / high", Value: cliThinking.Get, OnChange: cliThinking.Set},
+							}},
+							core.View{Style: core.Style{Gap: 4, FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}, Children: []core.Node{
+								core.Text{Content: "上下文", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+								ui.Input{TestID: "cli-context", Placeholder: "200k / 1m / max", Value: cliContext.Get, OnChange: cliContext.Set},
+							}},
 						}},
 						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 							core.View{Style: core.Style{Width: core.Pt(150), FlexShrink: 0}, Children: []core.Node{

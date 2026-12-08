@@ -7,6 +7,7 @@ import (
 
 	"chandao/zentaotray/internal/infrastructure/agentflow"
 	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/base/textview"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/icons/lucide"
 	"github.com/nsgo-dev/nsgo/ui"
@@ -388,7 +389,7 @@ func knowledgeStatusLabel(value string) string {
 	return value
 }
 
-func knowledgeReadPanel(cx *core.Scope, entries []agentflow.KnowledgeEntry, id string, edit, approve, reject func()) core.Node {
+func knowledgeReadPanel(cx *core.Scope, entries []agentflow.KnowledgeEntry, id string, edit func()) core.Node {
 	colors := ui.ColorsOf(cx)
 	var entry agentflow.KnowledgeEntry
 	for _, candidate := range entries {
@@ -413,13 +414,23 @@ func knowledgeReadPanel(cx *core.Scope, entries []agentflow.KnowledgeEntry, id s
 		}},
 		knowledgeTags(cx, entry.Tags),
 		flowLabel(cx, "知识正文"),
-		ui.TextView{Markdown: strings.TrimSpace(entry.Content), Selectable: true},
+		core.View{TestID: "knowledge-body-wrap", Style: core.Style{MinWidth: core.Pt(0), MaxWidth: core.Pct(100), FlexShrink: 1}, Children: []core.Node{knowledgeBody(entry.Content)}},
 		knowledgeSources(cx, entry.SourceKeys),
-		core.View{TestID: "knowledge-review-actions", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Padding: core.Edges{Top: 10}}, StyleFunc: func() core.Style { return core.Style{BorderColor: colors.Line(), Borders: core.Edges{Top: 1}} }, Children: []core.Node{
-			ui.Button{Text: "批准", TestID: "knowledge-approve", Variant: ui.ButtonPrimary, Disabled: func() bool { return entry.Status == agentflow.KnowledgeApproved }, OnPress: approve},
-			ui.Button{Text: "退回", TestID: "knowledge-reject", Variant: ui.ButtonGhost, Disabled: func() bool { return entry.Status == agentflow.KnowledgeRejected }, OnPress: reject},
-		}},
 	}}
+}
+
+// knowledgeBody 把正文压回弹窗宽度，超宽表格在表格自己的横向滚动区里滚，
+// 而不是把整块正文撑出可视区、右边几列被裁掉。表格的 MinWidth 是内容总宽，
+// 不压住最小宽度，min-width:auto 会把这个下限一路传上去。
+func knowledgeBody(content string) core.Node {
+	return ui.TextView{Markdown: strings.TrimSpace(content), Selectable: true, TestID: "knowledge-body",
+		StyleOf: func(part textview.Part) core.Style {
+			switch part {
+			case textview.PartRoot, textview.PartTable, textview.PartTableScroll:
+				return core.Style{MinWidth: core.Pt(0), MaxWidth: core.Pct(100)}
+			}
+			return core.Style{}
+		}}
 }
 
 func knowledgeDetailDialog(cx *core.Scope, open *core.Signal[bool], entries *core.Signal[*[]agentflow.KnowledgeEntry], selected *core.Signal[string], edit, approve, reject, close func()) core.Node {
@@ -442,10 +453,19 @@ func knowledgeDetailDialog(cx *core.Scope, open *core.Signal[bool], entries *cor
 		ui.ScrollView{TestID: "knowledge-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 12, Padding: core.Edges{Right: 4}}, Children: []core.Node{
 			core.Dynamic(func(cx *core.Scope) core.Node {
 				current := entry()
-				return knowledgeReadPanel(cx, []agentflow.KnowledgeEntry{current}, current.ID, edit, approve, reject)
+				return knowledgeReadPanel(cx, []agentflow.KnowledgeEntry{current}, current.ID, edit)
 			}),
 		}},
-	}, Footer: []core.Node{ui.Button{Text: "关闭", TestID: "knowledge-detail-close", Variant: ui.ButtonOutline, OnPress: close}}}
+	}, Footer: []core.Node{
+		// 审核动作与关闭并排钉在页脚，正文再长也不用滚到底部才能点。
+		ui.Button{Text: "批准", TestID: "knowledge-approve", Variant: ui.ButtonPrimary, Disabled: func() bool {
+			return entry().ID == "" || entry().Status == agentflow.KnowledgeApproved
+		}, OnPress: approve},
+		ui.Button{Text: "退回", TestID: "knowledge-reject", Variant: ui.ButtonGhost, Disabled: func() bool {
+			return entry().ID == "" || entry().Status == agentflow.KnowledgeRejected
+		}, OnPress: reject},
+		ui.Button{Text: "关闭", TestID: "knowledge-detail-close", Variant: ui.ButtonOutline, OnPress: close},
+	}}
 }
 
 func knowledgeRisk(cx *core.Scope, entry agentflow.KnowledgeEntry) core.Node {

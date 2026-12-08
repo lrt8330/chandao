@@ -117,6 +117,13 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		cancel:      cancel,
 		agent:       agentdispatch.NewService(),
 	}
+	// Use the runtime's centralized path helper so environments without
+	// LOCALAPPDATA still fall back to the configured application data directory.
+	if seeded, err := r.knowledgeStore().SeedCuratedKnowledge(); err != nil {
+		r.log.Errorf("初始化审核业务知识卡失败: %v", err)
+	} else if seeded > 0 {
+		r.log.Infof("初始化审核业务知识卡: %d 条", seeded)
+	}
 	r.loadFlows()
 	go r.flowLoop(ctx)
 	// Windows 11 的窗口边框由 DWM 画，应用主题改不到；这里直接改成流动的香槟金。

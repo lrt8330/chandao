@@ -23,19 +23,32 @@ const (
 	KnowledgeRejected = "rejected"
 )
 
+const (
+	KnowledgeLifecycleCurrent    = "current"
+	KnowledgeLifecycleHistorical = "historical"
+	KnowledgeLifecycleSuperseded = "superseded"
+	KnowledgeLifecycleUnknown    = "unknown"
+)
+
 // Recall scoring deliberately keeps relevance and trust separate. Relevance
 // decides whether an entry is a candidate at all; these weights only rank
 // candidates that match the requested project, tags, or text.
 const (
-	knowledgeProjectWeight   = 4.0
-	knowledgeTagWeight       = 2.0
-	knowledgeQueryWeight     = 3.0
-	knowledgeEvidenceUnit    = 1.5
-	knowledgeConfidenceUnit  = 0.01
-	knowledgeReuseUnit       = 0.2
-	knowledgeConflictPenalty = 2.0
-	knowledgeMaxReuse        = 5
-	knowledgeAuditThreshold  = 6.0
+	knowledgeProjectWeight     = 2.0
+	knowledgeDomainWeight      = 4.0
+	knowledgeKindWeight        = 2.5
+	knowledgeTagWeight         = 2.0
+	knowledgeQueryWeight       = 4.0
+	knowledgeAuthorityUnit     = 1.2
+	knowledgeEvidenceUnit      = 1.2
+	knowledgeConfidenceUnit    = 0.02
+	knowledgeSuccessRateUnit   = 1.5
+	knowledgeReuseUnit         = 0.1
+	knowledgePriorityUnit      = 0.8
+	knowledgeConflictPenalty   = 4.0
+	knowledgeHistoricalPenalty = 5.0
+	knowledgeMaxReuse          = 10
+	knowledgeAuditThreshold    = 8.0
 )
 
 // KnowledgeStore persists the shared business knowledge database. ProjectDir
@@ -46,10 +59,14 @@ type KnowledgeStore struct {
 	DBPath     string
 }
 type KnowledgeEntry struct {
-	ID, Title, Content, Project, Kind, Status                     string
-	SourceKeys, Tags                                              []string
-	Evidence, Confidence, ReuseCount, SuccessCount, ConflictCount int
-	CreatedAt, UpdatedAt                                          time.Time
+	ID, Title, Content, Project, Kind, Status                                          string
+	CanonicalKey, Domain, Scenario                                                     string
+	Actors, Trigger, Preconditions, Invariants, Actions, Exceptions                    string
+	StateFrom, StateTo, AppliesTo, VersionScope, Lifecycle                             string
+	ConflictGroup                                                                      string
+	SourceKeys, Tags                                                                   []string
+	Evidence, Confidence, Authority, Priority, ReuseCount, SuccessCount, ConflictCount int
+	CreatedAt, UpdatedAt                                                               time.Time
 }
 type KnowledgeCandidate struct {
 	Entry   KnowledgeEntry
@@ -73,6 +90,18 @@ type AuditFinding struct {
 	Reason    string
 }
 
+type KnowledgeQuery struct {
+	Project, Domain, Kind, Scenario string
+	Tags                            []string
+	Query                           string
+}
+
+type KnowledgeContext struct {
+	HardConstraints []KnowledgeCandidate
+	ReferenceRules  []KnowledgeCandidate
+	Risks           []KnowledgeCandidate
+}
+
 func validateKnowledgeEntry(e KnowledgeEntry) error {
 	if strings.TrimSpace(e.Content) == "" {
 		return errors.New("知识内容为空")
@@ -88,6 +117,33 @@ func validateKnowledgeEntry(e KnowledgeEntry) error {
 	}
 	if e.Status != "" && e.Status != KnowledgeDraft && e.Status != KnowledgeApproved && e.Status != KnowledgeRejected {
 		return errors.New("无效的知识状态")
+	}
+	if e.Authority < 0 || e.Authority > 5 {
+		return errors.New("权威等级必须在 0 到 5 之间")
+	}
+	if e.Priority < 0 || e.Priority > 5 {
+		return errors.New("业务优先级必须在 0 到 5 之间")
+	}
+	return nil
+}
+
+func validateKnowledgeApproval(e KnowledgeEntry) error {
+	if err := validateKnowledgeEntry(e); err != nil {
+		return err
+	}
+	if strings.TrimSpace(e.CanonicalKey) == "" {
+		return errors.New("批准前必须填写规范化知识键")
+	}
+	if strings.TrimSpace(e.Domain) == "" || strings.TrimSpace(e.Domain) == "待分类" {
+		return errors.New("批准前必须完成业务域分类")
+	}
+	if len(e.SourceKeys) == 0 {
+		return errors.New("批准前必须保留证据来源")
+	}
+	if e.Kind == "business_rule" || e.Kind == "state_machine" || e.Kind == "data_contract" || e.Kind == "integration_contract" {
+		if strings.TrimSpace(e.Invariants) == "" {
+			return errors.New("批准前必须填写硬约束或状态规则")
+		}
 	}
 	return nil
 }
@@ -111,11 +167,58 @@ func (s KnowledgeStore) open(ctx context.Context) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS knowledge_entries(id TEXT PRIMARY KEY,project TEXT NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'business_rule',status TEXT NOT NULL,evidence_level INTEGER NOT NULL DEFAULT 0,confidence INTEGER NOT NULL DEFAULT 0,reuse_count INTEGER NOT NULL DEFAULT 0,success_count INTEGER NOT NULL DEFAULT 0,conflict_count INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS knowledge_tags(entry_id TEXT NOT NULL,tag TEXT NOT NULL,PRIMARY KEY(entry_id,tag));CREATE TABLE IF NOT EXISTS knowledge_sources(entry_id TEXT NOT NULL,source_key TEXT NOT NULL,PRIMARY KEY(entry_id,source_key));CREATE TABLE IF NOT EXISTS analysis_sessions(id TEXT PRIMARY KEY,project TEXT NOT NULL,status TEXT NOT NULL,prompt_version TEXT NOT NULL,prompt_digest TEXT NOT NULL,prompt_text TEXT NOT NULL,result_text TEXT NOT NULL,error_text TEXT NOT NULL,created_at TEXT NOT NULL,finished_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS analysis_session_flows(session_id TEXT NOT NULL,flow_key TEXT NOT NULL,position INTEGER NOT NULL,PRIMARY KEY(session_id,flow_key));CREATE TABLE IF NOT EXISTS retrieval_events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,entry_id TEXT NOT NULL,score REAL NOT NULL,reason TEXT NOT NULL,selected INTEGER NOT NULL,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS audit_criteria(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,criterion_key TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,score REAL NOT NULL,reason TEXT NOT NULL,sources TEXT NOT NULL);CREATE INDEX IF NOT EXISTS idx_knowledge_project_status ON knowledge_entries(project,status,updated_at DESC);CREATE INDEX IF NOT EXISTS idx_knowledge_confidence ON knowledge_entries(status,confidence DESC,evidence_level DESC);CREATE INDEX IF NOT EXISTS idx_retrieval_session ON retrieval_events(session_id,score DESC);CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_criteria(session_id,id);`); err != nil {
+	if _, err = db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS knowledge_entries(id TEXT PRIMARY KEY,project TEXT NOT NULL,title TEXT NOT NULL,content TEXT NOT NULL,kind TEXT NOT NULL DEFAULT 'business_rule',status TEXT NOT NULL,evidence_level INTEGER NOT NULL DEFAULT 0,confidence INTEGER NOT NULL DEFAULT 0,authority INTEGER NOT NULL DEFAULT 0,priority INTEGER NOT NULL DEFAULT 0,canonical_key TEXT NOT NULL DEFAULT '',domain TEXT NOT NULL DEFAULT '',scenario TEXT NOT NULL DEFAULT '',actors TEXT NOT NULL DEFAULT '',trigger_text TEXT NOT NULL DEFAULT '',preconditions TEXT NOT NULL DEFAULT '',invariants TEXT NOT NULL DEFAULT '',actions TEXT NOT NULL DEFAULT '',exceptions TEXT NOT NULL DEFAULT '',state_from TEXT NOT NULL DEFAULT '',state_to TEXT NOT NULL DEFAULT '',applies_to TEXT NOT NULL DEFAULT '',version_scope TEXT NOT NULL DEFAULT '',lifecycle TEXT NOT NULL DEFAULT 'unknown',conflict_group TEXT NOT NULL DEFAULT '',reuse_count INTEGER NOT NULL DEFAULT 0,success_count INTEGER NOT NULL DEFAULT 0,conflict_count INTEGER NOT NULL DEFAULT 0,created_at TEXT NOT NULL,updated_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS knowledge_tags(entry_id TEXT NOT NULL,tag TEXT NOT NULL,PRIMARY KEY(entry_id,tag));CREATE TABLE IF NOT EXISTS knowledge_sources(entry_id TEXT NOT NULL,source_key TEXT NOT NULL,PRIMARY KEY(entry_id,source_key));CREATE TABLE IF NOT EXISTS analysis_sessions(id TEXT PRIMARY KEY,project TEXT NOT NULL,status TEXT NOT NULL,prompt_version TEXT NOT NULL,prompt_digest TEXT NOT NULL,prompt_text TEXT NOT NULL,result_text TEXT NOT NULL,error_text TEXT NOT NULL,created_at TEXT NOT NULL,finished_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS analysis_session_flows(session_id TEXT NOT NULL,flow_key TEXT NOT NULL,position INTEGER NOT NULL,PRIMARY KEY(session_id,flow_key));CREATE TABLE IF NOT EXISTS retrieval_events(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,entry_id TEXT NOT NULL,score REAL NOT NULL,reason TEXT NOT NULL,selected INTEGER NOT NULL,created_at TEXT NOT NULL);CREATE TABLE IF NOT EXISTS audit_criteria(id INTEGER PRIMARY KEY AUTOINCREMENT,session_id TEXT NOT NULL,criterion_key TEXT NOT NULL,text TEXT NOT NULL,status TEXT NOT NULL,score REAL NOT NULL,reason TEXT NOT NULL,sources TEXT NOT NULL);CREATE INDEX IF NOT EXISTS idx_knowledge_project_status ON knowledge_entries(project,status,updated_at DESC);CREATE INDEX IF NOT EXISTS idx_knowledge_confidence ON knowledge_entries(status,confidence DESC,evidence_level DESC);CREATE INDEX IF NOT EXISTS idx_retrieval_session ON retrieval_events(session_id,score DESC);CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_criteria(session_id,id);`); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := ensureKnowledgeColumns(ctx, db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if _, err := db.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_knowledge_canonical ON knowledge_entries(canonical_key,status,authority DESC);CREATE INDEX IF NOT EXISTS idx_knowledge_domain ON knowledge_entries(domain,status,updated_at DESC);`); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return db, nil
+}
+
+func ensureKnowledgeColumns(ctx context.Context, db *sql.DB) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(knowledge_entries)`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	known := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, typ string
+		var notNull, pk int
+		var def any
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &def, &pk); err != nil {
+			return err
+		}
+		known[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	columns := map[string]string{
+		"authority": "INTEGER NOT NULL DEFAULT 0", "priority": "INTEGER NOT NULL DEFAULT 0",
+		"canonical_key": "TEXT NOT NULL DEFAULT ''", "domain": "TEXT NOT NULL DEFAULT ''", "scenario": "TEXT NOT NULL DEFAULT ''",
+		"actors": "TEXT NOT NULL DEFAULT ''", "trigger_text": "TEXT NOT NULL DEFAULT ''", "preconditions": "TEXT NOT NULL DEFAULT ''",
+		"invariants": "TEXT NOT NULL DEFAULT ''", "actions": "TEXT NOT NULL DEFAULT ''", "exceptions": "TEXT NOT NULL DEFAULT ''",
+		"state_from": "TEXT NOT NULL DEFAULT ''", "state_to": "TEXT NOT NULL DEFAULT ''", "applies_to": "TEXT NOT NULL DEFAULT ''",
+		"version_scope": "TEXT NOT NULL DEFAULT ''", "lifecycle": "TEXT NOT NULL DEFAULT 'unknown'", "conflict_group": "TEXT NOT NULL DEFAULT ''",
+	}
+	for name, definition := range columns {
+		if !known[name] {
+			if _, err := db.ExecContext(ctx, `ALTER TABLE knowledge_entries ADD COLUMN `+name+` `+definition); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
@@ -143,7 +246,7 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 		return err
 	}
 	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.ReuseCount, e.SuccessCount, e.ConflictCount, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	_, err = tx.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	if err != nil {
 		return err
 	}
@@ -158,6 +261,41 @@ func (s KnowledgeStore) AddDraft(e KnowledgeEntry) error {
 		}
 	}
 	return tx.Commit()
+}
+
+func (s KnowledgeStore) UpsertApproved(e KnowledgeEntry) error {
+	e.Status = KnowledgeApproved
+	if e.Lifecycle == "" {
+		e.Lifecycle = KnowledgeLifecycleCurrent
+	}
+	if strings.TrimSpace(e.Content) == "" {
+		e.Content = strings.TrimSpace(strings.Join([]string{e.Invariants, e.Actions, e.Exceptions}, "\n"))
+	}
+	if err := validateKnowledgeEntry(e); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	now := time.Now().Format(time.RFC3339Nano)
+	_, err = db.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project=excluded.project,title=excluded.title,content=excluded.content,kind=excluded.kind,status=excluded.status,evidence_level=excluded.evidence_level,confidence=excluded.confidence,authority=excluded.authority,priority=excluded.priority,canonical_key=excluded.canonical_key,domain=excluded.domain,scenario=excluded.scenario,actors=excluded.actors,trigger_text=excluded.trigger_text,preconditions=excluded.preconditions,invariants=excluded.invariants,actions=excluded.actions,exceptions=excluded.exceptions,state_from=excluded.state_from,state_to=excluded.state_to,applies_to=excluded.applies_to,version_scope=excluded.version_scope,lifecycle=excluded.lifecycle,conflict_group=excluded.conflict_group,updated_at=excluded.updated_at`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now, now)
+	if err != nil {
+		return err
+	}
+	for _, tag := range unique(e.Tags) {
+		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO knowledge_tags(entry_id,tag) VALUES(?,?)`, e.ID, tag); err != nil {
+			return err
+		}
+	}
+	for _, source := range unique(e.SourceKeys) {
+		if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO knowledge_sources(entry_id,source_key) VALUES(?,?)`, e.ID, source); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Update replaces the editable fields of an existing entry and keeps its
@@ -187,7 +325,7 @@ func (s KnowledgeStore) Update(e KnowledgeEntry) error {
 	}
 	defer tx.Rollback()
 	now := time.Now().Format(time.RFC3339Nano)
-	result, err := tx.ExecContext(ctx, `UPDATE knowledge_entries SET project=?,title=?,content=?,kind=?,status=?,evidence_level=?,confidence=?,updated_at=? WHERE id=?`, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, now, e.ID)
+	result, err := tx.ExecContext(ctx, `UPDATE knowledge_entries SET project=?,title=?,content=?,kind=?,status=?,evidence_level=?,confidence=?,authority=?,priority=?,canonical_key=?,domain=?,scenario=?,actors=?,trigger_text=?,preconditions=?,invariants=?,actions=?,exceptions=?,state_from=?,state_to=?,applies_to=?,version_scope=?,lifecycle=?,conflict_group=?,updated_at=? WHERE id=?`, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, now, e.ID)
 	if err != nil {
 		return err
 	}
@@ -224,7 +362,7 @@ func (s KnowledgeStore) Load() ([]KnowledgeEntry, error) {
 		return nil, err
 	}
 	defer db.Close()
-	rows, err := db.QueryContext(ctx, `SELECT id,project,title,content,kind,status,evidence_level,confidence,reuse_count,success_count,conflict_count,created_at,updated_at FROM knowledge_entries ORDER BY updated_at DESC`)
+	rows, err := db.QueryContext(ctx, `SELECT id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at FROM knowledge_entries ORDER BY updated_at DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -233,16 +371,50 @@ func (s KnowledgeStore) Load() ([]KnowledgeEntry, error) {
 	for rows.Next() {
 		var e KnowledgeEntry
 		var c, u string
-		if err := rows.Scan(&e.ID, &e.Project, &e.Title, &e.Content, &e.Kind, &e.Status, &e.Evidence, &e.Confidence, &e.ReuseCount, &e.SuccessCount, &e.ConflictCount, &c, &u); err != nil {
+		if err := rows.Scan(&e.ID, &e.Project, &e.Title, &e.Content, &e.Kind, &e.Status, &e.Evidence, &e.Confidence, &e.Authority, &e.Priority, &e.CanonicalKey, &e.Domain, &e.Scenario, &e.Actors, &e.Trigger, &e.Preconditions, &e.Invariants, &e.Actions, &e.Exceptions, &e.StateFrom, &e.StateTo, &e.AppliesTo, &e.VersionScope, &e.Lifecycle, &e.ConflictGroup, &e.ReuseCount, &e.SuccessCount, &e.ConflictCount, &c, &u); err != nil {
 			return nil, err
 		}
 		e.CreatedAt, _ = time.Parse(time.RFC3339Nano, c)
 		e.UpdatedAt, _ = time.Parse(time.RFC3339Nano, u)
-		e.Tags, _ = queryStrings(ctx, db, `SELECT tag FROM knowledge_tags WHERE entry_id=?`, e.ID)
-		e.SourceKeys, _ = queryStrings(ctx, db, `SELECT source_key FROM knowledge_sources WHERE entry_id=?`, e.ID)
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Load the many-to-many data in two passes. The old per-entry queries made
+	// opening the 3k+ item knowledge page an N+1 SQLite workload.
+	if err := loadKnowledgeStrings(ctx, db, out, "knowledge_tags", "tag", func(e *KnowledgeEntry, value string) { e.Tags = append(e.Tags, value) }); err != nil {
+		return nil, err
+	}
+	if err := loadKnowledgeStrings(ctx, db, out, "knowledge_sources", "source_key", func(e *KnowledgeEntry, value string) { e.SourceKeys = append(e.SourceKeys, value) }); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func loadKnowledgeStrings(ctx context.Context, db *sql.DB, entries []KnowledgeEntry, table, column string, add func(*KnowledgeEntry, string)) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, "SELECT entry_id,"+column+" FROM "+table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	byID := make(map[string]*KnowledgeEntry, len(entries))
+	for i := range entries {
+		byID[entries[i].ID] = &entries[i]
+	}
+	for rows.Next() {
+		var id, value string
+		if err := rows.Scan(&id, &value); err != nil {
+			return err
+		}
+		if entry := byID[id]; entry != nil {
+			add(entry, value)
+		}
+	}
+	return rows.Err()
 }
 func queryStrings(ctx context.Context, db *sql.DB, q, id string) ([]string, error) {
 	rows, err := db.QueryContext(ctx, q, id)
@@ -271,15 +443,22 @@ func (s KnowledgeStore) SetStatus(id, status string) error {
 	}
 	defer db.Close()
 	if status == KnowledgeApproved {
-		var project, title, content string
-		var evidence, confidence int
-		if err := db.QueryRowContext(ctx, `SELECT project,title,content,evidence_level,confidence FROM knowledge_entries WHERE id=?`, id).Scan(&project, &title, &content, &evidence, &confidence); err != nil {
+		var e KnowledgeEntry
+		if err := db.QueryRowContext(ctx, `SELECT project,title,content,kind,evidence_level,confidence,canonical_key,domain,invariants FROM knowledge_entries WHERE id=?`, id).Scan(&e.Project, &e.Title, &e.Content, &e.Kind, &e.Evidence, &e.Confidence, &e.CanonicalKey, &e.Domain, &e.Invariants); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errors.New("没有找到知识条目")
 			}
 			return err
 		}
-		if err := validateKnowledgeEntry(KnowledgeEntry{Project: project, Title: title, Content: content, Evidence: evidence, Confidence: confidence, Status: status}); err != nil {
+		e.Status = status
+		var sourceCount int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM knowledge_sources WHERE entry_id=?`, id).Scan(&sourceCount); err != nil {
+			return err
+		}
+		if sourceCount > 0 {
+			e.SourceKeys = []string{"present"}
+		}
+		if err := validateKnowledgeApproval(e); err != nil {
 			return errors.New("批准前校验失败：" + err.Error())
 		}
 	}
@@ -342,22 +521,29 @@ func unique(v []string) []string {
 	return o
 }
 func (s KnowledgeStore) Recall(project string, tags []string, query string, limit int) ([]KnowledgeCandidate, error) {
+	return s.RecallQuery(KnowledgeQuery{Project: project, Tags: tags, Query: query}, limit)
+}
+
+func (s KnowledgeStore) RecallQuery(q KnowledgeQuery, limit int) ([]KnowledgeCandidate, error) {
 	es, err := s.Load()
 	if err != nil {
 		return nil, err
 	}
-	query = strings.ToLower(strings.TrimSpace(query))
+	query := strings.ToLower(strings.TrimSpace(q.Query))
 	tm := map[string]bool{}
-	for _, t := range tags {
+	for _, t := range q.Tags {
 		tm[strings.ToLower(strings.TrimSpace(t))] = true
 	}
 	var out []KnowledgeCandidate
 	for _, e := range es {
-		if e.Status != KnowledgeApproved {
+		if e.Status != KnowledgeApproved || e.Lifecycle == KnowledgeLifecycleHistorical || e.Lifecycle == KnowledgeLifecycleSuperseded {
 			continue
 		}
 		c := KnowledgeCandidate{Entry: e}
-		projectMatched := project != "" && strings.EqualFold(strings.TrimSpace(e.Project), strings.TrimSpace(project))
+		projectMatched := q.Project != "" && strings.EqualFold(strings.TrimSpace(e.Project), strings.TrimSpace(q.Project))
+		domainMatched := q.Domain != "" && strings.EqualFold(strings.TrimSpace(e.Domain), strings.TrimSpace(q.Domain))
+		kindMatched := q.Kind != "" && strings.EqualFold(strings.TrimSpace(e.Kind), strings.TrimSpace(q.Kind))
+		scenarioMatched := q.Scenario != "" && strings.Contains(strings.ToLower(e.Scenario), strings.ToLower(strings.TrimSpace(q.Scenario)))
 		tagMatched := false
 		for _, t := range e.Tags {
 			if tm[strings.ToLower(strings.TrimSpace(t))] {
@@ -365,8 +551,8 @@ func (s KnowledgeStore) Recall(project string, tags []string, query string, limi
 				break
 			}
 		}
-		queryMatched := query != "" && strings.Contains(strings.ToLower(e.Title+" "+e.Content), query)
-		c.Score, c.Reasons = scoreKnowledge(e, projectMatched, tagMatched, queryMatched)
+		queryMatched := knowledgeQueryMatches(e, query)
+		c.Score, c.Reasons = scoreKnowledgeDetailed(e, projectMatched, domainMatched, kindMatched, scenarioMatched, tagMatched, queryMatched)
 		if c.Score > 0 {
 			out = append(out, c)
 		}
@@ -386,22 +572,95 @@ func (s KnowledgeStore) Recall(project string, tags []string, query string, limi
 	return out[:limit], nil
 }
 
+func (s KnowledgeStore) BuildContext(q KnowledgeQuery, limit int) (KnowledgeContext, error) {
+	items, err := s.RecallQuery(q, limit)
+	if err != nil {
+		return KnowledgeContext{}, err
+	}
+	ctx := KnowledgeContext{}
+	for _, item := range items {
+		if item.Entry.ConflictCount > 0 {
+			ctx.Risks = append(ctx.Risks, item)
+			continue
+		}
+		switch item.Entry.Kind {
+		case "risk":
+			ctx.Risks = append(ctx.Risks, item)
+		case "business_rule", "state_machine", "data_contract", "integration_contract":
+			if item.Entry.Priority >= 4 || item.Entry.Kind == "state_machine" || item.Entry.Invariants != "" {
+				ctx.HardConstraints = append(ctx.HardConstraints, item)
+			} else {
+				ctx.ReferenceRules = append(ctx.ReferenceRules, item)
+			}
+		default:
+			ctx.ReferenceRules = append(ctx.ReferenceRules, item)
+		}
+	}
+	return ctx, nil
+}
+
 // scoreKnowledge is the single business weighting formula used by recall and
-// audit. Relevance gates are boolean so repeated tags cannot inflate a score:
-//
-//	relevance = project*4 + anyTag*2 + query*3
-//	trust = evidenceLevel*1.5 + confidence*0.01 + min(reuse,5)*0.2 - conflicts*2
-//	score = relevance + trust
-//
-// An entry with no relevance signal is never a candidate, even when its trust
-// counters are high. Reasons include the matching signals and quality factors
-// so an audit can explain why a candidate ranked where it did.
+// audit. Relevance gates are boolean so repeated tags cannot inflate a score;
+// trust then ranks evidence-backed rules and penalizes stale or conflicting
+// cards. An entry with no relevance signal is never a candidate.
 func scoreKnowledge(e KnowledgeEntry, projectMatched, tagMatched, queryMatched bool) (float64, []string) {
+	return scoreKnowledgeDetailed(e, projectMatched, false, false, false, tagMatched, queryMatched)
+}
+
+// knowledgeQueryMatches handles the free-form title/body query assembled by a
+// flow. Requiring the entire body as one substring made recall nearly empty;
+// matching meaningful labels keeps the query precise without requiring a
+// tokenizer for mixed Chinese and English text.
+func knowledgeQueryMatches(e KnowledgeEntry, query string) bool {
+	query = strings.ToLower(strings.TrimSpace(query))
+	if query == "" {
+		return false
+	}
+	searchable := strings.ToLower(strings.Join([]string{
+		e.Title, e.Content, e.Domain, e.Scenario, e.Trigger, e.Invariants,
+		e.Actions, e.AppliesTo, e.CanonicalKey, strings.Join(e.Tags, " "),
+	}, " "))
+	if strings.Contains(query, searchable) || strings.Contains(searchable, query) {
+		return true
+	}
+	parts := strings.FieldsFunc(searchable, func(r rune) bool {
+		switch r {
+		case ' ', '\t', '\r', '\n', '/', '\\', ':', '：', '-', '_', '.', ',', '，', '。', '(', ')', '（', '）', '[', ']', '【', '】', '|', '、':
+			return true
+		default:
+			return false
+		}
+	})
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if len([]rune(part)) < 2 {
+			continue
+		}
+		if strings.Contains(query, part) {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreKnowledgeDetailed(e KnowledgeEntry, projectMatched, domainMatched, kindMatched, scenarioMatched, tagMatched, queryMatched bool) (float64, []string) {
 	relevance := 0.0
 	var reasons []string
 	if projectMatched {
 		relevance += knowledgeProjectWeight
 		reasons = append(reasons, "项目匹配")
+	}
+	if domainMatched {
+		relevance += knowledgeDomainWeight
+		reasons = append(reasons, "业务域匹配")
+	}
+	if kindMatched {
+		relevance += knowledgeKindWeight
+		reasons = append(reasons, "知识类型匹配")
+	}
+	if scenarioMatched {
+		relevance += knowledgeQueryWeight
+		reasons = append(reasons, "场景匹配")
 	}
 	if tagMatched {
 		relevance += knowledgeTagWeight
@@ -423,10 +682,21 @@ func scoreKnowledge(e KnowledgeEntry, projectMatched, tagMatched, queryMatched b
 	if reuse := minInt(e.ReuseCount, knowledgeMaxReuse); reuse > 0 {
 		reasons = append(reasons, fmt.Sprintf("复用 +%.1f", float64(reuse)*knowledgeReuseUnit))
 	}
+	trust := float64(e.Authority)*knowledgeAuthorityUnit + float64(e.Evidence)*knowledgeEvidenceUnit + float64(e.Confidence)*knowledgeConfidenceUnit + float64(minInt(e.ReuseCount, knowledgeMaxReuse))*knowledgeReuseUnit + float64(e.Priority)*knowledgePriorityUnit
+	if e.SuccessCount > 0 || e.ReuseCount > 0 {
+		ratio := float64(e.SuccessCount) / float64(maxInt(e.ReuseCount, e.SuccessCount))
+		trust += ratio * knowledgeSuccessRateUnit
+		reasons = append(reasons, fmt.Sprintf("成功率 +%.2f", ratio*knowledgeSuccessRateUnit))
+	}
+	if e.Lifecycle == KnowledgeLifecycleHistorical {
+		trust -= knowledgeHistoricalPenalty
+		reasons = append(reasons, "历史版本降权")
+	}
 	if e.ConflictCount > 0 {
+		trust -= float64(e.ConflictCount) * knowledgeConflictPenalty
 		reasons = append(reasons, fmt.Sprintf("冲突 −%.1f", float64(e.ConflictCount)*knowledgeConflictPenalty))
 	}
-	return relevance + float64(e.Evidence)*knowledgeEvidenceUnit + float64(e.Confidence)*knowledgeConfidenceUnit + float64(minInt(e.ReuseCount, knowledgeMaxReuse))*knowledgeReuseUnit - float64(e.ConflictCount)*knowledgeConflictPenalty, reasons
+	return relevance + trust, reasons
 }
 
 func (s KnowledgeStore) RecordRetrieval(sessionID string, candidates []KnowledgeCandidate, selectedIDs []string) error {
@@ -527,6 +797,13 @@ func (s KnowledgeStore) AuditCriteria(cs []AuditCriterion, limit int) ([]AuditFi
 }
 func minInt(a, b int) int {
 	if a < b {
+		return a
+	}
+	return b
+}
+
+func maxInt(a, b int) int {
+	if a > b {
 		return a
 	}
 	return b

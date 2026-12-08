@@ -449,6 +449,7 @@ func (r *workbenchRuntime) startFlow(item domain.Item, done func(errorMessage st
 			VerifyCommand: setup.config.Verify, VerifyTimeout: setup.config.VerifyTimeout(),
 			ProtectedPaths: setup.config.ProtectedPaths, ProjectNotes: setup.notes,
 			ProjectDir:       setup.projectDir,
+			KnowledgeStore:   &agentflow.KnowledgeStore{DBPath: r.knowledgeStore().DBPath},
 			FetchAttachments: r.flowAttachmentSaver(detail, session),
 			RunCommand:       r.flowVerifyCommand,
 			OnUpdate:         r.flowUpdated,
@@ -562,7 +563,8 @@ func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*age
 	flow := &agentflow.Flow{
 		Store: r.flowStore(), Runner: r.flowRunner(), Spec: spec, Options: options,
 		VerifyCommand: record.VerifyCommand, ProtectedPaths: record.ProtectedPaths,
-		RunCommand: r.flowVerifyCommand, OnUpdate: r.flowUpdated,
+		KnowledgeStore: &agentflow.KnowledgeStore{DBPath: r.knowledgeStore().DBPath},
+		RunCommand:     r.flowVerifyCommand, OnUpdate: r.flowUpdated,
 	}
 	if config, projectDir, err := r.flowProjectConfig(record.Project); err == nil {
 		flow.VerifyTimeout = config.VerifyTimeout()
@@ -1023,7 +1025,17 @@ func (r *workbenchRuntime) saveFlowKnowledge(project, title, content string, sou
 	if done == nil {
 		return
 	}
-	err := r.knowledgeStore().AddDraft(agentflow.KnowledgeEntry{Title: title, Content: content, Project: project, SourceKeys: sourceKeys})
+	entries := agentflow.ExtractKnowledgeCandidates(project, title, content, sourceKeys)
+	if len(entries) == 0 {
+		entries = []agentflow.KnowledgeEntry{{Title: title, Content: content, Project: project, SourceKeys: sourceKeys}}
+	}
+	var err error
+	for _, entry := range entries {
+		if addErr := r.knowledgeStore().AddDraft(entry); addErr != nil {
+			err = addErr
+			break
+		}
+	}
 	if err != nil {
 		done("保存业务知识草稿失败：" + err.Error())
 		return

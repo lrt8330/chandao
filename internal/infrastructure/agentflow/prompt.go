@@ -12,6 +12,55 @@ const (
 	maxAnalysisPromptBytes = 64 << 10
 )
 
+const maxKnowledgeContextBytes = 12000
+
+func KnowledgePromptContext(ctx KnowledgeContext) string {
+	var b strings.Builder
+	b.WriteString("## 已审核业务知识（仅作当前版本的业务约束与证据参考）\n\n")
+	write := func(title string, items []KnowledgeCandidate) {
+		if len(items) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "### %s\n\n", title)
+		for _, item := range items {
+			e := item.Entry
+			fmt.Fprintf(&b, "- [%s] %s（业务域：%s；场景：%s；评分：%.1f；依据：%s）\n", e.Kind, e.Title, knowledgeValue(e.Domain, "未分类"), knowledgeValue(e.Scenario, "未指定"), item.Score, strings.Join(item.Reasons, "、"))
+			if e.Invariants != "" {
+				fmt.Fprintf(&b, "  - 硬约束：%s\n", clipAnalysis(e.Invariants, 600))
+			}
+			if e.Preconditions != "" {
+				fmt.Fprintf(&b, "  - 前置条件：%s\n", clipAnalysis(e.Preconditions, 400))
+			}
+			if e.Actions != "" {
+				fmt.Fprintf(&b, "  - 动作/结果：%s\n", clipAnalysis(e.Actions, 500))
+			}
+			if e.Exceptions != "" {
+				fmt.Fprintf(&b, "  - 例外：%s\n", clipAnalysis(e.Exceptions, 400))
+			}
+			if len(e.SourceKeys) > 0 {
+				fmt.Fprintf(&b, "  - 证据：%s\n", strings.Join(e.SourceKeys, "、"))
+			}
+		}
+	}
+	write("硬约束与状态规则", ctx.HardConstraints)
+	write("参考规则与接口口径", ctx.ReferenceRules)
+	write("风险、冲突与待核实项", ctx.Risks)
+	if b.Len() == len("## 已审核业务知识（仅作当前版本的业务约束与证据参考）\n\n") {
+		return ""
+	}
+	if b.Len() > maxKnowledgeContextBytes {
+		return b.String()[:maxKnowledgeContextBytes] + "\n\n（业务知识已截断，优先保留硬约束。）\n"
+	}
+	return b.String()
+}
+
+func knowledgeValue(value, fallback string) string {
+	if strings.TrimSpace(value) == "" {
+		return fallback
+	}
+	return strings.TrimSpace(value)
+}
+
 // AnalysisPrompt 组装多条流程的只读业务分析提示词。输入只取流程记录里的
 // 结构化摘要，避免把完整 CLI 输出无界地拼进新提示词。
 func AnalysisPrompt(records []Record) string {
@@ -131,10 +180,16 @@ func itemBlock(item domain.Item, detail domain.ItemDetail, attachments []Attachm
 
 // InvestigatePrompt 让 CLI 只读地梳理事项，产出九个小节的报告。readOnly 说明
 // 这个 CLI 在只读模式下能做什么（agentcli.Spec.ReadOnlyNote），留空用通用说法。
-func InvestigatePrompt(facts ItemFacts, feedback, readOnly string) string {
+func InvestigatePrompt(facts ItemFacts, feedback, readOnly string, knowledge ...KnowledgeContext) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "你要帮我梳理一条禅道%s，产出一份我可以直接批准执行的方案。这一步只读：不要修改、新建或删除任何文件，不要运行会改动仓库或环境的命令（不格式化、不安装依赖、不生成文件）。%s\n\n", typeLabel(facts.Item.Type), readOnlyGuidance(readOnly))
 	b.WriteString(itemBlock(facts.Item, facts.Detail, facts.Attachments))
+	if len(knowledge) > 0 {
+		if context := KnowledgePromptContext(knowledge[0]); context != "" {
+			b.WriteString(context)
+			b.WriteString("\n")
+		}
+	}
 	b.WriteString("## 仓库现状\n\n")
 	fmt.Fprintf(&b, "- 代码目录：%s\n", facts.Repo)
 	if facts.Branch != "" {
@@ -237,10 +292,16 @@ func readOnlyGuidance(note string) string {
 }
 
 // ExecutePrompt 让 CLI 按已批准的方案在代码目录里修改，并以四个小节结尾。
-func ExecutePrompt(facts ItemFacts, plan Plan, feedback string) string {
+func ExecutePrompt(facts ItemFacts, plan Plan, feedback string, knowledge ...KnowledgeContext) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "请按下面这份已批准的方案处理一条禅道%s，直接在当前的代码目录里修改。\n\n", typeLabel(facts.Item.Type))
 	b.WriteString(itemBlock(facts.Item, facts.Detail, facts.Attachments))
+	if len(knowledge) > 0 {
+		if context := KnowledgePromptContext(knowledge[0]); context != "" {
+			b.WriteString(context)
+			b.WriteString("\n")
+		}
+	}
 	b.WriteString("## 已批准的方案\n\n")
 	b.WriteString(plan.Text)
 	b.WriteString("\n\n## 验收标准\n\n")

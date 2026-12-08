@@ -23,7 +23,7 @@ func TestKnowledgeHub1000CrossDomain(t *testing.T) {
 		if i%4 != 0 {
 			status = KnowledgeApproved
 		}
-		entry := KnowledgeEntry{ID: fmt.Sprintf("stress-%04d", i), Title: fmt.Sprintf("%s 规则 %04d", domain, i), Content: fmt.Sprintf("%s 场景的业务规则：请求必须幂等，状态变化保留证据，失败后允许安全重试。变体 %d", domain, i), Project: project, Kind: "business_rule", Status: status, Tags: []string{tag, fmt.Sprintf("scenario-%02d", i%24)}, SourceKeys: []string{fmt.Sprintf("task-%d/flow-%d", i%4, i)}, Evidence: i % 4, Confidence: 45 + i%56, ReuseCount: i % 9, SuccessCount: i % 7, ConflictCount: stressBoolToInt(i%37 == 0)}
+		entry := KnowledgeEntry{ID: fmt.Sprintf("stress-%04d", i), Title: fmt.Sprintf("%s 规则 %04d", domain, i), Content: fmt.Sprintf("%s 场景的业务规则：请求必须幂等，状态变化保留证据，失败后允许安全重试。变体 %d", domain, i), Project: project, Kind: "business_rule", Status: status, CanonicalKey: fmt.Sprintf("stress.%04d", i), Domain: domain, Invariants: "请求必须幂等，失败后允许安全重试", Tags: []string{tag, fmt.Sprintf("scenario-%02d", i%24)}, SourceKeys: []string{fmt.Sprintf("task-%d/flow-%d", i%4, i)}, Evidence: i % 4, Confidence: 45 + i%56, ReuseCount: i % 9, SuccessCount: i % 7, ConflictCount: stressBoolToInt(i%37 == 0)}
 		if err := store.AddDraft(entry); err != nil {
 			t.Fatalf("insert %d: %v", i, err)
 		}

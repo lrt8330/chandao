@@ -130,6 +130,23 @@ func (p knowledgePage) Render(cx *core.Scope) core.Node {
 		}
 		e := agentflow.KnowledgeEntry{ID: selected.Get(), Title: title.Get(), Project: project.Get(), Kind: kind.Get(), Status: status.Get(), Content: content.Get(), Tags: splitKnowledge(tags.Get()), Evidence: evidenceValue, Confidence: confidenceValue}
 		if e.ID != "" {
+			// The editor currently exposes the human-facing fields only. Preserve
+			// structured domain, evidence links and lifecycle metadata when a
+			// curated rule card is edited.
+			for _, existing := range *entries.Get() {
+				if existing.ID == e.ID {
+					e.Authority, e.Priority = existing.Authority, existing.Priority
+					e.CanonicalKey, e.Domain, e.Scenario = existing.CanonicalKey, existing.Domain, existing.Scenario
+					e.Actors, e.Trigger, e.Preconditions = existing.Actors, existing.Trigger, existing.Preconditions
+					e.Invariants, e.Actions, e.Exceptions = existing.Invariants, existing.Actions, existing.Exceptions
+					e.StateFrom, e.StateTo, e.AppliesTo = existing.StateFrom, existing.StateTo, existing.AppliesTo
+					e.VersionScope, e.Lifecycle, e.ConflictGroup = existing.VersionScope, existing.Lifecycle, existing.ConflictGroup
+					e.SourceKeys, e.ReuseCount, e.SuccessCount, e.ConflictCount = existing.SourceKeys, existing.ReuseCount, existing.SuccessCount, existing.ConflictCount
+					break
+				}
+			}
+		}
+		if e.ID != "" {
 			// Any edit to an approved entry must pass human review again.
 			e.Status = agentflow.KnowledgeDraft
 		}
@@ -405,6 +422,7 @@ func knowledgeReadPanel(cx *core.Scope, entries []agentflow.KnowledgeEntry, id s
 			ui.Button{Text: "编辑", TestID: "knowledge-edit", Variant: ui.ButtonOutline, Icon: lucide.Pencil, OnPress: edit},
 		}},
 		core.Text{Content: entry.Project + " · " + knowledgeKindLabel(entry.Kind), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+		knowledgeStructuredSummary(cx, entry),
 		knowledgeRisk(cx, entry),
 		core.View{TestID: "knowledge-quality", Style: core.Style{Direction: core.Row, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
 			knowledgeMetric(cx, "置信度", fmt.Sprintf("%d / 100", entry.Confidence)),
@@ -417,6 +435,31 @@ func knowledgeReadPanel(cx *core.Scope, entries []agentflow.KnowledgeEntry, id s
 		core.View{TestID: "knowledge-body-wrap", Style: core.Style{MinWidth: core.Pt(0), MaxWidth: core.Pct(100), FlexShrink: 1}, Children: []core.Node{knowledgeBody(entry.Content)}},
 		knowledgeSources(cx, entry.SourceKeys),
 	}}
+}
+
+func knowledgeStructuredSummary(cx *core.Scope, entry agentflow.KnowledgeEntry) core.Node {
+	rows := make([]core.Node, 0, 8)
+	add := func(label, value string) {
+		if strings.TrimSpace(value) == "" {
+			return
+		}
+		rows = append(rows, core.View{Style: core.Style{Direction: core.Row, Gap: 8, AlignItems: core.AlignStart}, Children: []core.Node{
+			core.Text{Content: label, Style: ui.TypeCaption, StyleFunc: ui.Colored(ui.ColorsOf(cx).Muted)},
+			core.Text{Content: value, Style: ui.TypeCaption, StyleFunc: ui.Colored(ui.ColorsOf(cx).Text)},
+		}})
+	}
+	add("规范化键", entry.CanonicalKey)
+	add("业务域", entry.Domain)
+	add("场景", entry.Scenario)
+	add("触发", entry.Trigger)
+	add("前置条件", entry.Preconditions)
+	add("状态", strings.Trim(strings.Join([]string{entry.StateFrom, entry.StateTo}, " → "), " →"))
+	add("适用范围", entry.AppliesTo)
+	add("版本/生命周期", strings.Trim(strings.Join([]string{entry.VersionScope, entry.Lifecycle}, " · "), " ·"))
+	if len(rows) == 0 {
+		return core.View{}
+	}
+	return core.View{TestID: "knowledge-structured-summary", Style: core.Style{Gap: 5, Padding: core.All(10), CornerRadius: 8}, StyleFunc: func() core.Style { return core.Style{Background: ui.ColorsOf(cx).Inset()} }, Children: rows}
 }
 
 // knowledgeBody 把正文压回弹窗宽度，超宽表格在表格自己的横向滚动区里滚，

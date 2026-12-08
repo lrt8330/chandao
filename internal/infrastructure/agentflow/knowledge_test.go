@@ -11,7 +11,7 @@ import (
 func TestKnowledgeStoreDraftApprovalAndRecall(t *testing.T) {
 	dir := t.TempDir()
 	store := KnowledgeStore{ProjectDir: dir}
-	if err := store.AddDraft(KnowledgeEntry{Title: "支付回调规则", Content: "回调必须幂等", Project: "停车平台", Tags: []string{"支付", "幂等"}, SourceKeys: []string{"bug-1/flow-1"}}); err != nil {
+	if err := store.AddDraft(KnowledgeEntry{Title: "支付回调规则", Content: "回调必须幂等", Project: "停车平台", Kind: "business_rule", CanonicalKey: "payment.idempotency", Domain: "支付与财务", Invariants: "回调必须幂等", Tags: []string{"支付", "幂等"}, SourceKeys: []string{"bug-1/flow-1"}}); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := store.Load()
@@ -97,7 +97,7 @@ func TestKnowledgeValidationAndRecallWeighting(t *testing.T) {
 	if err := store.AddDraft(KnowledgeEntry{Project: "项目", Content: "置信度越界", Confidence: 101}); err == nil || !strings.Contains(err.Error(), "置信度") {
 		t.Fatalf("confidence validation = %v", err)
 	}
-	if err := store.AddDraft(KnowledgeEntry{ID: "high-trust", Project: "别的项目", Content: "无关内容", Evidence: 3, Confidence: 100, ReuseCount: 20}); err != nil {
+	if err := store.AddDraft(KnowledgeEntry{ID: "high-trust", Project: "别的项目", Content: "无关内容", Kind: "business_rule", CanonicalKey: "other.rule", Domain: "其他", Invariants: "无关内容", Evidence: 3, Confidence: 100, ReuseCount: 20, SourceKeys: []string{"doc"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetStatus("high-trust", KnowledgeApproved); err != nil {
@@ -106,14 +106,14 @@ func TestKnowledgeValidationAndRecallWeighting(t *testing.T) {
 	if got, err := store.Recall("目标项目", nil, "目标关键词", 10); err != nil || len(got) != 0 {
 		t.Fatalf("unrelated high-trust entry recalled: %+v, %v", got, err)
 	}
-	if score, reasons := scoreKnowledge(KnowledgeEntry{Evidence: 3, Confidence: 80, ReuseCount: 9, ConflictCount: 1}, true, true, true); score != 4+2+3+4.5+0.8+1-2 {
+	if score, reasons := scoreKnowledge(KnowledgeEntry{Evidence: 3, Confidence: 80, ReuseCount: 9, ConflictCount: 1}, true, true, true); score != 2+2+4+3.6+1.6+0.9-4 {
 		t.Fatalf("score = %v, reasons = %v", score, reasons)
 	}
 }
 
 func TestKnowledgeApprovalValidatesQualityFields(t *testing.T) {
 	store := KnowledgeStore{ProjectDir: t.TempDir()}
-	if err := store.AddDraft(KnowledgeEntry{ID: "k1", Project: "项目", Content: "规则", Evidence: 1, Confidence: 40}); err != nil {
+	if err := store.AddDraft(KnowledgeEntry{ID: "k1", Project: "项目", Content: "规则", Kind: "business_rule", CanonicalKey: "payment.idempotency", Domain: "支付与财务", Invariants: "回调必须幂等", Evidence: 1, Confidence: 40, SourceKeys: []string{"doc.md:1"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetStatus("k1", KnowledgeApproved); err != nil {
@@ -123,7 +123,7 @@ func TestKnowledgeApprovalValidatesQualityFields(t *testing.T) {
 
 func TestKnowledgeAuditConflictOverridesSupport(t *testing.T) {
 	store := KnowledgeStore{ProjectDir: t.TempDir()}
-	if err := store.AddDraft(KnowledgeEntry{ID: "conflict", Project: "项目", Content: "回调必须幂等", Evidence: 3, Confidence: 100, ConflictCount: 1}); err != nil {
+	if err := store.AddDraft(KnowledgeEntry{ID: "conflict", Project: "项目", Content: "回调必须幂等", Kind: "business_rule", CanonicalKey: "payment.idempotency", Domain: "支付与财务", Invariants: "回调必须幂等", Evidence: 3, Confidence: 100, ConflictCount: 1, SourceKeys: []string{"doc"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.SetStatus("conflict", KnowledgeApproved); err != nil {
@@ -135,6 +135,52 @@ func TestKnowledgeAuditConflictOverridesSupport(t *testing.T) {
 	}
 	if findings[0].Status != "conflict" {
 		t.Fatalf("status = %q, want conflict", findings[0].Status)
+	}
+}
+
+func TestCuratedKnowledgeCardsAreStructuredAndPromptReady(t *testing.T) {
+	cards := CuratedKnowledgeCards()
+	if len(cards) < 10 {
+		t.Fatalf("curated cards = %d, want a useful baseline", len(cards))
+	}
+	seen := map[string]bool{}
+	for _, card := range cards {
+		if card.CanonicalKey == "" || card.Domain == "" || card.Invariants == "" || card.Authority < 4 || card.Status != "" {
+			t.Fatalf("card is not structured for review: %+v", card)
+		}
+		if seen[card.CanonicalKey] {
+			t.Fatalf("duplicate canonical key %q", card.CanonicalKey)
+		}
+		seen[card.CanonicalKey] = true
+	}
+	store := KnowledgeStore{ProjectDir: t.TempDir()}
+	for _, card := range cards {
+		if err := store.UpsertApproved(card); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, err := store.BuildContext(KnowledgeQuery{Project: "智慧停车平台", Query: "PayOrder 支付回调 退款"}, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ctx.HardConstraints) == 0 {
+		t.Fatal("pay-order query returned no hard constraints")
+	}
+	prompt := KnowledgePromptContext(ctx)
+	for _, want := range []string{"硬约束与状态规则", "PayOrder", "支付回调", "证据"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("knowledge prompt missing %q: %s", want, prompt)
+		}
+	}
+}
+
+func TestExtractKnowledgeCandidatesSplitsExplicitRules(t *testing.T) {
+	got := ExtractKnowledgeCandidates("智慧停车平台", "支付回调分析", "- 回调必须幂等\n- 失败不得确认消息\n- 说明性段落", []string{"doc.md:1"})
+	if len(got) != 2 {
+		t.Fatalf("candidates = %#v", got)
+	}
+	if got[0].Domain != "支付与财务" || got[0].Evidence != 1 || got[0].Status != "" {
+		t.Fatalf("candidate metadata = %#v", got[0])
 	}
 }
 

@@ -254,6 +254,30 @@ func TestStartStopsAtPlanReview(t *testing.T) {
 	}
 }
 
+func TestFlowInjectsReviewedParkingKnowledgeIntoPrompts(t *testing.T) {
+	repo := newRepo(t)
+	runner := &fakeRunner{}
+	runner.respond = func(int, string, string) (string, error) { return goodReport, nil }
+	verify := &fakeVerify{results: []fakeRun{{exitCode: 0, output: "ok\n"}}}
+	knowledge := KnowledgeStore{ProjectDir: t.TempDir()}
+	if _, err := knowledge.SeedCuratedKnowledge(); err != nil {
+		t.Fatal(err)
+	}
+	flow := newFlow(t, repo, runner, verify)
+	flow.KnowledgeStore = &knowledge
+	flow.Item.Project = "智慧停车平台"
+	flow.Detail.Main = "PayOrder 支付回调重复通知，需核对 ParkOrder 状态、幂等和营收口径。"
+	if _, err := flow.Start(context.Background(), flow.Item); err != nil {
+		t.Fatal(err)
+	}
+	prompt := runner.prompts[0]
+	for _, want := range []string{"已审核业务知识", "PayOrder", "硬约束与状态规则", "证据"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("flow prompt missing %q: %s", want, prompt)
+		}
+	}
+}
+
 func TestStartRequiresReadonlyCLI(t *testing.T) {
 	repo := newRepo(t)
 	runner := &fakeRunner{}

@@ -395,7 +395,10 @@ type Flow struct {
 	// ProjectDir 是应用这边的项目目录（projects/<项目名>/）：业务文档从它的
 	// 业务/ 里找，只读梳理时也把这个子目录放给 CLI 读。留空就没有业务文档。
 	ProjectDir string
-	Limits     Limits
+	// KnowledgeStore is the shared, structured business knowledge source. It is
+	// optional so isolated flow tests and legacy callers keep working.
+	KnowledgeStore *KnowledgeStore
+	Limits         Limits
 	// FetchAttachments 在发起时把事项附件下载到给定目录，返回存下来的清单；
 	// 留空或失败都不影响流程，只是提示词里没有附件。
 	FetchAttachments func(dir string) ([]Attachment, error)
@@ -407,6 +410,19 @@ type Flow struct {
 	Item        domain.Item
 	Detail      domain.ItemDetail
 	Attachments []Attachment
+}
+
+func (f *Flow) knowledgeContext() KnowledgeContext {
+	if f.KnowledgeStore == nil || f.Item.Project == "" {
+		return KnowledgeContext{}
+	}
+	tags := []string{string(f.Item.Type), f.Item.Status}
+	query := strings.TrimSpace(f.Item.Title + " " + f.Detail.Main + " " + f.Detail.Side)
+	ctx, err := f.KnowledgeStore.BuildContext(KnowledgeQuery{Project: f.Item.Project, Tags: tags, Query: query}, 24)
+	if err != nil {
+		return KnowledgeContext{}
+	}
+	return ctx
 }
 
 const leaseInterval = 5 * time.Second
@@ -707,7 +723,9 @@ func (f *Flow) investigate(ctx context.Context, record Record, feedback string) 
 	if err != nil {
 		return f.fail(record, FailedAtInvestigate, "拍快照失败："+err.Error())
 	}
-	prompt := InvestigatePrompt(f.facts(record), feedback, f.Spec.ReadOnlyNote)
+	facts := f.facts(record)
+	knowledge := f.knowledgeContext()
+	prompt := InvestigatePrompt(facts, feedback, f.Spec.ReadOnlyNote, knowledge)
 	step, err := f.beginStepChecked(record, "investigate", "梳理", prompt, before)
 	if err != nil {
 		return f.fail(record, FailedAtInvestigate, "保存梳理提示词失败："+err.Error())
@@ -971,7 +989,9 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 	if err != nil {
 		return f.fail(record, FailedAtExecute, "拍快照失败："+err.Error())
 	}
-	prompt := ExecutePrompt(f.facts(record), record.Plan, feedback)
+	facts := f.facts(record)
+	knowledge := f.knowledgeContext()
+	prompt := ExecutePrompt(facts, record.Plan, feedback, knowledge)
 	step, err := f.beginStepChecked(record, name, label, prompt, before)
 	if err != nil {
 		return f.fail(record, FailedAtExecute, "保存执行提示词失败："+err.Error())

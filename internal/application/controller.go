@@ -447,29 +447,34 @@ func (c *Controller) PendingNotifications(maxAge time.Duration) []domain.Change 
 	return changes
 }
 
-// AcknowledgeNotifications removes the given item keys from the pending list
-// and persists the result; a failed save keeps them for the next launch.
-func (c *Controller) AcknowledgeNotifications(ctx context.Context, keys []string) error {
-	if len(keys) == 0 {
+// AcknowledgeNotifications removes the given notification IDs (see
+// domain.Change.NotificationID) from the pending list, remembers them so no
+// channel announces the same change again, and persists the result; a failed
+// save keeps them for the next launch.
+func (c *Controller) AcknowledgeNotifications(ctx context.Context, ids []string) error {
+	if len(ids) == 0 {
 		return nil
 	}
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
-	acknowledged := make(map[string]struct{}, len(keys))
-	for _, key := range keys {
-		acknowledged[key] = struct{}{}
+	acknowledged := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		acknowledged[id] = struct{}{}
 	}
 	remaining := make([]PendingNotification, 0, len(c.snapshot.PendingNotifications))
 	for _, pending := range c.snapshot.PendingNotifications {
-		if _, done := acknowledged[pending.Change.Item.Key()]; !done {
+		if _, done := acknowledged[pending.Change.NotificationID()]; !done {
 			remaining = append(remaining, pending)
 		}
 	}
-	if len(remaining) == len(c.snapshot.PendingNotifications) {
+	now := time.Now()
+	ledger, added := acknowledgeLedger(c.snapshot.AcknowledgedNotifications, acknowledged, now)
+	if !added && len(remaining) == len(c.snapshot.PendingNotifications) {
 		return nil
 	}
 	next := c.snapshot
 	next.PendingNotifications = remaining
+	next.AcknowledgedNotifications = ledger
 	if err := next.Validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidSettings, err)
 	}
@@ -478,6 +483,57 @@ func (c *Controller) AcknowledgeNotifications(ctx context.Context, keys []string
 	}
 	c.snapshot = next
 	return nil
+}
+
+// acknowledgeLedger 把这次确认写进「已确认」记录，顺带清掉过期的。返回新表
+// 以及是否真有新增：只有新增才值得再存一次盘。
+func acknowledgeLedger(existing map[string]time.Time, ids map[string]struct{}, now time.Time) (map[string]time.Time, bool) {
+	cutoff := now.Add(-AcknowledgedNotificationRetention)
+	ledger := make(map[string]time.Time, len(existing)+len(ids))
+	for id, at := range existing {
+		if at.After(cutoff) {
+			ledger[id] = at
+		}
+	}
+	added := false
+	for id := range ids {
+		if id == "" {
+			continue
+		}
+		ledger[id] = now
+		added = true
+	}
+	if len(ledger) > maxAcknowledgedNotifications {
+		// 超出上限时丢最旧的：新的确认更要紧，旧的自然也快过期了。
+		oldest := make([]string, 0, len(ledger))
+		for id := range ledger {
+			oldest = append(oldest, id)
+		}
+		slices.SortFunc(oldest, func(a, b string) int { return ledger[a].Compare(ledger[b]) })
+		for _, id := range oldest[:len(ledger)-maxAcknowledgedNotifications] {
+			delete(ledger, id)
+		}
+	}
+	return ledger, added
+}
+
+// dropAcknowledgedLocked 去掉用户已经关掉（或点开）的变化：同一个「新增」或
+// 同一次状态变化只提醒一次，之后哪个通道再检出都不再弹。这是「明明点过关闭
+// 又弹出来」的最终防线——它按变化本身记账，不依赖任何一条通道的上一轮快照。
+// 调用方必须已持有 refreshMu。
+func (c *Controller) dropAcknowledgedLocked(changes []domain.Change) []domain.Change {
+	if len(changes) == 0 || len(c.snapshot.AcknowledgedNotifications) == 0 {
+		return changes
+	}
+	cutoff := time.Now().Add(-AcknowledgedNotificationRetention)
+	kept := make([]domain.Change, 0, len(changes))
+	for _, change := range changes {
+		if at, done := c.snapshot.AcknowledgedNotifications[change.NotificationID()]; done && at.After(cutoff) {
+			continue
+		}
+		kept = append(kept, change)
+	}
+	return kept
 }
 
 // QueueNotifications records changes outside the refresh loop (the /my-work
@@ -489,6 +545,10 @@ func (c *Controller) QueueNotifications(ctx context.Context, changes []domain.Ch
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	if !c.snapshot.NotificationsEnabled {
+		return nil
+	}
+	changes = c.dropAcknowledgedLocked(changes)
+	if len(changes) == 0 {
 		return nil
 	}
 	next := c.snapshot
@@ -673,8 +733,11 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 	}
 	snapshot.LastSuccess = time.Now()
 	snapshot.Initialized = true
-	if len(changes) > 0 && snapshot.NotificationsEnabled {
-		snapshot.PendingNotifications = queuePendingNotifications(snapshot.PendingNotifications, changes, time.Now())
+	// announce 是还要提醒用户的那部分：changes 本身照旧交给界面更新列表，
+	// 但用户已经关掉过的变化不再弹、不再进待确认，也不写通知历史。
+	announce := c.dropAcknowledgedLocked(changes)
+	if len(announce) > 0 && snapshot.NotificationsEnabled {
+		snapshot.PendingNotifications = queuePendingNotifications(snapshot.PendingNotifications, announce, time.Now())
 	}
 	if err := snapshot.Validate(); err != nil {
 		c.refreshMu.Unlock()
@@ -693,12 +756,12 @@ func (c *Controller) Refresh(ctx context.Context) (RefreshResult, error) {
 	if onSnapshot != nil {
 		onSnapshot(snapshot)
 	}
-	if len(changes) > 0 {
+	if len(announce) > 0 {
 		if onChanges != nil {
-			onChanges(ctx, changes)
+			onChanges(ctx, announce)
 		}
 		if snapshot.NotificationsEnabled && c.notifier != nil {
-			c.notifier.Notify(ctx, changes)
+			c.notifier.Notify(ctx, announce)
 		}
 	}
 	return RefreshResult{Snapshot: snapshot, Changes: changes}, nil
@@ -761,8 +824,9 @@ func (c *Controller) refreshRecentLocked(ctx context.Context, gateway RecentGate
 	snapshot.Totals = totals
 	snapshot.LastSuccess = time.Now()
 	snapshot.Initialized = true
-	if len(changes) > 0 && snapshot.NotificationsEnabled {
-		snapshot.PendingNotifications = queuePendingNotifications(snapshot.PendingNotifications, changes, time.Now())
+	announce := c.dropAcknowledgedLocked(changes)
+	if len(announce) > 0 && snapshot.NotificationsEnabled {
+		snapshot.PendingNotifications = queuePendingNotifications(snapshot.PendingNotifications, announce, time.Now())
 	}
 	c.reconciles++
 	if err := snapshot.Validate(); err != nil {
@@ -781,12 +845,12 @@ func (c *Controller) refreshRecentLocked(ctx context.Context, gateway RecentGate
 	if onSnapshot != nil {
 		onSnapshot(snapshot)
 	}
-	if len(changes) > 0 {
+	if len(announce) > 0 {
 		if onChanges != nil {
-			onChanges(ctx, changes)
+			onChanges(ctx, announce)
 		}
 		if snapshot.NotificationsEnabled && c.notifier != nil {
-			c.notifier.Notify(ctx, changes)
+			c.notifier.Notify(ctx, announce)
 		}
 	}
 	return RefreshResult{Snapshot: snapshot, Changes: changes}, nil

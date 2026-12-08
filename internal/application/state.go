@@ -17,6 +17,13 @@ const (
 	// 通知在很久以后再次弹出。
 	PendingNotificationMaxAge = 24 * time.Hour
 	maxPendingNotifications   = 100
+
+	// AcknowledgedNotificationRetention 是「用户关掉的提醒」记多久。窗口内
+	// 同一个变化（domain.Change.NotificationID）不再提醒：两条轮询通道各报
+	// 一次、事项离开列表又回来、重启后补弹，都靠它压住。过了窗口再检出就重新
+	// 提醒——例如 Bug 隔了几天被重新激活。
+	AcknowledgedNotificationRetention = 7 * 24 * time.Hour
+	maxAcknowledgedNotifications      = 2000
 )
 
 // PendingNotification 是一条已弹出但未被用户确认的变化提醒；随快照持久
@@ -100,6 +107,10 @@ type Snapshot struct {
 	// Sidebar 是左侧导航栏的个性化设置（标识了显示哪些项目），按账号保存。
 	Sidebar              SidebarSettings       `json:"sidebar"`
 	PendingNotifications []PendingNotification `json:"pendingNotifications,omitempty"`
+	// AcknowledgedNotifications 记着用户关掉（或点开）的提醒及其时间，键是
+	// domain.Change.NotificationID。它比「待确认」活得久：提醒被确认后从这里
+	// 移除的是待确认条目，这个标记留下来，挡住同一变化的再次提醒。
+	AcknowledgedNotifications map[string]time.Time `json:"acknowledgedNotifications,omitempty"`
 }
 
 // Validate rejects settings that cannot be used safely.
@@ -113,6 +124,11 @@ func (s Snapshot) Validate() error {
 	for _, pending := range s.PendingNotifications {
 		if pending.Change.Item.Key() == "" || pending.At.IsZero() {
 			return fmt.Errorf("pending notification needs an item key and timestamp")
+		}
+	}
+	for id, at := range s.AcknowledgedNotifications {
+		if strings.TrimSpace(id) == "" || at.IsZero() {
+			return fmt.Errorf("acknowledged notification needs an id and timestamp")
 		}
 	}
 	if err := s.Agent.Validate(); err != nil {

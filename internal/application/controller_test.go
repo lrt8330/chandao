@@ -465,7 +465,7 @@ func TestControllerPersistsPendingNotificationsUntilAcknowledged(t *testing.T) {
 		t.Fatalf("PendingNotifications() = %d, want 2", len(restored))
 	}
 
-	if err := controller.AcknowledgeNotifications(context.Background(), []string{newBug.Key()}); err != nil {
+	if err := controller.AcknowledgeNotifications(context.Background(), []string{domain.Change{Kind: domain.ChangeNew, Item: newBug}.NotificationID()}); err != nil {
 		t.Fatalf("AcknowledgeNotifications() error = %v", err)
 	}
 	saved, _ = store.state()
@@ -479,6 +479,41 @@ func TestControllerPersistsPendingNotificationsUntilAcknowledged(t *testing.T) {
 	saved, _ = store.state()
 	if len(saved.PendingNotifications) != 0 {
 		t.Fatalf("pending after disabling notifications = %#v, want none", saved.PendingNotifications)
+	}
+}
+
+// 用户关掉过的变化不再提醒：即便事项离开基线又回来（两条通道各报一次、
+// 翻页边界、重启后补弹都是这个形状），也不再弹窗、不再进待确认，但列表该
+// 更新还是要更新——变化本身照样交给界面。
+func TestRefreshDropsAcknowledgedChanges(t *testing.T) {
+	task := testItem("1", domain.ItemTask, "doing")
+	bug := testItem("2", domain.ItemBug, "active")
+	snapshot := application.DefaultSnapshot()
+	snapshot.Initialized = true
+	snapshot.Items = itemMap(task)
+	snapshot.AcknowledgedNotifications = map[string]time.Time{
+		domain.Change{Kind: domain.ChangeNew, Item: bug}.NotificationID(): time.Now(),
+	}
+	store := &fakeStore{snapshot: snapshot}
+	notifier := &fakeNotifier{}
+	controller := newTestController(t, &fakeGateway{items: []domain.Item{task, bug}}, store, notifier)
+
+	result, err := controller.Refresh(context.Background())
+	if err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if len(result.Changes) != 1 || result.Changes[0].Item.Key() != bug.Key() {
+		t.Fatalf("Refresh() changes = %#v, want the new bug handed to the list", result.Changes)
+	}
+	if batches := notifier.notifications(); len(batches) != 0 {
+		t.Fatalf("Notify() batches = %#v, want none for an acknowledged change", batches)
+	}
+	saved, _ := store.state()
+	if len(saved.PendingNotifications) != 0 {
+		t.Fatalf("pending notifications = %#v, want none", saved.PendingNotifications)
+	}
+	if len(controller.PendingNotifications(application.PendingNotificationMaxAge)) != 0 {
+		t.Fatal("acknowledged change came back as a pending notification")
 	}
 }
 

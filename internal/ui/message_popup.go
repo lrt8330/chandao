@@ -29,8 +29,10 @@ const (
 )
 
 type messagePopup struct {
-	id        string
-	keys      []string
+	id string
+	// ids 是被这张卡片代表的变化标识（domain.Change.NotificationID）：用户关掉
+	// 或点开后，这些变化不再提醒。
+	ids       []string
 	window    *desktop.Window
 	timer     *time.Timer
 	remaining time.Duration
@@ -48,8 +50,10 @@ type MessagePopupManager struct {
 	onOpenWorkbench func()
 	onAcknowledge   func([]string)
 	active          []*messagePopup
-	// acknowledged 记着用户已经关掉（或点开）的提醒及其时间：同一事项在
-	// 抑制窗口内再报变化时不再弹，避免两个轮询通道把同一件事各弹一次。
+	// acknowledged 记着用户已经关掉（或点开）的提醒及其时间：同一变化在
+	// 抑制窗口内再报时不再弹，避免两个轮询通道把同一件事各弹一次。真正管
+	// 长期的是控制器里那份持久化的「已确认」记录，这里只挡住确认还没落盘
+	// 的那一小段时间。
 	acknowledged map[string]time.Time
 	disposed     atomic.Bool
 }
@@ -104,7 +108,7 @@ func (m *MessagePopupManager) dropAcknowledged(changes []domain.Change) []domain
 	}
 	kept := make([]domain.Change, 0, len(changes))
 	for _, change := range changes {
-		if _, done := m.acknowledged[change.Item.Key()]; done {
+		if _, done := m.acknowledged[change.NotificationID()]; done {
 			continue
 		}
 		kept = append(kept, change)
@@ -113,17 +117,17 @@ func (m *MessagePopupManager) dropAcknowledged(changes []domain.Change) []domain
 }
 
 // rememberAcknowledged 记下刚关掉的提醒，抑制窗口内不再为它们开面板。
-func (m *MessagePopupManager) rememberAcknowledged(keys []string) {
-	if len(keys) == 0 {
+func (m *MessagePopupManager) rememberAcknowledged(ids []string) {
+	if len(ids) == 0 {
 		return
 	}
 	if m.acknowledged == nil {
-		m.acknowledged = make(map[string]time.Time, len(keys))
+		m.acknowledged = make(map[string]time.Time, len(ids))
 	}
 	now := time.Now()
-	for _, key := range keys {
-		if key != "" {
-			m.acknowledged[key] = now
+	for _, id := range ids {
+		if id != "" {
+			m.acknowledged[id] = now
 		}
 	}
 }
@@ -167,7 +171,7 @@ func (m *MessagePopupManager) showSummary(changes []domain.Change, seconds int) 
 		m.close(m.active[0])
 	}
 	duration := time.Duration(seconds) * time.Second
-	panel := &messagePopup{id: "summary", keys: changeKeys(changes), remaining: duration}
+	panel := &messagePopup{id: "summary", ids: changeIDs(changes), remaining: duration}
 	panel.window = m.openPanel(panel, summaryNotification(changes), func() {
 		m.close(panel)
 		if m.onOpenWorkbench != nil {
@@ -195,7 +199,7 @@ func (m *MessagePopupManager) show(change domain.Change, duration time.Duration)
 		m.close(m.active[0])
 	}
 
-	popup := &messagePopup{id: change.Item.Key(), keys: []string{change.Item.Key()}, remaining: duration}
+	popup := &messagePopup{id: change.Item.Key(), ids: []string{change.NotificationID()}, remaining: duration}
 	popup.window = m.openPanel(popup, itemNotification(change), func() { m.press(popup, change.Item) })
 	if popup.window == nil {
 		return
@@ -241,22 +245,22 @@ func (m *MessagePopupManager) close(popup *messagePopup) {
 		popup.window.Close()
 	}
 	m.layout()
-	if len(popup.keys) > 0 && m.onAcknowledge != nil {
-		m.onAcknowledge(append([]string(nil), popup.keys...))
+	if len(popup.ids) > 0 && m.onAcknowledge != nil {
+		m.onAcknowledge(append([]string(nil), popup.ids...))
 	}
-	if len(popup.keys) > 0 {
-		m.rememberAcknowledged(popup.keys)
+	if len(popup.ids) > 0 {
+		m.rememberAcknowledged(popup.ids)
 	}
 }
 
-func changeKeys(changes []domain.Change) []string {
-	keys := make([]string, 0, len(changes))
+func changeIDs(changes []domain.Change) []string {
+	ids := make([]string, 0, len(changes))
 	for _, change := range changes {
-		if key := change.Item.Key(); key != "" {
-			keys = append(keys, key)
+		if id := change.NotificationID(); id != "" {
+			ids = append(ids, id)
 		}
 	}
-	return keys
+	return ids
 }
 
 func (m *MessagePopupManager) press(popup *messagePopup, item domain.Item) {

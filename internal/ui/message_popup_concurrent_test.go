@@ -152,7 +152,7 @@ func TestMessagePopupPressHandsOverTheItem(t *testing.T) {
 	var pressed []domain.Item
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		manager := NewMessagePopupManager(cx, func(item domain.Item) { pressed = append(pressed, item) }, nil)
-		popup := &messagePopup{id: "bug:9", keys: []string{"bug:9"}}
+		popup := &messagePopup{id: "bug:9", ids: []string{"new:bug:9"}}
 		manager.press(popup, domain.Item{ID: "9", Type: domain.ItemBug, Title: "弹窗里的缺陷"})
 		return core.View{}
 	}, workbenchTestOptions()...)
@@ -217,5 +217,31 @@ func TestWorkbenchOpensDetailForItemOutsideTheList(t *testing.T) {
 	app.WaitForGone("id:item-detail", time.Second)
 	if got := selectedKey.Get(); got != "" {
 		t.Fatalf("selection after closing detail = %q, want empty", got)
+	}
+}
+
+// 关掉一张卡片交给控制器记账的是「这次变化」的标识，不是事项 key：只记事项
+// 的话，同一个 Bug 后来的状态变化会被一起吃掉，再也不会提醒。
+func TestMessagePopupCloseAcknowledgesChangeIdentity(t *testing.T) {
+	var acked []string
+	var manager *MessagePopupManager
+	var popup *messagePopup
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		manager = NewMessagePopupManager(cx, func(domain.Item) {}, nil)
+		manager.SetOnAcknowledge(func(ids []string) { acked = append(acked, ids...) })
+		popup = &messagePopup{id: "bug:7", ids: []string{"new:bug:7"}, remaining: time.Minute}
+		manager.active = []*messagePopup{popup}
+		return core.View{}
+	}, workbenchTestOptions()...)
+	app.Settle()
+
+	manager.cx.Post(func() { manager.close(popup) })
+	app.Settle()
+
+	if len(acked) != 1 || acked[0] != "new:bug:7" {
+		t.Fatalf("acknowledged ids = %#v, want [new:bug:7]", acked)
+	}
+	if len(manager.active) != 0 {
+		t.Fatalf("active popups = %d, want 0", len(manager.active))
 	}
 }

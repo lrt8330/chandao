@@ -165,6 +165,10 @@ func TestSnapshotRoundTrip(t *testing.T) {
 		NotificationsEnabled: false,
 		PollSeconds:          90,
 		Initialized:          true,
+		// 已确认的提醒要跨重启生效，必须原样存下来。
+		AcknowledgedNotifications: map[string]time.Time{
+			"new:bug:74190": time.Date(2026, time.December, 8, 15, 58, 0, 0, time.UTC),
+		},
 	}
 
 	if err := store.Save(context.Background(), want); err != nil {

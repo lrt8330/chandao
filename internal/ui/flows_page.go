@@ -564,6 +564,11 @@ func flowRiskSummary(record agentflow.Record) string {
 	return fmt.Sprintf("%d 项风险", count)
 }
 
+// flowWindowBodyStyle 是「流程详情」「流程分析」这类独立窗口内容的根样式。
+// FlexShrink 不能省：只给 FlexGrow 时，长正文会把窗口内容撑到内容本身的
+// 高度（实测量到 7000+ pt），滚动容器的视口跟着变成内容高度，滚轮就滚不动了。
+var flowWindowBodyStyle = core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0)}
+
 func openFlowDetailWindow(cx *core.Scope, props WorkbenchProps, toaster *ui.Toaster, key string) {
 	desktop.OpenWindow(cx, desktop.WindowOptions{Key: "flow-detail:" + key, Title: "流程详情", Width: 900, Height: 780}, func(windowCx *core.Scope) core.Node {
 		current := func() agentflow.Record {
@@ -575,7 +580,7 @@ func openFlowDetailWindow(cx *core.Scope, props WorkbenchProps, toaster *ui.Toas
 			return agentflow.Record{}
 		}
 		body, actions := flowPanelFor(windowCx, props, toaster, current)
-		return WindowChrome(windowCx, "流程详情", core.View{TestID: "flow-detail-window", Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(18)}, Children: []core.Node{
+		return WindowChrome(windowCx, "流程详情", core.View{TestID: "flow-detail-window", Style: flowWindowBodyStyle.Merge(core.Style{Padding: core.All(18)}), Children: []core.Node{
 			ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 6}}, Children: []core.Node{body}},
 			core.Show{When: func() bool { return actions != nil }, Then: func(*core.Scope) core.Node { return actions }},
 		}})
@@ -602,7 +607,7 @@ func openFlowAnalysisWindow(cx *core.Scope, result, errorText string, saveKnowle
 				window.Close()
 			}
 		}
-		return WindowChrome(windowCx, "流程分析", core.View{TestID: "flow-analysis-window", Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(20), Gap: 12}, Children: []core.Node{
+		return WindowChrome(windowCx, "流程分析", core.View{TestID: "flow-analysis-window", Style: flowWindowBodyStyle.Merge(core.Style{Padding: core.All(20), Gap: 12}), Children: []core.Node{
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifySpaceBetween}, Children: []core.Node{
 				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 					core.Icon{SVG: lucide.Sparkles(), Label: "流程分析", Style: core.Style{FontSize: 18}, StyleFunc: ui.Colored(colors.Accent)},
@@ -610,11 +615,14 @@ func openFlowAnalysisWindow(cx *core.Scope, result, errorText string, saveKnowle
 				}},
 				ui.Button{Text: "关闭", TestID: "close-flow-analysis", Variant: ui.ButtonGhost, OnPress: closeWindow},
 			}},
-			core.View{Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0), Padding: core.All(14), CornerRadius: 10, Gap: 10}, StyleFunc: func() core.Style {
+			core.View{Style: core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0), MinHeight: core.Pt(0), Padding: core.All(14), CornerRadius: 10, Gap: 10}, StyleFunc: func() core.Style {
 				return core.Style{Background: colors.Surface(), BorderWidth: 1, BorderColor: colors.Border()}
 			}, Children: []core.Node{
 				ui.Input{TestID: "flow-knowledge-title", Placeholder: "知识条目标题（可留空）", Value: title.Get, OnChange: title.Set},
-				core.View{Style: core.Style{FlexGrow: 1, MinHeight: core.Pt(0)}, Children: []core.Node{ui.TextView{Markdown: content, Selectable: true}}},
+				// 分析结果常常几十屏，必须在窗口内滚动，否则后面的正文和保存按钮都被推出窗口。
+				ui.ScrollView{TestID: "flow-analysis-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 8, Padding: core.Edges{Right: 4}}, Children: []core.Node{
+					ui.TextView{Markdown: content, Selectable: true},
+				}},
 				core.Show{When: func() bool { return strings.TrimSpace(saved.Get()) != "" }, Then: func(*core.Scope) core.Node {
 					return core.Text{Content: saved.Get(), Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)}
 				}},

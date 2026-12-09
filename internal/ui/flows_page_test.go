@@ -676,3 +676,36 @@ func TestFlowHelpers(t *testing.T) {
 		t.Errorf("flowChangeList = %q", got)
 	}
 }
+
+// 流程详情是独立窗口：内容再长，正文也必须在窗口内滚动，不能把窗口
+// 内容撑到几千点高（那样滚动视口等于内容高度，滚轮实际滚不动）。
+func TestFlowDetailWindowScrollsLongPanels(t *testing.T) {
+	long := strings.Repeat("这是流程分析报告里的一段很长的正文，用来把面板撑高。\n\n", 200)
+	record := flowRecord(agentflow.StagePlanReview, func(r *agentflow.Record) {
+		r.Report.Sections["现状"] = long
+		r.Steps = []agentflow.Step{{Seq: 1, Label: "执行方案", StartedAt: time.Now(), FinishedAt: time.Now(), Output: long}}
+	})
+	props := WorkbenchProps{
+		Data:     WorkbenchData{Connected: true, Flows: []agentflow.Record{record}},
+		DataFunc: func() WorkbenchData { return WorkbenchData{Connected: true} },
+		Flow:     FlowHandlers{},
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		body, actions := flowPanelFor(cx, props, nil, func() agentflow.Record { return record })
+		children := []core.Node{ui.ScrollView{TestID: "flow-detail-scroll", Style: ui.FillRest, ContentStyle: core.Style{Gap: 14, Padding: core.Edges{Right: 6}}, Children: []core.Node{body}}}
+		if actions != nil {
+			children = append(children, actions)
+		}
+		return WindowChrome(cx, "流程详情", core.View{TestID: "flow-detail-window", Style: flowWindowBodyStyle.Merge(core.Style{Padding: core.All(18)}), Children: children})
+	}, append(workbenchTestOptions(), nsgotest.Size(900, 780))...)
+	app.Settle()
+
+	window := app.Find("id:flow-detail-window").Bounds()
+	viewport := app.Find("id:flow-detail-scroll")
+	if window.Size.Height > 800 {
+		t.Fatalf("窗口内容被正文撑到 %g pt 高，窗口只有 780 pt：滚动视口会等于内容高度", window.Size.Height)
+	}
+	if viewport.Content.Height <= viewport.Frame.Size.Height {
+		t.Fatalf("滚动内容 %g pt 不高于视口 %g pt，长内容没有可滚空间", viewport.Content.Height, viewport.Frame.Size.Height)
+	}
+}

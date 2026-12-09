@@ -291,7 +291,25 @@ func insertDraft(ctx context.Context, tx *sql.Tx, e KnowledgeEntry, skipExisting
 	return nil
 }
 
+// sqlExecer 是一次写入需要的能力：*sql.DB 与 *sql.Tx 都满足，播种时才能
+// 把所有卡片放进同一个事务，而不是每张卡开关一次数据库。
+type sqlExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
 func (s KnowledgeStore) UpsertApproved(e KnowledgeEntry) error {
+	ctx := context.Background()
+	db, err := s.open(ctx)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	return upsertApproved(ctx, db, e)
+}
+
+// upsertApproved 写一张已审核卡片。调用方负责连接与事务：单条写入自己开库，
+// 播种则共用一个事务，避免每条语句各自提交一次。
+func upsertApproved(ctx context.Context, db sqlExecer, e KnowledgeEntry) error {
 	e.Status = KnowledgeApproved
 	if e.Lifecycle == "" {
 		e.Lifecycle = KnowledgeLifecycleCurrent
@@ -302,14 +320,8 @@ func (s KnowledgeStore) UpsertApproved(e KnowledgeEntry) error {
 	if err := validateKnowledgeEntry(e); err != nil {
 		return err
 	}
-	ctx := context.Background()
-	db, err := s.open(ctx)
-	if err != nil {
-		return err
-	}
-	defer db.Close()
 	now := time.Now().Format(time.RFC3339Nano)
-	_, err = db.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project=excluded.project,title=excluded.title,content=excluded.content,kind=excluded.kind,status=excluded.status,evidence_level=excluded.evidence_level,confidence=excluded.confidence,authority=excluded.authority,priority=excluded.priority,canonical_key=excluded.canonical_key,domain=excluded.domain,scenario=excluded.scenario,actors=excluded.actors,trigger_text=excluded.trigger_text,preconditions=excluded.preconditions,invariants=excluded.invariants,actions=excluded.actions,exceptions=excluded.exceptions,state_from=excluded.state_from,state_to=excluded.state_to,applies_to=excluded.applies_to,version_scope=excluded.version_scope,lifecycle=excluded.lifecycle,conflict_group=excluded.conflict_group,updated_at=excluded.updated_at`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now, now)
+	_, err := db.ExecContext(ctx, `INSERT INTO knowledge_entries(id,project,title,content,kind,status,evidence_level,confidence,authority,priority,canonical_key,domain,scenario,actors,trigger_text,preconditions,invariants,actions,exceptions,state_from,state_to,applies_to,version_scope,lifecycle,conflict_group,reuse_count,success_count,conflict_count,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET project=excluded.project,title=excluded.title,content=excluded.content,kind=excluded.kind,status=excluded.status,evidence_level=excluded.evidence_level,confidence=excluded.confidence,authority=excluded.authority,priority=excluded.priority,canonical_key=excluded.canonical_key,domain=excluded.domain,scenario=excluded.scenario,actors=excluded.actors,trigger_text=excluded.trigger_text,preconditions=excluded.preconditions,invariants=excluded.invariants,actions=excluded.actions,exceptions=excluded.exceptions,state_from=excluded.state_from,state_to=excluded.state_to,applies_to=excluded.applies_to,version_scope=excluded.version_scope,lifecycle=excluded.lifecycle,conflict_group=excluded.conflict_group,updated_at=excluded.updated_at`, e.ID, e.Project, e.Title, e.Content, e.Kind, e.Status, e.Evidence, e.Confidence, e.Authority, e.Priority, e.CanonicalKey, e.Domain, e.Scenario, e.Actors, e.Trigger, e.Preconditions, e.Invariants, e.Actions, e.Exceptions, e.StateFrom, e.StateTo, e.AppliesTo, e.VersionScope, e.Lifecycle, e.ConflictGroup, e.ReuseCount, e.SuccessCount, e.ConflictCount, now, now)
 	if err != nil {
 		return err
 	}

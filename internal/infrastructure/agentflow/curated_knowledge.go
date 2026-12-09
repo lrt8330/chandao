@@ -1,5 +1,7 @@
 package agentflow
 
+import "context"
+
 // CuratedKnowledgeCards is the reviewed baseline for the smart-parking domain.
 // The imported document slices remain drafts; these cards are the compact,
 // evidence-backed rules that are safe to place in later prompts.
@@ -45,10 +47,26 @@ func curatedAdditionalCards() []KnowledgeEntry {
 // Raw imported slices are left untouched as drafts for later normalization.
 func (s KnowledgeStore) SeedCuratedKnowledge() (int, error) {
 	cards := CuratedKnowledgeCards()
+	ctx := context.Background()
+	db, err := s.open(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer db.Close()
+	// 一个连接、一个事务：s.open 每次都要跑整套建表/建索引，逐卡开关会把
+	// 启动拖到一分钟以上；逐条自动提交也等于每条一次落盘。
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
 	for _, card := range cards {
-		if err := s.UpsertApproved(card); err != nil {
+		if err := upsertApproved(ctx, tx, card); err != nil {
 			return 0, err
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	return len(cards), nil
 }

@@ -49,3 +49,7 @@ tmp-seed/
 
 # 工作区记忆目录（本机状态，不入库）
 /.workbuddy/
+
+# 本机 Go 构建缓存（GOCACHE / GOMODCACHE 指到仓库内时产生）
+/.gocache/
+/.gomodcache/

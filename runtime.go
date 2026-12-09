@@ -92,8 +92,9 @@ type workbenchRuntime struct {
 
 func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], selectedKey *core.Signal[string], showWindow func()) *workbenchRuntime {
 	ctx, cancel := context.WithCancel(cx.Context())
-	baseURL := resolveZentaoBaseURL(cx.DataDir())
-	edition := resolveZentaoEdition(cx.DataDir())
+	dataDir := appDataDir(cx)
+	baseURL := resolveZentaoBaseURL(dataDir)
+	edition := resolveZentaoEdition(dataDir)
 	initial := data.Get()
 	initial.BaseURL = baseURL
 	initial.Edition = edition
@@ -108,10 +109,10 @@ func newWorkbenchRuntime(cx *core.Scope, data *core.Signal[ui.WorkbenchData], se
 		showWindow:  showWindow,
 		viewSession: core.NewSignal[*accountSession](cx, nil),
 		credentials: security.SecretsCredentialStore{Secrets: cx.Secrets()},
-		dataDir:     cx.DataDir(),
+		dataDir:     dataDir,
 		baseURL:     baseURL,
 		edition:     edition,
-		log:         applog.Open(cx.DataDir(), 0),
+		log:         applog.Open(dataDir, 0),
 		lockRelease: func() {},
 		ctx:         ctx,
 		cancel:      cancel,

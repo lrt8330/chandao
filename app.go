@@ -2,8 +2,10 @@
 package main
 
 import (
+	"log"
 	"os"
 
+	"chandao/zentaotray/internal/infrastructure/appdir"
 	"chandao/zentaotray/internal/ui"
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
@@ -24,13 +26,27 @@ func main() {
 		runMCPMode()
 		return
 	}
+	// 设置页换过数据目录时，先把系统默认目录里缺的文件补过去：第一次在新
+	// 目录启动也能看到旧的日志、运行记录与项目配置。失败只记一行，不挡启动。
+	if err := appdir.MigrateDefaults(); err != nil {
+		log.Printf("禅道助手：%v", err)
+	}
 	nsgo.Run(App)
+}
+
+// appDataDir 是应用数据目录：优先用户在设置里选定的目录（或环境变量
+// CHANDAO_DATA_DIR），读不到配置时退回 NSGo 的默认目录。
+func appDataDir(cx *core.Scope) string {
+	if dir, err := appdir.DataDir(); err == nil && dir != "" {
+		return dir
+	}
+	return cx.DataDir()
 }
 
 // App mounts the workbench in the main desktop window. Runtime owns the
 // session and application lifecycle; this scope owns the window and UI signals.
 func App(cx *core.Scope) {
-	startWatchdog(cx.DataDir())
+	startWatchdog(appDataDir(cx))
 	// 反馈提示走独立置顶小窗：主窗口内的浮层会被别的程序和应用自己的
 	// 置顶面板盖住。注销放在退出时，避免残留指针。
 	toasts := ui.NewToastWindow(cx)
@@ -41,16 +57,17 @@ func App(cx *core.Scope) {
 
 func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
-	baseURL := resolveZentaoBaseURL(cx.DataDir())
+	dataDir := appDataDir(cx)
+	baseURL := resolveZentaoBaseURL(dataDir)
 	data := core.NewSignalFunc(cx, ui.WorkbenchData{
 		BaseURL:              baseURL,
-		Edition:              resolveZentaoEdition(cx.DataDir()),
+		Edition:              resolveZentaoEdition(dataDir),
 		NeedsLogin:           true,
 		PollSeconds:          60,
 		NotificationsEnabled: true,
 		PopupSeconds:         8,
 		StartupLaunch:        true,
-		ReadOnly:             instanceReadOnly(cx.DataDir(), baseURL),
+		ReadOnly:             instanceReadOnly(dataDir, baseURL),
 	}, nil)
 	selectedKey := core.NewSignal(cx, "")
 

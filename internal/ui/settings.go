@@ -1,12 +1,15 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 
 	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/infrastructure/agentcli"
+	"chandao/zentaotray/internal/infrastructure/appdir"
 	"chandao/zentaotray/internal/infrastructure/zentao"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -104,6 +107,45 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 	cliTimeout := core.NewSignal(cx, timeoutText(props.data().CLI.TimeoutMinutes))
 	cliTestOutput := core.NewSignal(cx, "")
 	cliTestError := core.NewSignal(cx, "")
+	// 数据目录：默认在系统盘（%APPDATA%），C 盘紧张时换到别的盘。改完写
+	// 配置文件，重启后由启动流程把旧目录里缺的文件补过去。
+	dataDirDraft := core.NewSignal(cx, "")
+	dataDirStatus := core.NewSignal(cx, "")
+	dataDirError := core.NewSignal(cx, "")
+	// applyDataDir 只写配置、不搬文件：搬动在下次启动时做，避免运行中
+	// 一边写日志一边复制，也避免把正在用的 SQLite 拷成半个文件。
+	applyDataDir := func() {
+		dataDirError.Set("")
+		dataDirStatus.Set("")
+		raw := strings.TrimSpace(dataDirDraft.Get())
+		current, _ := appdir.DataDir()
+		if raw == "" {
+			if err := appdir.SetRoot(""); err != nil {
+				dataDirError.Set("恢复默认数据目录失败：" + err.Error())
+				return
+			}
+			dataDirStatus.Set("已恢复默认数据目录，重启应用后生效")
+			return
+		}
+		if !filepath.IsAbs(raw) {
+			dataDirError.Set("请填绝对路径，例如 E:/ChandaoData")
+			return
+		}
+		clean := filepath.Clean(raw)
+		if clean == filepath.Clean(current) {
+			dataDirStatus.Set("当前已经在用这个目录")
+			return
+		}
+		if err := os.MkdirAll(clean, 0o755); err != nil {
+			dataDirError.Set("无法创建目录：" + err.Error())
+			return
+		}
+		if err := appdir.SetRoot(clean); err != nil {
+			dataDirError.Set("保存失败：" + err.Error())
+			return
+		}
+		dataDirStatus.Set("已保存，重启应用后生效；旧目录里缺的文件会在下次启动时复制过去")
+	}
 	cliDraft := func() application.CLISettings {
 		minutes, err := strconv.Atoi(strings.TrimSpace(cliTimeout.Get()))
 		if err != nil || minutes < 1 || minutes > 240 {
@@ -767,6 +809,26 @@ func settingsDialog(cx *core.Scope, props WorkbenchProps, open *core.Signal[bool
 								}},
 							},
 						},
+					}),
+					settingsGroup(cx, []core.Node{
+						core.Text{Content: "数据目录", Style: ui.TypeLabel, StyleFunc: ui.Colored(colors.Text)},
+						core.Text{Content: "日志、运行记录、项目配置和业务知识库都放在这里；默认在系统盘（%APPDATA%），C 盘紧张时可以换到别的盘。", MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
+						core.Text{TestID: "data-dir-current", ContentFunc: func() string {
+							dir, err := appdir.DataDir()
+							if err != nil {
+								return "读取失败：" + err.Error()
+							}
+							return "当前：" + dir
+						}, Selectable: core.SelectableOn, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Text)},
+						ui.Input{TestID: "data-dir-input", Placeholder: "如 E:/ChandaoData；留空恢复默认", Value: dataDirDraft.Get, OnChange: dataDirDraft.Set},
+						core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12, Wrap: core.Wrap}, Children: []core.Node{
+							ui.Button{Text: "应用", TestID: "apply-data-dir", Variant: ui.ButtonOutline, OnPress: applyDataDir},
+							core.Text{TestID: "data-dir-status", ContentFunc: dataDirStatus.Get, MaxLines: 2, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Accent)},
+						}},
+						core.Show{When: func() bool { return dataDirError.Get() != "" }, Then: func(cx *core.Scope) core.Node {
+							return settingsError(cx, dataDirError.Get, "data-dir-error")
+						}},
+						core.Text{Content: "换目录后旧数据会保留在原处，需要的话可以自己删掉；想换回来把输入框留空点「应用」。", MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Muted)},
 					}),
 				},
 			},

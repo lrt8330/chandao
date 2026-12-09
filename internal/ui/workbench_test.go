@@ -1,6 +1,8 @@
 package ui
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"chandao/zentaotray/internal/application"
 	"chandao/zentaotray/internal/domain"
 	"chandao/zentaotray/internal/infrastructure/agentflow"
+	"chandao/zentaotray/internal/infrastructure/appdir"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
@@ -2374,5 +2377,45 @@ func TestSettingsFlowProjectsTable(t *testing.T) {
 	}
 	if !strings.Contains(saved[0].Brief, "演示项目说明") {
 		t.Fatalf("项目说明没交回去 = %q", saved[0].Brief)
+	}
+}
+
+func TestSettingsDataDirAppliesAndRestores(t *testing.T) {
+	base := t.TempDir()
+	t.Setenv("APPDATA", base)
+	t.Setenv("LOCALAPPDATA", base)
+	t.Setenv("XDG_CONFIG_HOME", base)
+	t.Setenv(appdir.DataDirEnv, "")
+	t.Setenv(appdir.LocalDirEnv, "")
+	app := startWorkbench(t, WorkbenchProps{
+		Data: WorkbenchData{BaseURL: settingsTestBaseURL, Connected: true, PollSeconds: 60,
+			NotificationsEnabled: true, PopupSeconds: 8},
+	})
+	app.Press("id:open-settings")
+
+	target := filepath.Join(base, "moved")
+	app.Type("id:data-dir-input", target)
+	app.Press("id:apply-data-dir")
+	app.Find("id:data-dir-status")
+	if dir, err := appdir.DataDir(); err != nil || dir != target {
+		t.Fatalf("DataDir = %q, %v; want %q", dir, err, target)
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Fatalf("the chosen directory was not created: %v", err)
+	}
+
+	app.Clear("id:data-dir-input")
+	app.Type("id:data-dir-input", "relative/dir")
+	app.Press("id:apply-data-dir")
+	app.Find("id:data-dir-error")
+
+	app.Clear("id:data-dir-input")
+	app.Press("id:apply-data-dir")
+	want, err := appdir.DefaultDataDir()
+	if err != nil {
+		t.Fatalf("DefaultDataDir: %v", err)
+	}
+	if dir, _ := appdir.DataDir(); dir != want {
+		t.Fatalf("DataDir = %q after clearing, want %q", dir, want)
 	}
 }

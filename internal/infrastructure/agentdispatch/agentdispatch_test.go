@@ -700,6 +700,28 @@ func TestListRunsSortedAndLimited(t *testing.T) {
 	}
 }
 
+func TestCreateRunUsesUniqueDirectoryForSameSecond(t *testing.T) {
+	root := t.TempDir()
+	at := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+	first, err := CreateRun(root, "task:79", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := CreateRun(root, "task:79", at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Dir() == second.Dir() {
+		t.Fatalf("same-second runs reused directory %q", first.Dir())
+	}
+	if !strings.HasSuffix(second.Dir(), "-2") {
+		t.Fatalf("second run directory = %q, want -2 suffix", second.Dir())
+	}
+	if got := len(ListRuns(root, 0)); got != 2 {
+		t.Fatalf("ListRuns = %d, want 2", got)
+	}
+}
+
 func stampToRFC3339(stamp string) string {
 	parsed, err := time.Parse("20060102-150405", stamp)
 	if err != nil {
@@ -712,6 +734,7 @@ func stampToRFC3339(stamp string) string {
 func TestDispatchDownloadsAttachments(t *testing.T) {
 	svc, _, root := dispatchFixture(t)
 	svc.pollInterval = 10 * time.Millisecond
+	finished := make(chan struct{}, 1)
 	fetchCalls := 0
 	var fetched []string
 	run, message, err := svc.Dispatch(DispatchRequest{
@@ -725,6 +748,7 @@ func TestDispatchDownloadsAttachments(t *testing.T) {
 			fetched = append(fetched, rawURL)
 			return []byte("附件内容"), nil
 		},
+		OnFinish: func(string, string) { finished <- struct{}{} },
 	})
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
@@ -739,6 +763,11 @@ func TestDispatchDownloadsAttachments(t *testing.T) {
 	prompt, _ := os.ReadFile(filepath.Join(run.Dir(), "prompt.md"))
 	if !strings.Contains(string(prompt), "已下载到本地目录") {
 		t.Fatal("prompt missing downloaded attachments dir")
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台结果跟踪没有收尾")
 	}
 	_ = message
 }
@@ -870,19 +899,26 @@ func TestCallbackRejectsResultWhenPersistenceFails(t *testing.T) {
 // 发送键配置：ctrl+enter 走 Ctrl+回车，不再发普通回车。
 func TestDispatchUsesConfiguredSendKey(t *testing.T) {
 	svc, fake, root := dispatchFixture(t)
+	finished := make(chan struct{}, 1)
 	_, _, err := svc.Dispatch(DispatchRequest{
 		Item:     domain.Item{ID: "109", Type: domain.ItemTask, Project: "Web 平台", Title: "发送键", Status: "doing"},
 		RunsRoot: root,
 		Settings: Settings{ProjectsRoot: root, Client: ClientZCode, Timeout: 40 * time.Millisecond, SendEnter: true, SendKey: "ctrl+enter"},
 		Ctx:      context.Background(),
+		OnFinish: func(string, string) { finished <- struct{}{} },
 	})
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	fake.mu.Lock()
-	defer fake.mu.Unlock()
 	if fake.ctrlEntered != 1 || fake.entered != 0 {
 		t.Fatalf("enter/ctrlEnter = %d/%d, want 0/1", fake.entered, fake.ctrlEntered)
+	}
+	fake.mu.Unlock()
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台结果跟踪没有收尾")
 	}
 }
 
@@ -984,22 +1020,29 @@ func TestDispatchRejectsNilService(t *testing.T) {
 func TestDispatchKeepsLegacyFlowForQoder(t *testing.T) {
 	svc, fake, root := dispatchFixture(t)
 	fake.window = 0 // 未运行 → 走启动路径
+	finished := make(chan struct{}, 1)
 	_, _, err := svc.Dispatch(DispatchRequest{
 		Item:     domain.Item{ID: "110", Type: domain.ItemTask, Project: "Web 平台", Title: "Qoder 流程", Status: "doing"},
 		RunsRoot: root,
 		Settings: Settings{ProjectsRoot: root, Client: ClientQoder, WindowTitle: "Qoder", ExePath: "qoder.exe", Timeout: 40 * time.Millisecond},
 		Ctx:      context.Background(),
+		OnFinish: func(string, string) { finished <- struct{}{} },
 	})
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
 	fake.mu.Lock()
-	defer fake.mu.Unlock()
 	if fake.newTask != 0 {
 		t.Fatalf("Qoder pressed Ctrl+N %d times", fake.newTask)
 	}
 	if len(fake.lastLaunch.Args) != 1 || fake.lastLaunch.Args[0] == "--open-workspace" {
 		t.Fatalf("Qoder launch args = %v, want the bare directory", fake.lastLaunch.Args)
+	}
+	fake.mu.Unlock()
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("后台结果跟踪没有收尾")
 	}
 }
 

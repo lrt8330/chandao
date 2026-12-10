@@ -1,6 +1,7 @@
 package agentflow
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -15,6 +16,7 @@ func TestKnowledgeHub1000CrossDomain(t *testing.T) {
 	domains := []string{"身份权限", "订单支付", "库存履约", "财务对账", "客户服务", "内容审核", "数据报表", "设备运维"}
 	projects := []string{"流程中枢压力项目", "跨业务订单平台", "多租户服务平台", "数据治理平台"}
 	start := time.Now()
+	entries := make([]KnowledgeEntry, 0, 1200)
 	for i := 0; i < 1200; i++ {
 		domain := domains[i%len(domains)]
 		project := projects[i%len(projects)]
@@ -23,15 +25,21 @@ func TestKnowledgeHub1000CrossDomain(t *testing.T) {
 		if i%4 != 0 {
 			status = KnowledgeApproved
 		}
-		entry := KnowledgeEntry{ID: fmt.Sprintf("stress-%04d", i), Title: fmt.Sprintf("%s 规则 %04d", domain, i), Content: fmt.Sprintf("%s 场景的业务规则：请求必须幂等，状态变化保留证据，失败后允许安全重试。变体 %d", domain, i), Project: project, Kind: "business_rule", Status: status, CanonicalKey: fmt.Sprintf("stress.%04d", i), Domain: domain, Invariants: "请求必须幂等，失败后允许安全重试", Tags: []string{tag, fmt.Sprintf("scenario-%02d", i%24)}, SourceKeys: []string{fmt.Sprintf("task-%d/flow-%d", i%4, i)}, Evidence: i % 4, Confidence: 45 + i%56, ReuseCount: i % 9, SuccessCount: i % 7, ConflictCount: stressBoolToInt(i%37 == 0)}
-		if err := store.AddDraft(entry); err != nil {
-			t.Fatalf("insert %d: %v", i, err)
-		}
-		if status == KnowledgeApproved {
-			if err := store.SetStatus(entry.ID, KnowledgeApproved); err != nil {
-				t.Fatalf("approve %d: %v", i, err)
-			}
-		}
+		entries = append(entries, KnowledgeEntry{ID: fmt.Sprintf("stress-%04d", i), Title: fmt.Sprintf("%s 规则 %04d", domain, i), Content: fmt.Sprintf("%s 场景的业务规则：请求必须幂等，状态变化保留证据，失败后允许安全重试。变体 %d", domain, i), Project: project, Kind: "business_rule", Status: status, CanonicalKey: fmt.Sprintf("stress.%04d", i), Domain: domain, Invariants: "请求必须幂等，失败后允许安全重试", Tags: []string{tag, fmt.Sprintf("scenario-%02d", i%24)}, SourceKeys: []string{fmt.Sprintf("task-%d/flow-%d", i%4, i)}, Evidence: i % 4, Confidence: 45 + i%56, ReuseCount: i % 9, SuccessCount: i % 7, ConflictCount: stressBoolToInt(i%37 == 0)})
+	}
+	if err := store.addDrafts(entries, false); err != nil {
+		t.Fatalf("batch insert: %v", err)
+	}
+	// Keep the same approved/draft distribution without opening and migrating
+	// one SQLite connection per entry.
+	db, err := store.open(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`UPDATE knowledge_entries SET status=? WHERE id LIKE 'stress-%' AND CAST(substr(id, 8) AS INTEGER) % 4 != 0`, KnowledgeApproved)
+	_ = db.Close()
+	if err != nil {
+		t.Fatalf("batch approve: %v", err)
 	}
 	for batch := 0; batch < 32; batch++ {
 		keys := make([]string, 0, 24)

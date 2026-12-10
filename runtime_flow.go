@@ -48,6 +48,10 @@ type flowState struct {
 	mu      sync.Mutex
 	records map[string]agentflow.Record // 流程编号 → 最近一次保存的记录
 	run     *flowRun                    // 正在推进的那一条；空表示空闲
+	// commentAttempts 是本进程内已经发起过的流程备注写回。备注请求和
+	// 本地账本无法原子提交；保守地阻止同一流程再次发送，避免网络结果
+	// 未知时重复写入禅道。
+	commentAttempts map[string]bool
 }
 
 // flowRun 是正在推进的流程：占着唯一的名额，带着取消函数。
@@ -135,6 +139,31 @@ func (s *flowState) reserveAction(key string, cancel context.CancelFunc) (agentf
 	}
 	s.run = &flowRun{key: key, cancel: cancel}
 	return record, true
+}
+
+// reserveCommentAttempt atomically reserves the only comment write for a
+// process lifetime. The external request and local ledger are separate
+// operations, so a timeout or crash must never trigger an automatic retry.
+func (s *flowState) reserveCommentAttempt(key string, record agentflow.Record) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.commentAttempts == nil {
+		s.commentAttempts = map[string]bool{}
+	}
+	if s.commentAttempts[key] {
+		return false
+	}
+	// Rebuild the guard from the persisted ledger after an application restart.
+	// A successful remote write may have been followed by a local crash before
+	// the in-memory map was updated, so another click must remain conservative.
+	for _, entry := range record.Writeback {
+		if entry.Kind == agentflow.WritebackComment {
+			s.commentAttempts[key] = true
+			return false
+		}
+	}
+	s.commentAttempts[key] = true
+	return true
 }
 
 // reserveWriteback 原子地定位写回阶段的事项并占用动作名额。
@@ -893,6 +922,12 @@ func (r *workbenchRuntime) commentFlow(key, comment string, done func(errorMessa
 	if !ok {
 		cancel()
 		done(flowBusyMessage)
+		return
+	}
+	if !r.flows.reserveCommentAttempt(key, reserved) {
+		r.flows.release()
+		cancel()
+		done("这条流程的备注写回已经发起过，请先核实禅道和本地写回记录。")
 		return
 	}
 	item := domain.Item{ID: reserved.ItemID, Type: domain.ItemType(reserved.ItemType)}

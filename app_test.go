@@ -22,8 +22,40 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-// TestMain gives the platform the main thread under nsgo test -target.
-func TestMain(m *testing.M) { nsgotest.Main(m) }
+// TestMain keeps runtime-backed tests away from the user's real application data.
+// The production runtime resolves its directories before nsgotest creates its
+// Scope, so this must be installed before any test starts an app.
+func TestMain(m *testing.M) {
+	dataDir, err := os.MkdirTemp("", "chandao-test-data-")
+	if err != nil {
+		panic(err)
+	}
+	localDir := filepath.Join(dataDir, "local")
+	if err := os.MkdirAll(localDir, 0o700); err != nil {
+		_ = os.RemoveAll(dataDir)
+		panic(err)
+	}
+	oldData, hadData := os.LookupEnv("CHANDAO_DATA_DIR")
+	oldLocal, hadLocal := os.LookupEnv("CHANDAO_LOCAL_DIR")
+	_ = os.Setenv("CHANDAO_DATA_DIR", dataDir)
+	_ = os.Setenv("CHANDAO_LOCAL_DIR", localDir)
+	nsgotest.MainFunc(func() int {
+		defer func() {
+			if hadData {
+				_ = os.Setenv("CHANDAO_DATA_DIR", oldData)
+			} else {
+				_ = os.Unsetenv("CHANDAO_DATA_DIR")
+			}
+			if hadLocal {
+				_ = os.Setenv("CHANDAO_LOCAL_DIR", oldLocal)
+			} else {
+				_ = os.Unsetenv("CHANDAO_LOCAL_DIR")
+			}
+			_ = os.RemoveAll(dataDir)
+		}()
+		return m.Run()
+	})
+}
 
 func TestAppStartsAndShowsLoginPanel(t *testing.T) {
 	var appScope *core.Scope
@@ -256,6 +288,9 @@ func TestAppForcedQuitAllowsWindowClose(t *testing.T) {
 
 func startMountedWorkbench(t *testing.T) (*nsgotest.App, *core.Scope, *workbenchRuntime) {
 	t.Helper()
+	dataDir := t.TempDir()
+	t.Setenv("CHANDAO_DATA_DIR", dataDir)
+	t.Setenv("CHANDAO_LOCAL_DIR", filepath.Join(dataDir, "local"))
 	var appScope *core.Scope
 	var runtime *workbenchRuntime
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {

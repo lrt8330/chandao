@@ -2,6 +2,7 @@ package agentdispatch
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,9 +45,25 @@ func (r *Run) ItemKey() string {
 
 // CreateRun 建立 run 目录、起始事件与初始 status.json。
 func CreateRun(root string, itemKey string, at time.Time) (*Run, error) {
-	dir := filepath.Join(root, "runs", sanitizeDirName(itemKey), at.UTC().Format("20060102-150405"))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, fmt.Errorf("创建运行目录失败: %w", err)
+	base := filepath.Join(root, "runs", sanitizeDirName(itemKey), at.UTC().Format("20060102-150405"))
+	parent := filepath.Dir(base)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
+		return nil, fmt.Errorf("创建运行目录父级失败: %w", err)
+	}
+	var dir string
+	for suffix := 1; ; suffix++ {
+		candidate := base
+		if suffix > 1 {
+			candidate = fmt.Sprintf("%s-%d", base, suffix)
+		}
+		// Mkdir is the ownership claim: an existing directory belongs to an
+		// earlier run, including runs created by older versions without a marker.
+		if err := os.Mkdir(candidate, 0o755); err == nil {
+			dir = candidate
+			break
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("创建运行目录失败: %w", err)
+		}
 	}
 	run := &Run{dir: dir, status: runStatus{Status: "launched", StartedAt: at}}
 	if err := run.appendEvent(at, "started", "调度已创建"); err != nil {

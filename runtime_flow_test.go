@@ -26,12 +26,27 @@ import (
 // flowGateway 在 fixedGateway 之上记下写备注与下载附件。
 type flowGateway struct {
 	fixedGateway
-	comments  []string
-	downloads []string
+	comments       []string
+	downloads      []string
+	commentBlock   chan struct{}
+	commentStarted chan struct{}
 }
 
-func (g *flowGateway) AddComment(_ context.Context, _ domain.ItemType, id, comment string) error {
+func (g *flowGateway) AddComment(ctx context.Context, _ domain.ItemType, id, comment string) error {
 	g.comments = append(g.comments, id+":"+comment)
+	if g.commentStarted != nil {
+		select {
+		case g.commentStarted <- struct{}{}:
+		default:
+		}
+	}
+	if g.commentBlock != nil {
+		select {
+		case <-g.commentBlock:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	return nil
 }
 
@@ -491,6 +506,17 @@ func TestFlowRunsAfterApprovalAndWritesBackByHand(t *testing.T) {
 	}
 	if record.Writeback[0].Err != "" || record.Writeback[0].Kind != agentflow.WritebackComment {
 		t.Errorf("write-back not recorded: %+v", record.Writeback)
+	}
+	// A second click after the external write has completed must not send a
+	// duplicate comment; the local attempt reservation is deliberately
+	// conservative because the remote request and local ledger are not atomic.
+	fx.app.Post(func() { fx.runtime.commentFlow(key, "重复点击", messages.done) })
+	messages.wait(t, 4)
+	if messages.values[3] == "" || !strings.Contains(messages.values[3], "已经发起过") {
+		t.Fatalf("duplicate comment result = %q", messages.values[3])
+	}
+	if len(fx.gateway.comments) != 1 {
+		t.Fatalf("duplicate comment was sent to ZenTao: %v", fx.gateway.comments)
 	}
 	var ledger []agentflow.Writeback
 	if data, err := os.ReadFile(filepath.Join(record.Dir, "writeback.json")); err != nil || json.Unmarshal(data, &ledger) != nil || len(ledger) != 1 {

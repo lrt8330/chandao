@@ -68,7 +68,7 @@ func agentRunsBody(cx *core.Scope, runs func() []AgentRunView, readOnly func() b
 	statusLabel := func(view AgentRunView) string {
 		label := map[string]string{
 			"launched": "已调起", "injected": "已注入", "degraded": "手动粘贴",
-			"done": "已完成", "timeout": "超时", "abandoned": "已放弃",
+			"done": "已收到回报（待验证）", "timeout": "超时", "abandoned": "已放弃",
 		}[view.Status]
 		if label == "" {
 			label = view.Status

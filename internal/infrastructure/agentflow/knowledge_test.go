@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"chandao/zentaotray/internal/infrastructure/gitrepo"
 )
 
 func TestKnowledgeBudgetKeepsWholeCards(t *testing.T) {
@@ -271,7 +273,9 @@ func TestArchiveKnowledgeReviewAndReuse(t *testing.T) {
 	f := Flow{Store: Store{Root: t.TempDir()}, KnowledgeStore: &store}
 	const rule = "优惠券类型 102 的展示单位必须为元"
 	r := Record{ID: "r1", ItemType: "task", ItemID: "12", Title: "核对收费详情", Project: "停车", TargetVersion: "v5.4", Stage: StageResultReview,
-		Plan: Plan{Acceptance: []string{rule, rule, "优惠券测试必须通过"}}, FinalVerify: &RunResult{OK: true, Output: "PASS", File: "verify/final.txt"}}
+		Plan: Plan{Acceptance: []string{rule, rule, "优惠券测试必须通过"}}, FinalVerify: &RunResult{OK: true, Output: "PASS", File: "verify/final.txt"},
+		Steps: []Step{{Name: "execute", Changes: []gitrepo.Change{{Path: "src/price.go", Status: "M", Added: 1}}, Outcome: Outcome{Done: "- 修正规则", Verified: "- 测试通过", Deviations: "- 无", Decisions: "- 无"}}}}
+	r.AcceptanceResults = []AcceptanceResult{{Criterion: rule, Status: AcceptancePassed, Evidence: "测试输出"}, {Criterion: rule, Status: AcceptancePassed, Evidence: "代码核对"}, {Criterion: "优惠券测试必须通过", Status: AcceptancePassed, Evidence: "测试输出"}}
 	r, err := f.Accept(r)
 	if err != nil {
 		t.Fatal(err)

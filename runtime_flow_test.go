@@ -488,7 +488,9 @@ func TestFlowRunsAfterApprovalAndWritesBackByHand(t *testing.T) {
 		t.Fatalf("flow advanced or wrote back on its own: %s %v", record.Stage, fx.gateway.comments)
 	}
 
-	fx.app.Post(func() { fx.runtime.acceptFlow(key, messages.done) })
+	fx.app.Post(func() {
+		fx.runtime.acceptFlowWithResults(key, []agentflow.AcceptanceResult{{Criterion: "go test ./... 通过", Status: agentflow.AcceptancePassed, Evidence: "go test 输出 ok"}}, messages.done)
+	})
 	messages.wait(t, 2)
 	fx.waitFlow(t, key, func(current agentflow.Record) bool { return current.Stage == agentflow.StageWriteback })
 	if len(fx.gateway.comments) != 0 {

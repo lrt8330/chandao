@@ -3,6 +3,7 @@ package agentflow
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -310,6 +311,27 @@ func ParseOutcome(output string) Outcome {
 		}
 	}
 	return outcome
+}
+
+// ValidationError 校验执行输出协议。四个小节都必须出现；空的小节要由 CLI
+// 明确写「无」，而不是省略。偏离方案和需要人决定的内容必须先处理，不能直接接受。
+func (o Outcome) ValidationError() error {
+	if len(o.Missing) > 0 {
+		return fmt.Errorf("缺少执行结果小节：%s", strings.Join(o.Missing, "、"))
+	}
+	if strings.TrimSpace(o.Done) == "" || !HasContent(o.Done) {
+		return errors.New("「已完成」没有说明实际改动")
+	}
+	if strings.TrimSpace(o.Verified) == "" || !HasContent(o.Verified) {
+		return errors.New("「验证结果」没有说明验证情况")
+	}
+	if o.HasDeviations() {
+		return errors.New("「偏离方案」仍有未处理内容")
+	}
+	if o.HasDecisions() {
+		return errors.New("「需要你决定」仍有未处理内容")
+	}
+	return nil
 }
 
 // HasDecisions 判断「需要你决定」里是不是真有事（不是「无」这类）。

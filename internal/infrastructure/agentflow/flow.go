@@ -100,6 +100,12 @@ var (
 	ErrWrongStage = errors.New("流程当前不在这个阶段")
 	// ErrLimit 表示重查、重试或重做的次数已用完。
 	ErrLimit = errors.New("已达到次数上限")
+	// ErrInvalidPlan 表示批准方案缺少可执行的业务决策或证据。
+	ErrInvalidPlan = errors.New("方案确认不完整")
+	// ErrInvalidOutcome 表示 CLI 的结构化执行回报不完整或包含未决事项。
+	ErrInvalidOutcome = errors.New("输出不合规")
+	// ErrResultBlocked 表示结果还没有满足客观证据闸门。
+	ErrResultBlocked = errors.New("结果不能接受")
 	// ErrInvalidWriteback 表示写回记录缺少可审计的动作与结果。
 	ErrInvalidWriteback = errors.New("写回记录不完整")
 )
@@ -142,10 +148,49 @@ const (
 	FailedAtVerify = "verify"
 )
 
-// QA 是「需要你确认」里的一问一答。
+const (
+	// QAUnresolved 表示问题还没有得到人的决定。
+	QAUnresolved = "unresolved"
+	// QAAnswered 表示人给出了明确回答。
+	QAAnswered = "answered"
+	// QANotApplicable 表示人明确确认该问题不适用。
+	QANotApplicable = "not_applicable"
+
+	// AssumptionUnresolved 表示假设还没有被人处理。
+	AssumptionUnresolved = "unresolved"
+	// AssumptionConfirmed 表示人确认假设成立。
+	AssumptionConfirmed = "confirmed"
+	// AssumptionRejected 表示人确认假设不成立，方案必须重新梳理。
+	AssumptionRejected = "rejected"
+)
+
+// QA 是「需要你确认」里的一问一答。即使答案为空也要保留，避免
+// 未回答的问题在提交方案时静默消失。
 type QA struct {
 	Question string `json:"question"`
-	Answer   string `json:"answer"`
+	Answer   string `json:"answer,omitempty"`
+	Status   string `json:"status"`
+}
+
+// AssumptionDecision 是人对梳理报告中一条假设的处置。
+type AssumptionDecision struct {
+	Assumption string `json:"assumption"`
+	Status     string `json:"status"`
+	Note       string `json:"note,omitempty"`
+}
+
+const (
+	AcceptanceUnresolved = "unresolved"
+	AcceptancePassed     = "passed"
+	AcceptancePartial    = "partial"
+	AcceptanceFailed     = "failed"
+)
+
+// AcceptanceResult 记录一条验收标准的人工判定及其可复核证据。
+type AcceptanceResult struct {
+	Criterion string `json:"criterion"`
+	Status    string `json:"status"`
+	Evidence  string `json:"evidence"`
 }
 
 // Plan 是人批准的方案。
@@ -159,11 +204,13 @@ type Plan struct {
 	// ProtectedPaths 是人在方案里追加的不许改动的路径，和项目配置里的一起
 	// 机械检查。
 	ProtectedPaths []string `json:"protectedPaths,omitempty"`
-	// Answers 是人对「需要你确认」各条的回答。
+	// Answers 是人对「需要你确认」各条的回答，包含未决条目。
 	Answers []QA `json:"answers,omitempty"`
+	// Assumptions 是人对报告中假设的逐条处置。
+	Assumptions []AssumptionDecision `json:"assumptions,omitempty"`
 }
 
-// Normalized 去掉空白与空条目。
+// Normalized 去掉空白与空条目，并为旧记录补出可推断的状态。
 func (p Plan) Normalized() Plan {
 	p.Text = strings.TrimSpace(p.Text)
 	p.Constraints = strings.TrimSpace(p.Constraints)
@@ -172,12 +219,46 @@ func (p Plan) Normalized() Plan {
 	var answers []QA
 	for _, qa := range p.Answers {
 		qa.Question, qa.Answer = strings.TrimSpace(qa.Question), strings.TrimSpace(qa.Answer)
-		if qa.Question != "" {
-			answers = append(answers, qa)
+		if qa.Question == "" {
+			continue
 		}
+		qa.Status = normalizeQAStatus(qa.Status, qa.Answer)
+		answers = append(answers, qa)
 	}
 	p.Answers = answers
+	var assumptions []AssumptionDecision
+	for _, decision := range p.Assumptions {
+		decision.Assumption = strings.TrimSpace(decision.Assumption)
+		decision.Status = strings.TrimSpace(decision.Status)
+		decision.Note = strings.TrimSpace(decision.Note)
+		if decision.Assumption == "" {
+			continue
+		}
+		if decision.Status == "" {
+			decision.Status = AssumptionUnresolved
+		}
+		if decision.Status != AssumptionConfirmed && decision.Status != AssumptionRejected {
+			decision.Status = AssumptionUnresolved
+		}
+		assumptions = append(assumptions, decision)
+	}
+	p.Assumptions = assumptions
 	return p
+}
+
+func normalizeQAStatus(status, answer string) string {
+	switch strings.TrimSpace(status) {
+	case QAAnswered:
+		if strings.TrimSpace(answer) != "" {
+			return QAAnswered
+		}
+	case QANotApplicable:
+		return QANotApplicable
+	}
+	if strings.TrimSpace(answer) != "" {
+		return QAAnswered
+	}
+	return QAUnresolved
 }
 
 // Validate 要求有方案正文和至少一条验收标准。
@@ -189,6 +270,79 @@ func (p Plan) Validate() error {
 		return errors.New("至少要留一条验收标准")
 	}
 	return nil
+}
+
+// ValidateAgainst 校验方案是否完整覆盖梳理报告中的业务决策，并确认
+// 梳理期间没有留下无效证据、缺失小节或只读改动。
+func (p Plan) ValidateAgainst(report Report, evidence []Evidence, checks []Check) error {
+	p = p.Normalized()
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if missing := report.Missing(); len(missing) > 0 {
+		return fmt.Errorf("%w：梳理报告缺少「%s」小节", ErrInvalidPlan, strings.Join(missing, "、"))
+	}
+	for _, check := range checks {
+		switch check.Kind {
+		case "evidence", "readonly", "missing", "assumption":
+			return fmt.Errorf("%w：%s", ErrInvalidPlan, check.Text)
+		}
+	}
+	if len(evidence) == 0 {
+		return fmt.Errorf("%w：梳理报告没有可核对的文件行证据", ErrInvalidPlan)
+	}
+	for _, item := range evidence {
+		if !item.OK {
+			return fmt.Errorf("%w：证据 %s 不可核对（%s）", ErrInvalidPlan, item.Ref, item.Note)
+		}
+	}
+	for _, question := range meaningfulReportItems(report, "需要你确认") {
+		decision, ok := findQA(p.Answers, question)
+		if !ok || decision.Status == QAUnresolved {
+			return fmt.Errorf("%w：问题「%s」还没有回答", ErrInvalidPlan, question)
+		}
+		if decision.Status == QAAnswered && strings.TrimSpace(decision.Answer) == "" {
+			return fmt.Errorf("%w：问题「%s」的回答为空", ErrInvalidPlan, question)
+		}
+	}
+	for _, assumption := range meaningfulReportItems(report, "假设") {
+		decision, ok := findAssumption(p.Assumptions, assumption)
+		if !ok || decision.Status == AssumptionUnresolved {
+			return fmt.Errorf("%w：假设「%s」还没有处置", ErrInvalidPlan, assumption)
+		}
+		if decision.Status == AssumptionRejected {
+			return fmt.Errorf("%w：假设「%s」不成立，请修改方案后重新梳理", ErrInvalidPlan, assumption)
+		}
+	}
+	return nil
+}
+
+func meaningfulReportItems(report Report, title string) []string {
+	var items []string
+	for _, item := range report.List(title) {
+		if HasContent(item) {
+			items = append(items, strings.TrimSpace(item))
+		}
+	}
+	return items
+}
+
+func findQA(items []QA, question string) (QA, bool) {
+	for _, item := range items {
+		if strings.TrimSpace(item.Question) == strings.TrimSpace(question) {
+			return item, true
+		}
+	}
+	return QA{}, false
+}
+
+func findAssumption(items []AssumptionDecision, assumption string) (AssumptionDecision, bool) {
+	for _, item := range items {
+		if strings.TrimSpace(item.Assumption) == strings.TrimSpace(assumption) {
+			return item, true
+		}
+	}
+	return AssumptionDecision{}, false
 }
 
 func cleanLines(lines []string) []string {
@@ -301,10 +455,11 @@ type Record struct {
 	// ReadOnlyViolated 表示梳理期间工作目录出现过改动。
 	ReadOnlyViolated bool `json:"readOnlyViolated,omitempty"`
 
-	Plan           Plan       `json:"plan"`
-	PlanApprovedAt time.Time  `json:"planApprovedAt,omitempty"`
-	BaselineVerify *RunResult `json:"baselineVerify,omitempty"`
-	FinalVerify    *RunResult `json:"finalVerify,omitempty"`
+	Plan              Plan               `json:"plan"`
+	PlanApprovedAt    time.Time          `json:"planApprovedAt,omitempty"`
+	AcceptanceResults []AcceptanceResult `json:"acceptanceResults,omitempty"`
+	BaselineVerify    *RunResult         `json:"baselineVerify,omitempty"`
+	FinalVerify       *RunResult         `json:"finalVerify,omitempty"`
 
 	// Attempts 是执行的次数，Retries 是其中重试的次数，Redos 是其中重做的次数。
 	Attempts          int         `json:"attempts"`
@@ -900,7 +1055,7 @@ func (f *Flow) Approve(ctx context.Context, record Record, plan Plan) (Record, e
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
 	plan = plan.Normalized()
-	if err := plan.Validate(); err != nil {
+	if err := plan.ValidateAgainst(record.Report, record.Evidence, record.Checks); err != nil {
 		return record, err
 	}
 	record.Plan, record.PlanApprovedAt = plan, f.now()
@@ -1074,8 +1229,17 @@ func (f *Flow) execute(ctx context.Context, record Record, label, feedback strin
 	if runErr != nil {
 		return f.fail(record, FailedAtExecute, "执行失败："+runErr.Error())
 	}
-	if step.Outcome.Done == "" && step.Outcome.Verified == "" {
-		return f.fail(record, FailedAtExecute, "输出不合规：结尾没有「## 已完成」「## 验证结果」这两个小节，原文见记录目录")
+	if outcomeErr := step.Outcome.ValidationError(); outcomeErr != nil {
+		return f.fail(record, FailedAtExecute, ErrInvalidOutcome.Error()+"："+outcomeErr.Error())
+	}
+	if !hasExecutionChanges(record) {
+		return f.fail(record, FailedAtExecute, "执行没有产生可追踪的代码改动，不能判定问题已处理")
+	}
+	if len(step.Protected) > 0 {
+		return f.fail(record, FailedAtExecute, "执行改动了不允许修改的路径："+strings.Join(step.Protected, "、"))
+	}
+	if len(step.Violations) > 0 {
+		return f.fail(record, FailedAtExecute, "执行违反了仓库约束："+strings.Join(step.Violations, "；"))
 	}
 	return f.reverify(ctx, record)
 }
@@ -1205,16 +1369,130 @@ func (f *Flow) Abandon(record Record, reason string) (Record, error) {
 	return record, nil
 }
 
-// Accept 是人接受了结果，进入写回待定。
+// AcceptWithResults 记录人对每条验收标准的判定，再进入写回待定。
+func (f *Flow) AcceptWithResults(record Record, results []AcceptanceResult) (Record, error) {
+	record.AcceptanceResults = normalizeAcceptanceResults(results)
+	return f.Accept(record)
+}
+
+// Accept 是人接受了结果，进入写回待定。接受前再次执行客观证据闸门，避免
+// 仅凭界面提示或其他调用方绕过验证。
 func (f *Flow) Accept(record Record) (Record, error) {
 	if record.Stage != StageResultReview {
 		return record, fmt.Errorf("%w：现在是 %s", ErrWrongStage, record.Stage)
 	}
+	if blockers := resultBlockers(record); len(blockers) > 0 {
+		return record, fmt.Errorf("%w：%s", ErrResultBlocked, strings.Join(blockers, "；"))
+	}
 	record.Stage, record.Error = StageWriteback, ""
-	if err := f.emit(&record, "user", "accept", ""); err != nil {
+	if err := f.emit(&record, "user", "accept", fmt.Sprintf("验收标准 %d 条", len(record.AcceptanceResults))); err != nil {
 		return record, fmt.Errorf("保存接受记录失败：%w", err)
 	}
 	return record, nil
+}
+
+func normalizeAcceptanceResults(results []AcceptanceResult) []AcceptanceResult {
+	cleaned := make([]AcceptanceResult, 0, len(results))
+	for _, result := range results {
+		result.Criterion = strings.TrimSpace(result.Criterion)
+		result.Status = strings.TrimSpace(result.Status)
+		result.Evidence = strings.TrimSpace(result.Evidence)
+		if result.Criterion != "" {
+			cleaned = append(cleaned, result)
+		}
+	}
+	return cleaned
+}
+
+func acceptanceBlockers(record Record) []string {
+	if len(record.Plan.Acceptance) == 0 {
+		return []string{"没有验收标准"}
+	}
+	results := normalizeAcceptanceResults(record.AcceptanceResults)
+	if len(results) != len(record.Plan.Acceptance) {
+		return []string{fmt.Sprintf("验收记录不完整：需要 %d 条，已有 %d 条", len(record.Plan.Acceptance), len(results))}
+	}
+	var blockers []string
+	for index, criterion := range record.Plan.Acceptance {
+		result := results[index]
+		if result.Criterion != strings.TrimSpace(criterion) {
+			blockers = append(blockers, fmt.Sprintf("第 %d 条验收标准与方案不一致", index+1))
+			continue
+		}
+		if result.Status != AcceptancePassed {
+			status := result.Status
+			if status == "" {
+				status = AcceptanceUnresolved
+			}
+			blockers = append(blockers, fmt.Sprintf("第 %d 条验收标准未通过（%s）", index+1, status))
+		}
+		if result.Evidence == "" {
+			blockers = append(blockers, fmt.Sprintf("第 %d 条验收标准没有证据", index+1))
+		}
+	}
+	return blockers
+}
+
+// AcceptBlockersWithResults 返回使用候选验收记录时仍需处理的问题。
+func AcceptBlockersWithResults(record Record, results []AcceptanceResult) []string {
+	copy := record
+	copy.AcceptanceResults = normalizeAcceptanceResults(results)
+	return resultBlockers(copy)
+}
+
+// AcceptBlockers 返回结果进入写回前仍需处理的客观问题，供界面显示并由
+// Accept 再次权威校验。
+func AcceptBlockers(record Record) []string {
+	return resultBlockers(record)
+}
+
+func hasExecutionChanges(record Record) bool {
+	for _, step := range record.Steps {
+		if strings.HasPrefix(step.Name, "execute") && len(step.Changes) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func resultBlockers(record Record) []string {
+	var blockers []string
+	if record.FinalVerify == nil {
+		blockers = append(blockers, "还没有最终验证结果")
+	} else if !record.FinalVerify.OK {
+		blockers = append(blockers, "最终验证未通过")
+	}
+	var execute *Step
+	for index := len(record.Steps) - 1; index >= 0; index-- {
+		if strings.HasPrefix(record.Steps[index].Name, "execute") {
+			step := record.Steps[index]
+			execute = &step
+			break
+		}
+	}
+	if execute == nil {
+		blockers = append(blockers, "没有执行步骤")
+		return blockers
+	}
+	if !hasExecutionChanges(record) {
+		blockers = append(blockers, "没有可追踪的代码改动")
+	}
+	for _, step := range record.Steps {
+		if !strings.HasPrefix(step.Name, "execute") {
+			continue
+		}
+		if len(step.Protected) > 0 {
+			blockers = append(blockers, "改动了不允许修改的路径")
+		}
+		if len(step.Violations) > 0 {
+			blockers = append(blockers, "违反了仓库约束")
+		}
+	}
+	if err := execute.Outcome.ValidationError(); err != nil {
+		blockers = append(blockers, err.Error())
+	}
+	blockers = append(blockers, acceptanceBlockers(record)...)
+	return blockers
 }
 
 // AddWriteback 记一项人工触发的写回（写禅道本身由调用方做）。
@@ -1419,7 +1697,20 @@ func planMarkdown(plan Plan) string {
 	if len(plan.Answers) > 0 {
 		b.WriteString("\n## 我对方案的确认\n\n")
 		for _, qa := range plan.Answers {
-			fmt.Fprintf(&b, "- 问：%s\n  答：%s\n", qa.Question, qa.Answer)
+			answer := strings.TrimSpace(qa.Answer)
+			if qa.Status == QANotApplicable {
+				answer = "不适用"
+			}
+			fmt.Fprintf(&b, "- 问：%s\n  决定：%s\n  答：%s\n", qa.Question, qa.Status, answer)
+		}
+	}
+	if len(plan.Assumptions) > 0 {
+		b.WriteString("\n## 假设处置\n\n")
+		for _, decision := range plan.Assumptions {
+			fmt.Fprintf(&b, "- 假设：%s\n  处置：%s\n", decision.Assumption, decision.Status)
+			if note := strings.TrimSpace(decision.Note); note != "" {
+				fmt.Fprintf(&b, "  说明：%s\n", note)
+			}
 		}
 	}
 	return b.String()

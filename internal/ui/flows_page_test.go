@@ -36,6 +36,7 @@ func flowRecord(stage agentflow.Stage, mutate func(*agentflow.Record)) agentflow
 			"方案": "1. 在 src/login.go:8 判空 2. 补单测", "验收标准": "- go test ./... 通过",
 			"假设": "- 空值只来自旧版本客户端", "需要你确认": "- 要不要兼容旧接口？", "范围外": "- 无",
 		}},
+		Evidence: []agentflow.Evidence{{Ref: "src/login.go:8", OK: true}},
 	}
 	if mutate != nil {
 		mutate(&record)
@@ -80,7 +81,7 @@ func TestFlowsPageEmptyState(t *testing.T) {
 // 确认过的假设、对问题的回答和追加的路径。
 func TestFlowsPagePlanPanelApprovesWithHumanEdits(t *testing.T) {
 	record := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) {
-		record.Evidence = []agentflow.Evidence{{Ref: "src/login.go:8", OK: true}, {Ref: "src/missing.go:3", Note: "文件不存在"}}
+		record.Evidence = []agentflow.Evidence{{Ref: "src/login.go:8", OK: true}}
 		record.Checks = []agentflow.Check{{Kind: "question", Text: "有 1 个问题需要你回答"}}
 	})
 	var approved agentflow.Plan
@@ -182,14 +183,16 @@ func TestFlowsPageResultPanelShowsWarningsAndAccepts(t *testing.T) {
 	app.Find("id:flow-result-protected")
 	app.Find("id:flow-result-violation")
 	app.Find("id:flow-result-deviation")
+	app.Find("id:flow-result-blocked")
 	app.Find("id:flow-result-changes-2")
 	if app.Exists("id:flow-result-decision") {
 		t.Fatal("「需要你决定」是「无」时不该报警告")
 	}
-	app.Press("id:flow-accept")
-	app.Settle()
-	if accepted != record.Key() {
-		t.Fatalf("accept key = %q", accepted)
+	if !app.Find("id:flow-accept").Props.Disabled {
+		t.Fatal("存在验证失败和约束违规时不应允许接受")
+	}
+	if accepted != "" {
+		t.Fatalf("blocked accept callback = %q", accepted)
 	}
 }
 
@@ -474,6 +477,9 @@ func TestFlowsPageEveryOpenStageHasAPinnedActionBar(t *testing.T) {
 // 没成的原因显示在操作栏里，不跟着正文滚动；没有要说的就不画空框。
 func TestFlowsPageFailureReasonShowsInTheActionBar(t *testing.T) {
 	busy := true
+	record := flowRecord(agentflow.StagePlanReview, func(record *agentflow.Record) {
+		record.Evidence = []agentflow.Evidence{{Ref: "src/login.go:8", OK: true}}
+	})
 	app := startFlowDetail(t, false, FlowHandlers{
 		Approve: func(key string, plan agentflow.Plan, done func(string)) {
 			if busy {
@@ -482,10 +488,13 @@ func TestFlowsPageFailureReasonShowsInTheActionBar(t *testing.T) {
 			}
 			done("")
 		},
-	}, flowRecord(agentflow.StagePlanReview, nil))
+	}, record)
 	if app.Exists("id:flow-message") {
 		t.Fatal("no failure yet, yet the failure box is drawn")
 	}
+	app.Type("id:flow-answer-0", "兼容")
+	app.Press("id:flow-assumption-0-confirm")
+	app.Settle()
 
 	app.Press("id:flow-approve")
 	app.Settle()

@@ -1893,7 +1893,9 @@ func (r *workbenchRuntime) dispatchAgent(item domain.Item, done func(message str
 // notifyAgentFinished 用系统通知告知结果跟踪的最终状态。
 func (r *workbenchRuntime) notifyAgentFinished(item domain.Item, status, message string) {
 	title := "桌面智能体已完成"
-	if status != "done" {
+	if status == "done" {
+		title = "桌面智能体已收到回报（待验证）"
+	} else {
 		title = "桌面智能体任务未闭环"
 	}
 	_ = r.cx.ShowNotification(core.Notification{

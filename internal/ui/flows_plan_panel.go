@@ -11,8 +11,8 @@ import (
 
 // 假设在方案里的处理状态：没标、确认、不成立。
 const (
-	assumptionConfirmed = "confirmed"
-	assumptionRejected  = "rejected"
+	assumptionConfirmed = agentflow.AssumptionConfirmed
+	assumptionRejected  = agentflow.AssumptionRejected
 )
 
 // flowPlanPanel 是「方案待确认」的面板：上半部分是只读的梳理报告与工具的
@@ -35,13 +35,17 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 
 	assumptions := flowList(report, "假设")
 	assumptionStates := make([]*core.Signal[string], len(assumptions))
+	assumptionNotes := make([]*core.Signal[string], len(assumptions))
 	for index := range assumptions {
 		assumptionStates[index] = core.NewSignal(cx, "")
+		assumptionNotes[index] = core.NewSignal(cx, "")
 	}
 	questions := flowList(report, "需要你确认")
 	answers := make([]*core.Signal[string], len(questions))
+	questionStatuses := make([]*core.Signal[string], len(questions))
 	for index := range questions {
 		answers[index] = core.NewSignal(cx, "")
+		questionStatuses[index] = core.NewSignal(cx, agentflow.QAUnresolved)
 	}
 
 	// plan 把面板上改过的内容拼成要批准的方案：确认过的假设写进约束，对
@@ -64,13 +68,29 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 			ProtectedPaths: flowPaths(protected.Get()),
 		}
 		for index, question := range questions {
-			if answer := strings.TrimSpace(answers[index].Get()); answer != "" {
-				result.Answers = append(result.Answers, agentflow.QA{Question: question, Answer: answer})
-			}
+			result.Answers = append(result.Answers, agentflow.QA{
+				Question: question,
+				Answer:   strings.TrimSpace(answers[index].Get()),
+				Status:   questionStatuses[index].Get(),
+			})
+		}
+		for index, assumption := range assumptions {
+			result.Assumptions = append(result.Assumptions, agentflow.AssumptionDecision{
+				Assumption: assumption,
+				Status:     assumptionStates[index].Get(),
+				Note:       strings.TrimSpace(assumptionNotes[index].Get()),
+			})
 		}
 		return result
 	}
 	key := record.Key()
+	planBlockers := func() []string {
+		candidate := plan().Normalized()
+		if err := candidate.ValidateAgainst(record.Report, record.Evidence, record.Checks); err != nil {
+			return []string{err.Error()}
+		}
+		return nil
+	}
 
 	// 上半部分：梳理报告里只读的四节，和工具核对过的证据。
 	readonly := make([]core.Node, 0, 12)
@@ -110,24 +130,38 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 			Value: acceptance.Get, OnChange: acceptance.Set, Style: core.Style{MinHeight: core.Pt(72)}},
 	}
 	if len(assumptions) > 0 {
-		rows := []core.Node{flowHint(cx, "CLI 填的假设：逐条标「确认」或「不成立」。确认过的写进方案的约束；标「不成立」的请据此改写方案，或者带意见重查。")}
+		rows := []core.Node{flowHint(cx, "CLI 填的假设：逐条标「确认」或「不成立」。确认过的写进方案的约束；「不成立」必须带意见重查，不能直接批准。")}
 		for index, assumption := range assumptions {
-			state := assumptionStates[index]
-			rows = append(rows, core.View{TestID: fmt.Sprintf("flow-assumption-%d", index), Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 8}, Children: []core.Node{
-				core.Text{Content: assumption, Selectable: core.SelectableOn, MaxLines: 4,
-					Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
-				flowChoice("确认", assumptionConfirmed, state, fmt.Sprintf("flow-assumption-%d-confirm", index)),
-				flowChoice("不成立", assumptionRejected, state, fmt.Sprintf("flow-assumption-%d-reject", index)),
+			state, note := assumptionStates[index], assumptionNotes[index]
+			rows = append(rows, core.View{TestID: fmt.Sprintf("flow-assumption-%d", index), Style: core.Style{Gap: 4}, Children: []core.Node{
+				core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignStart, Gap: 8}, Children: []core.Node{
+					core.Text{Content: assumption, Selectable: core.SelectableOn, MaxLines: 4,
+						Style: ui.TypeCaption.Merge(core.Style{FlexGrow: 1, FlexShrink: 1, MinWidth: core.Pt(0)}), StyleFunc: ui.Colored(colors.Text)},
+					flowChoice("确认", assumptionConfirmed, state, fmt.Sprintf("flow-assumption-%d-confirm", index)),
+					flowChoice("不成立", assumptionRejected, state, fmt.Sprintf("flow-assumption-%d-reject", index)),
+				}},
+				ui.Input{TestID: fmt.Sprintf("flow-assumption-%d-note", index), Placeholder: "处置说明（不成立时必填）", Value: note.Get, OnChange: note.Set},
 			}})
 		}
 		editable = append(editable, flowLabel(cx, "假设"), core.View{TestID: "flow-assumptions", Style: core.Style{Gap: 6}, Children: rows})
 	}
 	if len(questions) > 0 {
-		rows := []core.Node{flowHint(cx, "回答会进入后面每一步的提示词。留空的问题按方案里写的执行。")}
+		rows := []core.Node{flowHint(cx, "每个问题都必须回答，或明确标记为「不适用」；留空不能批准。回答会进入后面每一步的提示词。")}
 		for index, question := range questions {
+			status := questionStatuses[index]
 			rows = append(rows, core.View{TestID: fmt.Sprintf("flow-question-%d", index), Style: core.Style{Gap: 4}, Children: []core.Node{
 				core.Text{Content: question, Selectable: core.SelectableOn, MaxLines: 4, Style: ui.TypeCaption, StyleFunc: ui.Colored(colors.Text)},
-				ui.Input{TestID: fmt.Sprintf("flow-answer-%d", index), Placeholder: "你的回答", Value: answers[index].Get, OnChange: answers[index].Set},
+				core.View{Style: core.Style{Direction: core.Row, Gap: 6, AlignItems: core.AlignCenter}, Children: []core.Node{
+					ui.Input{TestID: fmt.Sprintf("flow-answer-%d", index), Placeholder: "你的回答", Value: answers[index].Get, OnChange: func(value string) {
+						answers[index].Set(value)
+						if strings.TrimSpace(value) != "" {
+							status.Set(agentflow.QAAnswered)
+						} else if status.Get() == agentflow.QAAnswered {
+							status.Set(agentflow.QAUnresolved)
+						}
+					}},
+					flowChoice("不适用", agentflow.QANotApplicable, status, fmt.Sprintf("flow-question-%d-na", index)),
+				}},
 			}})
 		}
 		editable = append(editable, flowLabel(cx, "需要你确认"), core.View{TestID: "flow-questions", Style: core.Style{Gap: 8}, Children: rows})
@@ -169,9 +203,9 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 				p.act(cx, message, "已驳回方案", func(done func(string)) { p.props.Flow.Reject(key, text, done) })
 			}},
 	}, ui.Button{Text: "批准并执行", TestID: "flow-approve", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
-		Disabled: func() bool { return p.props.Flow.Approve == nil },
+		Disabled: func() bool { return p.props.Flow.Approve == nil || len(planBlockers()) > 0 },
 		OnPress: func() {
-			if p.props.Flow.Approve == nil {
+			if p.props.Flow.Approve == nil || len(planBlockers()) > 0 {
 				return
 			}
 			p.act(cx, message, "方案已批准", func(done func(string)) { p.props.Flow.Approve(key, plan(), done) })
@@ -182,6 +216,9 @@ func (p flowPlanPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		p.head(cx),
 		flowDecisionCard(cx, record),
 		flowHint(cx, "梳理报告由 CLI 只读生成；工具核对了小节是否齐全、证据指不指得到、梳理期间有没有改文件。方案和验收标准由你定。"),
+	}
+	if blockers := planBlockers(); len(blockers) > 0 {
+		children = append(children, flowNotice(cx, "暂不能批准："+strings.Join(blockers, "；"), ui.ColorsOf(cx).Danger, "flow-plan-blockers"))
 	}
 	children = append(children, readonly...)
 	children = append(children, flowLabel(cx, "工具的校验"))

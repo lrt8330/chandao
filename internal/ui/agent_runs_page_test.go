@@ -35,7 +35,7 @@ func TestAgentRunsPage(t *testing.T) {
 	app.Settle()
 	app.Find("id:agent-runs")
 	app.Find("text:最近的桌面智能体调度记录，共 2 条；点一条查看时间线与回报全文")
-	app.Find("text:已完成 · task-999 · 完全解决")
+	app.Find("text:已收到回报（待验证） · task-999 · 完全解决")
 	app.Find("text:超时 · task-998")
 	// 还没选时右栏是提示，不是详情。
 	app.Find("id:agent-run-detail-empty")
@@ -47,7 +47,7 @@ func TestAgentRunsPage(t *testing.T) {
 	}
 
 	// 点行 → 加载详情 → 时间线、回报全文与建议操作。
-	app.Press("text:已完成 · task-999 · 完全解决")
+	app.Press("text:已收到回报（待验证） · task-999 · 完全解决")
 	app.Settle()
 	app.Find("id:agent-run-detail")
 	app.Find(`text:回报全文

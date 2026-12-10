@@ -357,7 +357,20 @@ func executePrompt(facts ItemFacts, plan Plan, feedback, section string) string 
 	if len(plan.Answers) > 0 {
 		b.WriteString("\n## 我对方案的确认\n\n")
 		for _, qa := range plan.Answers {
-			fmt.Fprintf(&b, "- 问：%s\n  答：%s\n", qa.Question, qa.Answer)
+			answer := strings.TrimSpace(qa.Answer)
+			if qa.Status == QANotApplicable {
+				answer = "不适用"
+			}
+			fmt.Fprintf(&b, "- 问：%s\n  决定：%s\n  答：%s\n", qa.Question, qa.Status, answer)
+		}
+	}
+	if len(plan.Assumptions) > 0 {
+		b.WriteString("\n## 假设处置\n\n")
+		for _, decision := range plan.Assumptions {
+			fmt.Fprintf(&b, "- 假设：%s\n  处置：%s\n", decision.Assumption, decision.Status)
+			if note := strings.TrimSpace(decision.Note); note != "" {
+				fmt.Fprintf(&b, "  说明：%s\n", note)
+			}
 		}
 	}
 	if feedback = strings.TrimSpace(feedback); feedback != "" {

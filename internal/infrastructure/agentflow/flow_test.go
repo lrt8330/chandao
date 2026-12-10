@@ -188,6 +188,14 @@ func approvedPlan() Plan {
 	return Plan{Text: "把 a - b 改成 a + b。", Acceptance: []string{"go test ./... 通过", "Add(1, 2) == 3"}}
 }
 
+func acceptedResults(plan Plan) []AcceptanceResult {
+	results := make([]AcceptanceResult, 0, len(plan.Acceptance))
+	for _, criterion := range plan.Acceptance {
+		results = append(results, AcceptanceResult{Criterion: criterion, Status: AcceptancePassed, Evidence: "测试输出与代码核对"})
+	}
+	return results
+}
+
 func TestStartStopsAtPlanReview(t *testing.T) {
 	repo := newRepo(t)
 	runner := &fakeRunner{}
@@ -695,6 +703,29 @@ func TestApproveRejectsEmptyPlan(t *testing.T) {
 	mustStage(t, record, StagePlanReview)
 }
 
+func TestApproveRejectsUnresolvedBusinessDecisions(t *testing.T) {
+	flow, runner, _, record := investigated(t)
+	record.Report.Sections["需要你确认"] = "- 要不要兼容旧接口？"
+	record.Report.Sections["假设"] = "- 空值只来自旧版本客户端"
+	record.Checks = []Check{{Kind: "question", Text: "有 1 个问题需要你回答"}}
+	if _, err := flow.Approve(context.Background(), record, approvedPlan()); !errors.Is(err, ErrInvalidPlan) || !strings.Contains(err.Error(), "还没有回答") {
+		t.Fatalf("未决业务问题应阻断批准：%v", err)
+	}
+	if len(runner.calls) != 1 || record.Stage != StagePlanReview {
+		t.Fatalf("未决问题不应启动后续步骤：calls=%d stage=%s", len(runner.calls), record.Stage)
+	}
+
+	plan := approvedPlan()
+	plan.Answers = []QA{{Question: "要不要兼容旧接口？", Answer: "保持兼容", Status: QAAnswered}}
+	if _, err := flow.Approve(context.Background(), record, plan); !errors.Is(err, ErrInvalidPlan) || !strings.Contains(err.Error(), "假设") {
+		t.Fatalf("未决假设应阻断批准：%v", err)
+	}
+	plan.Assumptions = []AssumptionDecision{{Assumption: "空值只来自旧版本客户端", Status: AssumptionConfirmed, Note: "已从调用方约束确认"}}
+	if _, err := flow.Approve(context.Background(), record, plan); err != nil {
+		t.Fatalf("完整业务决策应允许批准：%v", err)
+	}
+}
+
 // resultReached 让流程走到结果待确认：基线通过，执行把 calc 改好，整体验证按
 // finalVerify 给的结果。
 func resultReached(t *testing.T, baseline, final fakeRun) (*Flow, *fakeRunner, *fakeVerify, Record) {
@@ -760,9 +791,25 @@ func TestFinalVerifyFailureIsShown(t *testing.T) {
 	if record.Error != "整体验证没有通过" || record.FinalVerify.OK {
 		t.Errorf("整体验证没过要写明：%s %+v", record.Error, record.FinalVerify)
 	}
-	// 验证没过也照样可以接受、重做或放弃：由人判断。
-	if _, err := flow.Accept(record); err != nil {
-		t.Errorf("验证没过也应当允许人接受：%v", err)
+	// 验证没过时只能重做或放弃，不能直接接受。
+	if _, err := flow.Accept(record); !errors.Is(err, ErrResultBlocked) || !strings.Contains(err.Error(), "最终验证未通过") {
+		t.Errorf("验证没过应当阻断接受：%v", err)
+	}
+}
+
+func TestAcceptRequiresPerCriterionEvidence(t *testing.T) {
+	flow, _, _, record := resultReached(t, fakeRun{exitCode: 0, output: "ok\n"}, fakeRun{exitCode: 0, output: "ok\n"})
+	if _, err := flow.AcceptWithResults(record, []AcceptanceResult{{Criterion: record.Plan.Acceptance[0], Status: AcceptancePassed, Evidence: "go test 输出"}}); !errors.Is(err, ErrResultBlocked) || !strings.Contains(err.Error(), "验收记录不完整") {
+		t.Fatalf("缺少验收记录应阻断接受：%v", err)
+	}
+	results := acceptedResults(record.Plan)
+	results[1].Status = AcceptancePartial
+	if _, err := flow.AcceptWithResults(record, results); !errors.Is(err, ErrResultBlocked) || !strings.Contains(err.Error(), "第 2 条") {
+		t.Fatalf("部分通过应阻断接受：%v", err)
+	}
+	accepted, err := flow.AcceptWithResults(record, acceptedResults(record.Plan))
+	if err != nil || accepted.Stage != StageWriteback || len(accepted.AcceptanceResults) != len(record.Plan.Acceptance) {
+		t.Fatalf("完整验收证据应允许接受：stage=%s results=%d err=%v", accepted.Stage, len(accepted.AcceptanceResults), err)
 	}
 }
 
@@ -895,13 +942,16 @@ func TestProtectedPathsAreRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustStage(t, record, StageResultReview)
+	mustStage(t, record, StageExecFailed)
 	if !strings.Contains(runner.prompts[1], "docs/") {
 		t.Error("执行提示词里要写明不允许改动的路径")
 	}
 	last := record.Steps[len(record.Steps)-1]
 	if len(last.Changes) != 2 || len(last.Protected) != 1 || last.Protected[0] != "docs/guide.md" {
 		t.Errorf("碰到不允许的路径要记下来：改动 %+v，越界 %+v", last.Changes, last.Protected)
+	}
+	if _, err := flow.Accept(record); !errors.Is(err, ErrWrongStage) {
+		t.Errorf("保护路径违规后不应进入接受：%v", err)
 	}
 }
 
@@ -919,7 +969,7 @@ func TestPlanCanAddProtectedPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustStage(t, record, StageResultReview)
+	mustStage(t, record, StageExecFailed)
 	if !strings.Contains(runner.prompts[1], "不要改这些路径：README.md") {
 		t.Error("方案里追加的路径要写进执行提示词")
 	}
@@ -989,6 +1039,7 @@ func TestWritebackLedger(t *testing.T) {
 	if _, err := flow.AddWriteback(record, Writeback{Kind: "comment"}); !errors.Is(err, ErrWrongStage) {
 		t.Errorf("没接受就记写回应当拒绝：%v", err)
 	}
+	record.AcceptanceResults = acceptedResults(record.Plan)
 	record, err := flow.Accept(record)
 	if err != nil {
 		t.Fatal(err)
@@ -1020,6 +1071,7 @@ func TestWritebackLedger(t *testing.T) {
 
 func TestWritebackRequiresAuditableResult(t *testing.T) {
 	flow, _, _, record := resultReached(t, fakeRun{exitCode: 0, output: "ok\n"}, fakeRun{exitCode: 0, output: "ok\n"})
+	record.AcceptanceResults = acceptedResults(record.Plan)
 	record, err := flow.Accept(record)
 	if err != nil {
 		t.Fatal(err)
@@ -1255,9 +1307,12 @@ func TestExecuteRecordsCommitViolations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustStage(t, record, StageResultReview)
+	mustStage(t, record, StageExecFailed)
 	last := record.Steps[len(record.Steps)-1]
 	if len(last.Violations) != 1 || !strings.Contains(last.Violations[0], "提交变了") {
 		t.Errorf("提交被改了要记下来：%v", last.Violations)
+	}
+	if !strings.Contains(record.Error, "违反了仓库约束") {
+		t.Errorf("提交违规应阻断执行：%s", record.Error)
 	}
 }

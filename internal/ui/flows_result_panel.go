@@ -18,17 +18,46 @@ type flowResultPanel struct{ flowPanel }
 func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 	message := core.NewSignal(cx, "")
 	feedback := core.NewSignal(cx, "")
-	files := newFlowFiles(cx, p.props, p.current().Key())
-	key := p.current().Key()
+	record := p.current()
+	files := newFlowFiles(cx, p.props, record.Key())
+	key := record.Key()
+	criteria := append([]string(nil), record.Plan.Acceptance...)
+	statuses := make([]*core.Signal[string], len(criteria))
+	evidence := make([]*core.Signal[string], len(criteria))
+	for index, criterion := range criteria {
+		status, proof := agentflow.AcceptanceUnresolved, ""
+		for _, result := range record.AcceptanceResults {
+			if strings.TrimSpace(result.Criterion) == strings.TrimSpace(criterion) {
+				status, proof = result.Status, result.Evidence
+				break
+			}
+		}
+		statuses[index] = core.NewSignal(cx, status)
+		evidence[index] = core.NewSignal(cx, proof)
+	}
+	acceptanceResults := func() []agentflow.AcceptanceResult {
+		results := make([]agentflow.AcceptanceResult, 0, len(criteria))
+		for index, criterion := range criteria {
+			results = append(results, agentflow.AcceptanceResult{Criterion: criterion, Status: statuses[index].Get(), Evidence: strings.TrimSpace(evidence[index].Get())})
+		}
+		return results
+	}
+	acceptBlockers := func() []string {
+		return agentflow.AcceptBlockersWithResults(p.current(), acceptanceResults())
+	}
 
 	body = core.Dynamic(func(cx *core.Scope) core.Node {
 		record := p.current()
 		children := []core.Node{p.head(cx)}
 		children = append(children, flowResultSummary(cx, record)...)
 		children = append(children, flowResultWarnings(cx, record)...)
+		if blockers := acceptBlockers(); len(blockers) > 0 {
+			children = append(children, flowNotice(cx, "接受已阻断："+strings.Join(blockers, "；"), ui.ColorsOf(cx).Danger, "flow-result-blocked"))
+		}
 		children = append(children, flowResultDecisionCard(cx, record))
 		children = append(children, flowOutcome(cx, record)...)
 		children = append(children, flowResultChanges(cx, files, record)...)
+		children = append(children, flowAcceptancePanel(cx, criteria, statuses, evidence)...)
 		children = append(children,
 			flowLabel(cx, "重做时要说的话（可留空）"),
 			flowHint(cx, "要带着意见重做，写在这里，再点底部的「带意见重做」。"),
@@ -40,6 +69,7 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		)
 		return core.View{TestID: "flow-result", Style: core.Style{Gap: 12}, Children: children}
 	})
+	acceptAvailable := p.props.Flow.AcceptWithResults != nil || p.props.Flow.Accept != nil
 	actions = p.actionBar(cx, message, "flow-result-actions", []core.Node{
 		ui.Button{Text: "带意见重做", TestID: "flow-redo", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
 			Disabled: func() bool { return p.props.Flow.Execute == nil },
@@ -54,15 +84,39 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		ui.Button{Text: "放弃这条流程", TestID: "flow-abandon", Variant: ui.ButtonGhost, Style: core.Style{FlexShrink: 0},
 			OnPress: func() { p.abandon(cx, message, func() string { return "" }) }},
 	}, ui.Button{Text: "接受结果", TestID: "flow-accept", Variant: ui.ButtonPrimary, Size: ui.SizeLarge, Style: core.Style{FlexShrink: 0},
-		Disabled: func() bool { return p.props.Flow.Accept == nil },
+		Disabled: func() bool { return !acceptAvailable || len(acceptBlockers()) > 0 },
 		OnPress: func() {
-			if p.props.Flow.Accept == nil {
+			if !acceptAvailable || len(acceptBlockers()) > 0 {
 				return
 			}
-			p.act(cx, message, "已接受结果", func(done func(string)) { p.props.Flow.Accept(key, done) })
+			p.act(cx, message, "已接受结果", func(done func(string)) {
+				if p.props.Flow.AcceptWithResults != nil {
+					p.props.Flow.AcceptWithResults(key, acceptanceResults(), done)
+					return
+				}
+				p.props.Flow.Accept(key, done)
+			})
 		}},
-		"改动已经在你的工作目录里，没有提交。接受后进入写回，写不写回禅道、提交不提交代码都由你决定；放弃不会撤销这些改动，要撤回请用上面的差异反向打补丁。")
+		"逐条确认验收标准并填写证据后，接受结果才会进入写回待定。改动已经在你的工作目录里，没有提交。")
 	return body, actions
+}
+
+func flowAcceptancePanel(cx *core.Scope, criteria []string, statuses []*core.Signal[string], evidence []*core.Signal[string]) []core.Node {
+	children := []core.Node{flowLabel(cx, "验收标准与证据"), flowHint(cx, "每条标准都要明确判定为通过，并写出测试命令、日志、文件或人工核对证据。部分通过或未通过会阻断写回。")}
+	for index, criterion := range criteria {
+		children = append(children, core.View{TestID: fmt.Sprintf("flow-acceptance-%d", index), Style: core.Style{Gap: 4, Padding: core.Symmetric(7, 9), CornerRadius: 7}, StyleFunc: func() core.Style {
+			return core.Style{Background: ui.ColorsOf(cx).Inset()}
+		}, Children: []core.Node{
+			core.Text{Content: fmt.Sprintf("%d. %s", index+1, criterion), Selectable: core.SelectableOn, MaxLines: 3, Style: ui.TypeCaption, StyleFunc: ui.Colored(ui.ColorsOf(cx).Text)},
+			core.View{Style: core.Style{Direction: core.Row, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
+				flowChoice("通过", agentflow.AcceptancePassed, statuses[index], fmt.Sprintf("flow-acceptance-%d-pass", index)),
+				flowChoice("部分通过", agentflow.AcceptancePartial, statuses[index], fmt.Sprintf("flow-acceptance-%d-partial", index)),
+				flowChoice("未通过", agentflow.AcceptanceFailed, statuses[index], fmt.Sprintf("flow-acceptance-%d-fail", index)),
+			}},
+			ui.Input{TestID: fmt.Sprintf("flow-acceptance-%d-evidence", index), Placeholder: "证据：命令/输出/文件:行/人工核对", Value: evidence[index].Get, OnChange: evidence[index].Set},
+		}})
+	}
+	return []core.Node{core.View{TestID: "flow-acceptance", Style: core.Style{Gap: 8}, Children: children}}
 }
 
 func flowResultDecisionCard(cx *core.Scope, record agentflow.Record) core.Node {

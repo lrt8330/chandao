@@ -881,6 +881,12 @@ func (r *workbenchRuntime) acceptFlow(key string, done func(string)) {
 	}}, done)
 }
 
+func (r *workbenchRuntime) acceptFlowWithResults(key string, results []agentflow.AcceptanceResult, done func(string)) {
+	r.actOnFlow(key, "接受结果", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		return flow.AcceptWithResults(record, results)
+	}}, done)
+}
+
 func (r *workbenchRuntime) abandonFlow(key, reason string, done func(string)) {
 	r.actOnFlow(key, "放弃流程", flowAction{run: func(_ context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
 		return flow.Abandon(record, reason)

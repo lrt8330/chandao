@@ -124,6 +124,7 @@ func mountWorkbench(cx *core.Scope) *workbenchRuntime {
 					Reject:             runtime.rejectFlow,
 					Continue:           runtime.continueFlow,
 					Execute:            runtime.executeFlow,
+					AutoRepair:         runtime.autoRepairFlow,
 					Accept:             runtime.acceptFlow,
 					AcceptWithResults:  runtime.acceptFlowWithResults,
 					Abandon:            runtime.abandonFlow,

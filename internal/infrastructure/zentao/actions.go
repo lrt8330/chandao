@@ -240,6 +240,9 @@ func (c *Client) actionPagePath(objectType, action, id string) (string, error) {
 	if c.Edition == EditionEnterprise {
 		return fmt.Sprintf("%s-%s-%s.html", objectType, method, id), nil
 	}
+	if c.usesPrettyStandardRoutes() {
+		return fmt.Sprintf("%s-%s-%s.html", objectType, method, id), nil
+	}
 	return fmt.Sprintf("index.php?m=%s&f=%s&%s=%s", objectType, method, actionIDParam(objectType), id), nil
 }
 

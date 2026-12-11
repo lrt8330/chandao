@@ -267,10 +267,16 @@ func (r *workbenchRuntime) recoverFlow(record agentflow.Record) {
 	if repo, err := gitrepo.Open(record.Repo); err == nil {
 		flow.Repo = repo
 	}
+	lease, leaseErr := r.flowStore().LoadLease(record)
 	_ = flow.CloseLease(record)
 	record = flow.Recover(ctx, record)
+	if leaseErr == nil && lease.StopRequested {
+		record.AutoRecoveryState = agentflow.AutoRecoveryStateFailed
+		record.AutoRecoveryReason = "用户已停止这条流程，等待人工接管"
+		_ = flow.EmitAutoRecoveryState(&record, agentflow.AutoRecoveryStateFailed)
+	}
 	r.flows.put(record)
-	if record.Stage == agentflow.StageExecFailed && record.AutoRecoveryCount < flowAutoRecoveryLimit {
+	if record.Stage == agentflow.StageExecFailed && record.AutoRecoveryState != agentflow.AutoRecoveryStateFailed {
 		r.autoRecoverFlow(record)
 	}
 	r.log.Infof("处理流程收尾 事项=%s 编号=%s 阶段=%s 原因=%s", record.ItemKey, record.ID, record.Stage, record.Error)
@@ -598,6 +604,7 @@ func (r *workbenchRuntime) flowFor(record agentflow.Record, needRepo bool) (*age
 	}
 	if config, projectDir, err := r.flowProjectConfig(record.Project); err == nil {
 		flow.VerifyTimeout = config.VerifyTimeout()
+		flow.Limits.AutoRepair = config.AutoRepairLimitValue()
 		flow.TargetVersion = config.TargetVersion
 		if config.Model != "" {
 			flow.Options.Model = config.Model
@@ -774,8 +781,9 @@ func writeProjectBrief(dir, name, repo, verify, brief string) error {
 // flowAction 是界面上对一条流程能做的一个动作。advance 为 true 表示会调 CLI
 // 或跑验证：要占住唯一的名额，可以被「停止」打断。
 type flowAction struct {
-	advance bool
-	run     func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error)
+	advance    bool
+	autoRepair bool
+	run        func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error)
 }
 
 // actOnFlow 在后台对一条流程做一个动作。done 在界面线程收到给用户看的原因
@@ -824,6 +832,17 @@ func (r *workbenchRuntime) actOnFlow(key, name string, action flowAction, done f
 		if err == nil {
 			var updated agentflow.Record
 			updated, err = action.run(runCtx, flow, record)
+			if err == nil && action.autoRepair {
+				// 自动修复只在失败集合持续减少时继续；Flow 自己负责
+				// 记录每轮证据、上限和停人原因。
+				for updated.Stage == agentflow.StageResultReview && updated.FinalVerify != nil && !updated.FinalVerify.OK {
+					var progressed bool
+					updated, progressed = flow.AutoRepairAfterVerify(runCtx, updated)
+					if !progressed {
+						break
+					}
+				}
+			}
 			if err == nil {
 				// 动作本身通常通过 Flow.emit 回调更新；这里再放一次最终记录，
 				// 保证没有事件的轻量动作也不会只更新磁盘而漏掉界面状态。
@@ -872,6 +891,15 @@ func (r *workbenchRuntime) continueFlow(key string, done func(string)) {
 func (r *workbenchRuntime) executeFlow(key, feedback string, done func(string)) {
 	r.actOnFlow(key, "重试", flowAction{advance: true, run: func(ctx context.Context, flow *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
 		return flow.Execute(ctx, record, feedback)
+	}}, done)
+}
+
+func (r *workbenchRuntime) autoRepairFlow(key string, done func(string)) {
+	r.actOnFlow(key, "自动修复", flowAction{advance: true, autoRepair: true, run: func(_ context.Context, _ *agentflow.Flow, record agentflow.Record) (agentflow.Record, error) {
+		if record.Stage != agentflow.StageResultReview || record.FinalVerify == nil || record.FinalVerify.OK {
+			return record, fmt.Errorf("当前结果没有可自动修复的验证失败")
+		}
+		return record, nil
 	}}, done)
 }
 
@@ -1269,7 +1297,7 @@ func (r *workbenchRuntime) flowLoop(ctx context.Context) {
 func (r *workbenchRuntime) checkInterruptedFlows() {
 	now := time.Now()
 	for _, record := range r.flows.snapshot() {
-		if !record.Stage.Busy() || record.AutoRecoveryCount >= flowAutoRecoveryLimit {
+		if !record.Stage.Busy() {
 			continue
 		}
 		lease, err := r.flowStore().LoadLease(record)
@@ -1287,6 +1315,7 @@ func (r *workbenchRuntime) autoRecoverFlow(record agentflow.Record) {
 		current = flow.Recover(ctx, current)
 		if current.Stage == agentflow.StageBaselineFailed {
 			current.AutoRecoveryState = agentflow.AutoRecoveryStateFailed
+			current.AutoRecoveryReason = "基线验证中断，未知结果必须由人决定"
 			if err := flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateFailed); err != nil {
 				return current, err
 			}
@@ -1297,6 +1326,7 @@ func (r *workbenchRuntime) autoRecoverFlow(record agentflow.Record) {
 		}
 		if current.AutoRecoveryCount >= flowAutoRecoveryLimit {
 			current.AutoRecoveryState = agentflow.AutoRecoveryStateExhausted
+			current.AutoRecoveryReason = fmt.Sprintf("自动恢复已达到上限 %d 次", flowAutoRecoveryLimit)
 			if err := flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateExhausted); err != nil {
 				return current, err
 			}
@@ -1304,6 +1334,7 @@ func (r *workbenchRuntime) autoRecoverFlow(record agentflow.Record) {
 		}
 		current.AutoRecoveryCount++
 		current.AutoRecoveryState = agentflow.AutoRecoveryStateRecovering
+		current.AutoRecoveryReason = "检测到进程异常退出，正在从中断位置继续"
 		if err := flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateRecovering); err != nil {
 			return current, err
 		}
@@ -1315,9 +1346,21 @@ func (r *workbenchRuntime) autoRecoverFlow(record agentflow.Record) {
 			next, err = flow.Execute(ctx, current, "检测到上次进程异常退出，已自动从中断位置继续。")
 		}
 		if err != nil {
-			return next, err
+			current.AutoRecoveryState = agentflow.AutoRecoveryStateFailed
+			current.AutoRecoveryReason = "自动恢复调用失败：" + err.Error()
+			_ = flow.EmitAutoRecoveryState(&current, agentflow.AutoRecoveryStateFailed)
+			return current, err
+		}
+		if next.Stage == agentflow.StageExecFailed {
+			next.AutoRecoveryState = agentflow.AutoRecoveryStateFailed
+			next.AutoRecoveryReason = "自动恢复后流程仍然失败，等待人工接管"
+			if emitErr := flow.EmitAutoRecoveryState(&next, agentflow.AutoRecoveryStateFailed); emitErr != nil {
+				return next, emitErr
+			}
+			return next, nil
 		}
 		next.AutoRecoveryState = agentflow.AutoRecoveryStateRecovered
+		next.AutoRecoveryReason = fmt.Sprintf("自动恢复第 %d 次完成", next.AutoRecoveryCount)
 		if emitErr := flow.EmitAutoRecoveryState(&next, agentflow.AutoRecoveryStateRecovered); emitErr != nil {
 			return next, emitErr
 		}

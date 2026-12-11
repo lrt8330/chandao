@@ -1465,7 +1465,7 @@ func detailLink(row *html.Node, objectType, pageURL string) (*html.Node, string,
 func parsePageURL(pageURL string) (*url.URL, error) {
 	base, err := url.Parse(strings.TrimSpace(pageURL))
 	if err != nil || base.Scheme == "" || base.Host == "" || base.User != nil ||
-		(base.Scheme != "http" && base.Scheme != "https") || !hasBizPrefix(base.Path) {
+		(base.Scheme != "http" && base.Scheme != "https") || !hasZenTaoPrefix(base.Path) {
 		return nil, fmt.Errorf("%w: invalid page URL", ErrInvalidDetailURL)
 	}
 	return base, nil
@@ -1482,8 +1482,8 @@ func validateDetailURL(href, objectType, pageURL string) (string, string, error)
 	}
 	resolved := base.ResolveReference(reference)
 	if resolved.User != nil || (resolved.Scheme != "http" && resolved.Scheme != "https") ||
-		!sameOrigin(resolved, base) || !hasBizPrefix(resolved.Path) || resolved.Fragment != "" {
-		return "", "", fmt.Errorf("%w: link is not a same-origin %s URL under /biz", ErrInvalidDetailURL, objectType)
+		!sameOrigin(resolved, base) || !hasZenTaoPrefix(resolved.Path) || resolved.Fragment != "" {
+		return "", "", fmt.Errorf("%w: link is not a same-origin %s URL under the configured禅道 path", ErrInvalidDetailURL, objectType)
 	}
 
 	filename := path.Base(resolved.Path)
@@ -1532,6 +1532,10 @@ func effectivePort(parsed *url.URL) string {
 	default:
 		return ""
 	}
+}
+
+func hasZenTaoPrefix(urlPath string) bool {
+	return hasBizPrefix(urlPath) || urlPath == "/zentao" || strings.HasPrefix(urlPath, "/zentao/")
 }
 
 func hasBizPrefix(urlPath string) bool {

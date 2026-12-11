@@ -28,6 +28,10 @@ const (
 	DefaultVerifyTimeout = 20 * time.Minute
 	// MaxVerifyTimeout 是一次验证命令允许设置的最长用时。
 	MaxVerifyTimeout = 12 * time.Hour
+	// DefaultAutoRepairLimit 是验证失败后默认允许的自动修复轮数。
+	DefaultAutoRepairLimit = 2
+	// MaxAutoRepairLimit 防止项目配置把自动修复变成无界循环。
+	MaxAutoRepairLimit = 5
 )
 
 var (
@@ -48,6 +52,8 @@ type Config struct {
 	Verify string `json:"verify"`
 	// VerifyTimeoutMinutes 限制一次验证的用时；不填或超出范围用默认值。
 	VerifyTimeoutMinutes int `json:"verifyTimeoutMinutes"`
+	// AutoRepairLimit 限制一次流程在验证失败后自动修复的轮数；不填使用默认值。
+	AutoRepairLimit int `json:"autoRepairLimit"`
 	// ProtectedPaths 是不允许改动的路径前缀（相对仓库根，斜杠分隔）。
 	ProtectedPaths []string `json:"protectedPaths"`
 	// Model、ReviewModel 覆盖设置里的执行模型与审核模型。
@@ -95,6 +101,13 @@ func (c Config) VerifyTimeout() time.Duration {
 		return DefaultVerifyTimeout
 	}
 	return min(time.Duration(c.VerifyTimeoutMinutes)*time.Minute, MaxVerifyTimeout)
+}
+
+func (c Config) AutoRepairLimitValue() int {
+	if c.AutoRepairLimit <= 0 {
+		return DefaultAutoRepairLimit
+	}
+	return min(c.AutoRepairLimit, MaxAutoRepairLimit)
 }
 
 func normalizePaths(paths []string) []string {

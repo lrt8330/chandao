@@ -135,6 +135,15 @@ func New(baseURL, account, password string) (*Client, error) {
 	}, nil
 }
 
+func (c *Client) webRoot() string {
+	parsed, err := url.Parse(c.BaseURL)
+	if err != nil || strings.TrimSpace(parsed.Path) == "" || parsed.Path == "/" {
+		return defaultReferer
+	}
+	path := "/" + strings.Trim(parsed.Path, "/") + "/"
+	return path
+}
+
 // Login obtains a fresh challenge and submits Zentao's login form. Newer
 // versions return JSON from user-login.html; older versions require the legacy
 // AJAX endpoint, which is tried only when the primary response is not JSON.
@@ -149,8 +158,8 @@ func (c *Client) Login(ctx context.Context) error {
 	form := url.Values{
 		"account":          {c.Account},
 		"password":         {passwordHash(c.Password, challenge)},
-		"passwordStrength": {"0"},
-		"referer":          {defaultReferer},
+		"passwordStrength": {strconv.Itoa(passwordStrength(c.Password))},
+		"referer":          {c.webRoot()},
 		"verifyRand":       {challenge},
 		"keepLogin":        {"0"},
 		"captcha":          {""},
@@ -197,10 +206,10 @@ func (c *Client) DetectEdition(ctx context.Context) error {
 			style: style,
 		})
 	}
-	candidates = append(candidates, assignedPathCandidate{
-		path:  c.assignedPagePathForEdition(EditionStandard, "task", "id_desc", 1, defaultRecPerPage),
-		style: -1,
-	})
+	if c.usesPrettyStandardRoutes() {
+		candidates = append(candidates, assignedPathCandidate{path: "my-task-assignedTo.html", style: -1})
+	}
+	candidates = append(candidates, assignedPathCandidate{path: c.assignedPagePathForEdition(EditionStandard, "task", "id_desc", 1, defaultRecPerPage), style: -1})
 	var dumped []string
 	for index, candidate := range candidates {
 		body, err := c.request(ctx, http.MethodGet, candidate.path, nil, "")
@@ -507,14 +516,14 @@ func (c *Client) preferMyWorkBarePage(kind domain.ItemType) {
 	c.styleMu.Unlock()
 }
 
-// Download 校验 rawURL 仍是当前实例同源 /biz 路径后，带会话 Cookie 下载
+// Download 校验 rawURL 仍是当前实例同源禅道路径后，带会话 Cookie 下载
 // 内容（附件）。超过 maxBytes 视为过大直接报错。
 func (c *Client) Download(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || parsed.Path == "" {
 		return nil, fmt.Errorf("invalid attachment url")
 	}
-	if !sameOrigin(parsed, mustURL(c.BaseURL)) || !hasBizPrefix(parsed.Path) {
+	if !sameOrigin(parsed, mustURL(c.BaseURL)) || !hasZenTaoPrefix(parsed.Path) {
 		return nil, fmt.Errorf("attachment url is not same-origin: %s", sanitizedURL(rawURL))
 	}
 	if maxBytes <= 0 {
@@ -654,9 +663,27 @@ func (c *Client) cachedRecTotal(objectType string) int {
 
 func (c *Client) assignedPagePathOrdered(objectType, orderBy string, pageID, recPerPage int) string {
 	if c.Edition != EditionEnterprise {
+		if c.usesPrettyStandardRoutes() {
+			return c.standardAssignedPagePath(objectType, orderBy, pageID, recPerPage)
+		}
 		return c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)
 	}
 	return c.assignedPagePathStyled(c.preferredPathStyle(objectType), objectType, orderBy, pageID, recPerPage)
+}
+
+func (c *Client) usesPrettyStandardRoutes() bool {
+	parsed, err := url.Parse(c.BaseURL)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(strings.Trim(parsed.Path, "/"), "zentao")
+}
+
+func (c *Client) standardAssignedPagePath(objectType, orderBy string, pageID, recPerPage int) string {
+	if pageID == 1 && orderBy == "id_desc" {
+		return fmt.Sprintf("my-%s-assignedTo.html", objectType)
+	}
+	return fmt.Sprintf("my-%s-assignedTo-%s-0-%d-%d.html", objectType, orderBy, recPerPage, pageID)
 }
 
 func (c *Client) assignedPagePath(objectType string, pageID, recPerPage int) string {
@@ -757,10 +784,13 @@ func (c *Client) myListViewCandidates(view domain.MyListView, pageID, recPerPage
 	return candidates
 }
 
-// assignedPageCandidates 按尝试顺序返回列表页路径：普通版只有 query 形态；
-// 企业版先试上次成功的那种写法，再试另一种。
+// assignedPageCandidates 按尝试顺序返回列表页路径：普通版优先使用禅道 22.7
+// 实际可用的简洁伪静态首页，再回退 query 形态；企业版先试上次成功的写法。
 func (c *Client) assignedPageCandidates(objectType, orderBy string, pageID, recPerPage int) []assignedPathCandidate {
 	if c.Edition != EditionEnterprise {
+		if c.usesPrettyStandardRoutes() {
+			return []assignedPathCandidate{{path: c.standardAssignedPagePath(objectType, orderBy, pageID, recPerPage)}, {path: c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)}}
+		}
 		return []assignedPathCandidate{{path: c.assignedPagePathForEdition(c.Edition, objectType, orderBy, pageID, recPerPage)}}
 	}
 	preferred := c.preferredPathStyle(objectType)
@@ -885,6 +915,36 @@ func passwordHash(password, challenge string) string {
 	inner := md5.Sum([]byte(password))
 	outer := md5.Sum([]byte(hex.EncodeToString(inner[:]) + challenge))
 	return hex.EncodeToString(outer[:])
+}
+
+// passwordStrength follows禅道 22.7 的登录页规则：包含数字、大小写字母且
+// 长度至少 10 时返回 2；长度至少 6 且包含数字和大小写字母时返回 1。
+func passwordStrength(password string) int {
+	if len(password) == 0 {
+		return 0
+	}
+	var complexity int
+	for _, r := range password {
+		switch {
+		case r >= '0' && r <= '9':
+			complexity |= 1
+		case r >= 'A' && r <= 'Z':
+			complexity |= 2
+		case r >= 'a' && r <= 'z':
+			complexity |= 4
+		default:
+			complexity |= 8
+		}
+	}
+	if complexity == 7 || complexity == 15 {
+		if len([]rune(password)) >= 10 {
+			return 2
+		}
+		if len([]rune(password)) >= 6 {
+			return 1
+		}
+	}
+	return 0
 }
 
 func (c *Client) request(ctx context.Context, method, path string, form url.Values, contentType string) ([]byte, error) {

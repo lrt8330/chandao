@@ -243,6 +243,7 @@ func TestFlowsPageShowsStageRailAndRecoveryState(t *testing.T) {
 	record := flowRecord(agentflow.StageExecuting, func(record *agentflow.Record) {
 		record.AutoRecoveryCount = 1
 		record.AutoRecoveryState = agentflow.AutoRecoveryStateRecovered
+		record.AutoRecoveryReason = "自动恢复第 1 次完成"
 		record.Pending = &agentflow.Step{Seq: 2, Name: "execute", Label: "执行", StartedAt: time.Now()}
 	})
 	app := startFlowDetail(t, false, FlowHandlers{}, record)
@@ -250,7 +251,7 @@ func TestFlowsPageShowsStageRailAndRecoveryState(t *testing.T) {
 	app.Find("id:flow-stage-0")
 	app.Find("id:flow-stage-5")
 	app.Find("id:flow-auto-recovery")
-	app.Find("text:已自动恢复 1 次")
+	app.Find("text:自动恢复第 1 次已完成：自动恢复第 1 次完成")
 }
 
 // 首屏的状态指标与队列排序把人工决策优先呈现，刷新时同一优先级仍按最近活动排序。

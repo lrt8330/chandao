@@ -125,6 +125,8 @@ type FlowHandlers struct {
 	Continue func(key string, done func(errorMessage string))
 	// Execute 重试失败的那一步，或带着意见重做。
 	Execute func(key, feedback string, done func(errorMessage string))
+	// AutoRepair 基于验证失败证据有限次数地自动修复，未取得进展时停下来等人。
+	AutoRepair func(key string, done func(errorMessage string))
 	// Accept 是兼容旧调用方的结果接受回调；新界面优先使用 AcceptWithResults。
 	Accept func(key string, done func(errorMessage string))
 	// AcceptWithResults 接收人对每条验收标准的判定与证据后进入写回待定。

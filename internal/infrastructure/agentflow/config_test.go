@@ -74,6 +74,12 @@ func TestVerifyTimeoutBounds(t *testing.T) {
 	if got := (Config{VerifyTimeoutMinutes: 9999}).VerifyTimeout(); got != MaxVerifyTimeout {
 		t.Errorf("超出范围用上限，实际 %s", got)
 	}
+	if got := (Config{}).AutoRepairLimitValue(); got != DefaultAutoRepairLimit {
+		t.Errorf("自动修复不填时用默认值，实际 %d", got)
+	}
+	if got := (Config{AutoRepairLimit: 999}).AutoRepairLimitValue(); got != MaxAutoRepairLimit {
+		t.Errorf("自动修复上限应被截断，实际 %d", got)
+	}
 }
 
 func TestPlanNormalizeAndValidate(t *testing.T) {

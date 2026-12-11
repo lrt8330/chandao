@@ -797,6 +797,29 @@ func TestFinalVerifyFailureIsShown(t *testing.T) {
 	}
 }
 
+func TestAutoRepairStopsWhenFailureSetDoesNotProgress(t *testing.T) {
+	flow, runner, verify, record := resultReached(t, fakeRun{exitCode: 0, output: "ok\n"}, fakeRun{exitCode: 1, output: "--- FAIL: TestAlpha (0.01s)\n"})
+	verify.results = []fakeRun{{exitCode: 0, output: "ok\n"}, {exitCode: 1, output: "--- FAIL: TestAlpha (0.01s)\n"}, {exitCode: 1, output: "--- FAIL: TestAlpha (0.02s)\n"}}
+	runner.respond = fixCalc
+	record, progressed := flow.AutoRepairAfterVerify(context.Background(), record)
+	if progressed || record.AutoRepairState != AutoRepairStateBlocked || !strings.Contains(record.AutoRepairReason, "没有减少") {
+		t.Fatalf("no-progress repair = progressed=%v state=%s reason=%s", progressed, record.AutoRepairState, record.AutoRepairReason)
+	}
+	if len(record.AutoRepairHistory) != 1 || !record.AutoRepairHistory[0].Progress.Comparable || record.AutoRepairHistory[0].Progress.Reduction != 0 {
+		t.Fatalf("no-progress history = %#v", record.AutoRepairHistory)
+	}
+}
+
+func TestAutoRepairContinuesWhenFailureSetShrinks(t *testing.T) {
+	flow, runner, verify, record := resultReached(t, fakeRun{exitCode: 0, output: "ok\n"}, fakeRun{exitCode: 1, output: "--- FAIL: TestAlpha (0.01s)\n--- FAIL: TestBeta (0.01s)\n"})
+	verify.results = []fakeRun{{exitCode: 0, output: "ok\n"}, {exitCode: 1, output: "--- FAIL: TestAlpha (0.01s)\n--- FAIL: TestBeta (0.01s)\n"}, {exitCode: 1, output: "--- FAIL: TestBeta (0.02s)\n"}}
+	runner.respond = fixCalc
+	record, progressed := flow.AutoRepairAfterVerify(context.Background(), record)
+	if !progressed || record.AutoRepairState != AutoRepairStateRecovered || record.AutoRepairHistory[0].Progress.Reduction != 1 {
+		t.Fatalf("progressing repair = progressed=%v state=%s history=%#v", progressed, record.AutoRepairState, record.AutoRepairHistory)
+	}
+}
+
 func TestAcceptRequiresPerCriterionEvidence(t *testing.T) {
 	flow, _, _, record := resultReached(t, fakeRun{exitCode: 0, output: "ok\n"}, fakeRun{exitCode: 0, output: "ok\n"})
 	if _, err := flow.AcceptWithResults(record, []AcceptanceResult{{Criterion: record.Plan.Acceptance[0], Status: AcceptancePassed, Evidence: "go test 输出"}}); !errors.Is(err, ErrResultBlocked) || !strings.Contains(err.Error(), "验收记录不完整") {

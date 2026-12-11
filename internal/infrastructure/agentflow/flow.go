@@ -364,10 +364,12 @@ type RunResult struct {
 	Output    string `json:"output"`
 	Truncated bool   `json:"truncated,omitempty"`
 	// Err 是超时或没能启动时的说明。
-	Err             string    `json:"err,omitempty"`
-	DurationSeconds int       `json:"durationSeconds"`
-	At              time.Time `json:"at"`
-	File            string    `json:"file"`
+	Err             string          `json:"err,omitempty"`
+	Failure         FailureEvidence `json:"failure,omitempty"`
+	FailureFile     string          `json:"failureFile,omitempty"`
+	DurationSeconds int             `json:"durationSeconds"`
+	At              time.Time       `json:"at"`
+	File            string          `json:"file"`
 }
 
 // Step 是一次 CLI 调用（梳理、执行、重试、重做）的记录。
@@ -414,6 +416,27 @@ type Writeback struct {
 }
 
 // Record 是一条流程的完整记录，落在记录目录的 flow.json 里。
+type AutoRepairAttempt struct {
+	Number     int             `json:"number"`
+	Trigger    string          `json:"trigger"`
+	Before     FailureEvidence `json:"before"`
+	After      FailureEvidence `json:"after"`
+	Progress   FailureProgress `json:"progress"`
+	StepSeq    int             `json:"stepSeq,omitempty"`
+	Status     string          `json:"status"`
+	Reason     string          `json:"reason,omitempty"`
+	StartedAt  time.Time       `json:"startedAt"`
+	FinishedAt time.Time       `json:"finishedAt"`
+}
+
+const (
+	AutoRepairStateNone      = "none"
+	AutoRepairStateRepairing = "repairing"
+	AutoRepairStateRecovered = "recovered"
+	AutoRepairStateBlocked   = "blocked"
+	AutoRepairStateExhausted = "exhausted"
+)
+
 type Record struct {
 	TargetVersion      string   `json:"targetVersion,omitempty"`
 	KnowledgeDraftIDs  []string `json:"knowledgeDraftIds,omitempty"`
@@ -462,13 +485,18 @@ type Record struct {
 	FinalVerify       *RunResult         `json:"finalVerify,omitempty"`
 
 	// Attempts 是执行的次数，Retries 是其中重试的次数，Redos 是其中重做的次数。
-	Attempts          int         `json:"attempts"`
-	Retries           int         `json:"retries,omitempty"`
-	Redos             int         `json:"redos,omitempty"`
-	AutoRecoveryCount int         `json:"autoRecoveryCount,omitempty"`
-	AutoRecoveryState string      `json:"autoRecoveryState,omitempty"`
-	Steps             []Step      `json:"steps,omitempty"`
-	Writeback         []Writeback `json:"writeback,omitempty"`
+	Attempts           int                 `json:"attempts"`
+	Retries            int                 `json:"retries,omitempty"`
+	Redos              int                 `json:"redos,omitempty"`
+	AutoRecoveryCount  int                 `json:"autoRecoveryCount,omitempty"`
+	AutoRecoveryState  string              `json:"autoRecoveryState,omitempty"`
+	AutoRecoveryReason string              `json:"autoRecoveryReason,omitempty"`
+	AutoRepairCount    int                 `json:"autoRepairCount,omitempty"`
+	AutoRepairState    string              `json:"autoRepairState,omitempty"`
+	AutoRepairReason   string              `json:"autoRepairReason,omitempty"`
+	AutoRepairHistory  []AutoRepairAttempt `json:"autoRepairHistory,omitempty"`
+	Steps              []Step              `json:"steps,omitempty"`
+	Writeback          []Writeback         `json:"writeback,omitempty"`
 
 	CreatedAt time.Time `json:"createdAt"`
 	UpdatedAt time.Time `json:"updatedAt"`
@@ -518,10 +546,13 @@ type Limits struct {
 	Reinvestigate int
 	Retry         int
 	Redo          int
+	AutoRepair    int
 }
 
-// DefaultLimits 是默认的次数上限：重查 3、重试 3、重做 2。
-func DefaultLimits() Limits { return Limits{Reinvestigate: 3, Retry: 3, Redo: 2} }
+// DefaultLimits 是默认的次数上限：重查 3、重试 3、重做 2、自动修复 2。
+func DefaultLimits() Limits {
+	return Limits{Reinvestigate: 3, Retry: 3, Redo: 2, AutoRepair: DefaultAutoRepairLimit}
+}
 
 // ItemFacts 是提示词里不靠模型去找的事实。
 type ItemFacts struct {
@@ -719,6 +750,9 @@ func (f *Flow) limits() Limits {
 	}
 	if limits.Redo <= 0 {
 		limits.Redo = DefaultLimits().Redo
+	}
+	if limits.AutoRepair <= 0 {
+		limits.AutoRepair = DefaultLimits().AutoRepair
 	}
 	return limits
 }
@@ -1249,7 +1283,11 @@ func (f *Flow) reverify(ctx context.Context, record Record) Record {
 	if err := f.emit(&record, "tool", "verify_start", record.VerifyCommand); err != nil {
 		return f.fail(record, FailedAtVerify, "保存验证开始事件失败："+err.Error())
 	}
-	final := f.verify(ctx, record, "final")
+	name := "final"
+	if record.FinalVerify != nil {
+		name = fmt.Sprintf("final-%02d", len(record.AutoRepairHistory)+1)
+	}
+	final := f.verify(ctx, record, name)
 	record.FinalVerify = &final
 	record.Stage = StageResultReview
 	if !final.OK {
@@ -1259,6 +1297,84 @@ func (f *Flow) reverify(ctx context.Context, record Record) Record {
 		record.Error = "保存验证结果事件失败：" + err.Error()
 	}
 	return record
+}
+
+// AutoRepairAfterVerify 判断当前最终验证失败是否具备有限自动修复条件。
+// 它只允许明确的代码失败，并要求失败集合相对上一轮确实减少；环境、混合、
+// 未知失败和重复失败都停在结果待确认，交给人决定。
+func (f *Flow) AutoRepairAfterVerify(ctx context.Context, record Record) (Record, bool) {
+	if record.Stage != StageResultReview || record.FinalVerify == nil || record.FinalVerify.OK {
+		return record, false
+	}
+	if record.AutoRepairCount >= f.limits().AutoRepair {
+		record.AutoRepairState = AutoRepairStateExhausted
+		record.AutoRepairReason = fmt.Sprintf("自动修复已达到上限 %d 次", f.limits().AutoRepair)
+		_ = f.emit(&record, "tool", "auto_repair_exhausted", record.AutoRepairReason)
+		return record, false
+	}
+	current := record.FinalVerify.Failure
+	if current.Class != FailureCode || len(current.Keys) == 0 {
+		record.AutoRepairState = AutoRepairStateBlocked
+		record.AutoRepairReason = "验证失败不可归类为稳定的代码失败，停止自动修复"
+		_ = f.emit(&record, "tool", "auto_repair_blocked", record.AutoRepairReason)
+		return record, false
+	}
+	if len(record.AutoRepairHistory) > 0 {
+		last := record.AutoRepairHistory[len(record.AutoRepairHistory)-1]
+		if last.After.Fingerprint == current.Fingerprint {
+			record.AutoRepairState = AutoRepairStateBlocked
+			record.AutoRepairReason = "失败集合与上一轮相同，自动修复没有进展"
+			_ = f.emit(&record, "tool", "auto_repair_blocked", record.AutoRepairReason)
+			return record, false
+		}
+	}
+	before := *record.FinalVerify
+	record.AutoRepairCount++
+	record.AutoRepairState = AutoRepairStateRepairing
+	record.AutoRepairReason = fmt.Sprintf("第 %d 次自动修复：失败项 %d 个", record.AutoRepairCount, len(current.Keys))
+	attempt := AutoRepairAttempt{Number: record.AutoRepairCount, Trigger: "final_verify", Before: current, Status: AutoRepairStateRepairing, StartedAt: f.now()}
+	record.AutoRepairHistory = append(record.AutoRepairHistory, attempt)
+	if err := f.emit(&record, "tool", "auto_repair_start", record.AutoRepairReason); err != nil {
+		return record, false
+	}
+	feedback := "上一轮最终验证失败。请只修复代码问题，不要猜测业务规则；先阅读验证失败摘要，再做最小改动。\n失败摘要：" + current.Summary
+	next := f.execute(ctx, record, "自动修复", feedback)
+	if next.Stage != StageResultReview || next.FinalVerify == nil {
+		return next, false
+	}
+	after := next.FinalVerify.Failure
+	progress := CompareFailureEvidence(before.Command, before, *next.FinalVerify)
+	index := len(next.AutoRepairHistory) - 1
+	if index >= 0 {
+		next.AutoRepairHistory[index].After = after
+		next.AutoRepairHistory[index].Progress = progress
+		next.AutoRepairHistory[index].StepSeq = len(next.Steps)
+		next.AutoRepairHistory[index].FinishedAt = f.now()
+	}
+	if next.FinalVerify.OK {
+		next.AutoRepairState = AutoRepairStateRecovered
+		next.AutoRepairReason = "自动修复后验证通过"
+		if index >= 0 {
+			next.AutoRepairHistory[index].Status = AutoRepairStateRecovered
+		}
+		_ = f.emit(&next, "tool", "auto_repair_done", next.AutoRepairReason)
+		return next, false
+	}
+	if progress.Comparable && progress.Reduction > 0 {
+		next.AutoRepairState = AutoRepairStateRecovered
+		next.AutoRepairReason = fmt.Sprintf("失败项减少 %d 个，等待确认是否继续", progress.Reduction)
+		if index >= 0 {
+			next.AutoRepairHistory[index].Status = AutoRepairStateRecovered
+		}
+	} else {
+		next.AutoRepairState = AutoRepairStateBlocked
+		next.AutoRepairReason = "自动修复后失败集合没有减少，已停止并等待人工接管"
+		if index >= 0 {
+			next.AutoRepairHistory[index].Status = AutoRepairStateBlocked
+		}
+	}
+	_ = f.emit(&next, "tool", "auto_repair_done", next.AutoRepairReason)
+	return next, progress.Comparable && progress.Reduction > 0
 }
 
 func (f *Flow) verify(ctx context.Context, record Record, name string) RunResult {
@@ -1277,7 +1393,10 @@ func (f *Flow) verify(ctx context.Context, record Record, name string) RunResult
 		result.Err = err.Error()
 	}
 	result.OK = err == nil && result.ExitCode == 0
-	result.Command, result.File, result.At = f.VerifyCommand, "verify/"+name+".txt", f.now()
+	result.Command, result.At = f.VerifyCommand, f.now()
+	result.Failure = AnalyzeVerification(result.Command, result.Output, result.Err, result.ExitCode)
+	result.File = "verify/" + name + ".txt"
+	result.FailureFile = "verify/" + name + ".failures.json"
 	if result.Output != "" {
 		if writeErr := f.Store.Write(record, result.File, []byte(result.Output)); writeErr != nil {
 			result.OK = false
@@ -1287,6 +1406,11 @@ func (f *Flow) verify(ctx context.Context, record Record, name string) RunResult
 			} else {
 				result.Err += "；" + writeMessage
 			}
+		}
+	}
+	if failureData, marshalErr := json.MarshalIndent(result.Failure, "", "  "); marshalErr == nil {
+		if writeErr := f.Store.Write(record, result.FailureFile, failureData); writeErr != nil && result.Err == "" {
+			result.Err = "保存验证失败摘要失败：" + writeErr.Error()
 		}
 	}
 	if kept, truncated := tail(result.Output, maxOutputInRecord); truncated {

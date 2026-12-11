@@ -207,7 +207,7 @@ func TestDetectEdition(t *testing.T) {
 		{name: "homepage shell is not a task page", enterpriseBody: enterpriseHomepageShell, standardBody: enterpriseHomepageShell, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
 		{name: "login pages are rejected", enterpriseBody: string(loginPage), standardBody: string(loginPage), wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
 		{name: "malformed pages are rejected", enterpriseBody: `<div zui-create-dtable="not json"></div>`, standardBody: `<html>sensitive-response-marker</html>`, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
-		{name: "HTTP failures are rejected", enterpriseStatus: http.StatusInternalServerError, standardStatus: http.StatusNotFound, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
+		{name: "HTTP failures are rejected", enterpriseBody: enterpriseHomepageShell, enterpriseStatus: http.StatusInternalServerError, standardStatus: http.StatusNotFound, wantRequests: []string{enterprisePath, enterpriseAltPath, standardPath}, wantErr: ErrEditionDetectionFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -392,6 +392,41 @@ func TestLoginSubmitsVerifiedProtocol(t *testing.T) {
 	}
 	if got := legacyLoginRequests.Load(); got != 0 {
 		t.Errorf("legacy login requests = %d, want 0", got)
+	}
+}
+
+func TestLoginUsesBaseURLRefererForStandardInstall(t *testing.T) {
+	const password = "test-password"
+	const challenge = "123456"
+	wantPassword := md5Hex(md5Hex(password) + challenge)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/zentao/user-refreshRandom.html":
+			fmt.Fprint(w, challenge)
+		case r.URL.Path == "/zentao/user-login.html":
+			if err := r.ParseForm(); err != nil {
+				t.Errorf("ParseForm: %v", err)
+			}
+			if got := r.PostForm.Get("referer"); got != "/zentao/" {
+				t.Errorf("referer = %q, want /zentao/", got)
+			}
+			if got := r.PostForm.Get("password"); got != wantPassword {
+				t.Errorf("password hash = %q, want %q", got, wantPassword)
+			}
+			http.SetCookie(w, &http.Cookie{Name: "zentaosid", Value: "test-session", Path: "/zentao/"})
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"result":"success","locate":"/zentao/"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := New(server.URL+"/zentao/", "alice", password)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Login(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -733,6 +768,9 @@ func TestAssignedPageRejectsLoginContent(t *testing.T) {
 }
 
 func isAssignedRequest(r *http.Request, method string) bool {
+	if r.URL.Path == "/biz/my-"+method+"-assignedTo.html" || strings.HasPrefix(r.URL.Path, "/biz/my-"+method+"-assignedTo-") {
+		return true
+	}
 	return r.URL.Path == "/biz/index.php" &&
 		r.URL.Query().Get("m") == "my" &&
 		r.URL.Query().Get("f") == method &&

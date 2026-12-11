@@ -782,12 +782,21 @@ func flowRecoveryStatus(record agentflow.Record) string {
 	}
 	switch record.AutoRecoveryState {
 	case agentflow.AutoRecoveryStateRecovering:
+		if record.AutoRecoveryReason != "" {
+			return fmt.Sprintf("自动恢复第 %d 次：%s", record.AutoRecoveryCount, record.AutoRecoveryReason)
+		}
 		return fmt.Sprintf("检测到上次进程中断，正在自动恢复（第 %d 次）", record.AutoRecoveryCount)
 	case agentflow.AutoRecoveryStateRecovered:
+		if record.AutoRecoveryReason != "" {
+			return fmt.Sprintf("自动恢复第 %d 次已完成：%s", record.AutoRecoveryCount, record.AutoRecoveryReason)
+		}
 		return fmt.Sprintf("已自动恢复 %d 次；如果再次中断，将停下来等你处理", record.AutoRecoveryCount)
 	case agentflow.AutoRecoveryStateExhausted:
-		return "自动恢复次数已用完，请检查工作目录和执行记录后手动重试"
+		return fmt.Sprintf("自动恢复已停止（第 %d 次）：%s；请人工接管", record.AutoRecoveryCount, record.AutoRecoveryReason)
 	case agentflow.AutoRecoveryStateFailed:
+		if record.AutoRecoveryReason != "" {
+			return "自动恢复已停止：" + record.AutoRecoveryReason + "；请人工接管"
+		}
 		return "基线验证曾中断，已停下等待人工确认，工具不会替你跳过基线"
 	}
 	return ""

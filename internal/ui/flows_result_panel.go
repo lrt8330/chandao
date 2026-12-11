@@ -54,6 +54,9 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		if blockers := acceptBlockers(); len(blockers) > 0 {
 			children = append(children, flowNotice(cx, "接受已阻断："+strings.Join(blockers, "；"), ui.ColorsOf(cx).Danger, "flow-result-blocked"))
 		}
+		if record.AutoRepairReason != "" {
+			children = append(children, flowNotice(cx, "自动修复："+record.AutoRepairReason, ui.ColorsOf(cx).Accent, "flow-auto-repair-status"))
+		}
 		children = append(children, flowResultDecisionCard(cx, record))
 		children = append(children, flowOutcome(cx, record)...)
 		children = append(children, flowResultChanges(cx, files, record)...)
@@ -64,13 +67,23 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 			ui.Input{TestID: "flow-redo-feedback", Placeholder: "哪里没做对、还差什么", Value: feedback.Get, OnChange: feedback.Set},
 			flowLabel(cx, "验证输出"),
 			files.node(cx, "verify/baseline.txt", "改动之前的验证（基线）"),
-			files.node(cx, "verify/final.txt", "改动之后的验证"),
+			files.node(cx, finalVerifyFile(record), "改动之后的验证"),
 			flowStepsSection(cx, files, record),
 		)
 		return core.View{TestID: "flow-result", Style: core.Style{Gap: 12}, Children: children}
 	})
 	acceptAvailable := p.props.Flow.AcceptWithResults != nil || p.props.Flow.Accept != nil
 	actions = p.actionBar(cx, message, "flow-result-actions", []core.Node{
+		ui.Button{Text: "自动修复失败", TestID: "flow-auto-repair", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
+			Disabled: func() bool {
+				record := p.current()
+				return p.props.Flow.AutoRepair == nil || record.FinalVerify == nil || record.FinalVerify.OK || record.AutoRepairState == agentflow.AutoRepairStateBlocked || record.AutoRepairState == agentflow.AutoRepairStateExhausted || record.AutoRepairState == agentflow.AutoRepairStateRepairing
+			},
+			OnPress: func() {
+				if p.props.Flow.AutoRepair != nil {
+					p.act(cx, message, "已开始自动修复", func(done func(string)) { p.props.Flow.AutoRepair(key, done) })
+				}
+			}},
 		ui.Button{Text: "带意见重做", TestID: "flow-redo", Variant: ui.ButtonOutline, Style: core.Style{FlexShrink: 0},
 			Disabled: func() bool { return p.props.Flow.Execute == nil },
 			OnPress: func() {
@@ -99,6 +112,13 @@ func (p flowResultPanel) Render(cx *core.Scope) (body, actions core.Node) {
 		}},
 		"逐条确认验收标准并填写证据后，接受结果才会进入写回待定。改动已经在你的工作目录里，没有提交。")
 	return body, actions
+}
+
+func finalVerifyFile(record agentflow.Record) string {
+	if record.FinalVerify != nil && strings.TrimSpace(record.FinalVerify.File) != "" {
+		return record.FinalVerify.File
+	}
+	return "verify/final.txt"
 }
 
 func flowAcceptancePanel(cx *core.Scope, criteria []string, statuses []*core.Signal[string], evidence []*core.Signal[string]) []core.Node {
